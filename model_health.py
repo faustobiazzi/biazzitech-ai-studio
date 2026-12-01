@@ -74,7 +74,7 @@ def probe_model(pid, model, timeout=12):
             headers = pr.auth_headers(pid, key)
             headers["Content-Type"] = "application/json"
             if pr.base_id(pid) == "openrouter":
-                headers["X-Title"] = "BiazziTech AI Studio"
+                headers["X-Title"] = "BiazziTech Studio"
             req = urllib.request.Request(
                 cfg["base"] + "/chat/completions",
                 data=pr._build_body(pid, model, payload),

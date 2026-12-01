@@ -1,10 +1,10 @@
 # =====================================================================
-# GERA "BiazziTech AI Studio.exe" (roda em maquinas SEM Python)
+# GERA "BiazziTech Studio.exe" (roda em maquinas SEM Python)
 # Precisa de Python + PyInstaller so na maquina que GERA o .exe.
 # =====================================================================
 #
 # Uso:  powershell -ExecutionPolicy Bypass -File .\build_exe.ps1
-# Saida: dist\BiazziTech AI Studio.exe
+# Saida: dist\BiazziTech Studio.exe
 #
 # O .exe le as chaves de %USERPROFILE%\.env e guarda imagens/estado em
 # %USERPROFILE%\.biazzitech, igual a versao em Python.
@@ -41,7 +41,7 @@ Write-Host "Gerando o .exe (leva 1-2 minutos)..." -ForegroundColor Green
 $sep = ";"   # separador do --add-data no Windows
 Invoke-Py (@(
     "-m", "PyInstaller", "--noconfirm", "--clean", "--onefile",
-    "--name", "BiazziTech AI Studio",
+    "--name", "BiazziTech Studio",
     "--add-data", ((Join-Path $root "studio_ui.html") + "${sep}."),
     "--add-data", ((Join-Path $root "ui") + "${sep}ui"),
     "--paths", $root,
@@ -66,7 +66,7 @@ Invoke-Py (@(
 ) + $extra)
 if ($LASTEXITCODE -ne 0) { Write-Host "[ERRO] O PyInstaller falhou." -ForegroundColor Red; exit 1 }
 
-$exe = Join-Path $root "dist\BiazziTech AI Studio.exe"
+$exe = Join-Path $root "dist\BiazziTech Studio.exe"
 Write-Host "`nPronto: $exe" -ForegroundColor Green
 Write-Host "Copie esse arquivo para qualquer PC com Windows 10/11 e de duplo-clique." -ForegroundColor Gray
 Write-Host "As chaves ficam em %USERPROFILE%\.env (pode criar pela aba Provedores do painel)." -ForegroundColor Gray

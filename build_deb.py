@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Gera o pacote .deb do BiazziTech AI Studio (Debian, Ubuntu, Mint, Pop!_OS...) só com a biblioteca padrão:
+Gera o pacote .deb do BiazziTech Studio (Debian, Ubuntu, Mint, Pop!_OS...) só com a biblioteca padrão:
 roda no Windows, no Linux ou no Mac, sem dpkg-deb.
 
     python build_deb.py                 # versão padrão
     python build_deb.py --versao 1.3.0  # saída: dist/biazzitech-ai-studio_1.3.0_all.deb
 
 No Linux:  sudo apt install ./biazzitech-ai-studio_1.3.0_all.deb   (o apt resolve o python3)
-Abrir:     menu de aplicativos → BiazziTech AI Studio, ou no terminal:  biazzitech-studio
+Abrir:     menu de aplicativos → BiazziTech Studio, ou no terminal:  biazzitech-studio
 Remover:   sudo apt remove biazzitech-ai-studio   (seus dados em ~/.biazzitech e ~/.env ficam)
 
 Um .deb é um arquivo 'ar' com três membros: debian-binary, control.tar.gz e data.tar.gz.
@@ -29,19 +29,19 @@ APP_DIR = "usr/lib/" + PKG
 SKIP_PY = {"build_deb.py"}
 
 LAUNCHER = """#!/bin/sh
-# BiazziTech AI Studio: sobe o servidor do painel (se ainda não estiver rodando) e abre o navegador.
+# BiazziTech Studio: sobe o servidor do painel (se ainda não estiver rodando) e abre o navegador.
 # Opções: --port 9191  --no-browser
 exec python3 /usr/lib/biazzitech-ai-studio/biazzitech_studio.py "$@"
 """
 
 MCP = """#!/bin/sh
-# Servidor MCP do BiazziTech AI Studio (para editores/agentes que falam MCP por stdio)
+# Servidor MCP do BiazziTech Studio (para editores/agentes que falam MCP por stdio)
 exec python3 /usr/lib/biazzitech-ai-studio/studio_mcp.py "$@"
 """
 
 DESKTOP = """[Desktop Entry]
 Type=Application
-Name=BiazziTech AI Studio
+Name=BiazziTech Studio
 GenericName=Estúdio de IA
 Comment=Chat com memória, busca na web, imagens, quadrinhos e Godot com vários provedores de IA
 Exec=biazzitech-studio
@@ -53,7 +53,7 @@ StartupNotify=false
 """
 
 COPYRIGHT = """Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
-Upstream-Name: BiazziTech AI Studio
+Upstream-Name: BiazziTech Studio
 Source: https://github.com/faustobiazzi/biazzitech-ai-studio
 
 Files: *
@@ -175,7 +175,7 @@ def build(version, out_dir):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Gera o .deb do BiazziTech AI Studio")
+    ap = argparse.ArgumentParser(description="Gera o .deb do BiazziTech Studio")
     ap.add_argument("--versao", default="1.3.0")
     ap.add_argument("--saida", default=os.path.join(ROOT, "dist"))
     args = ap.parse_args()

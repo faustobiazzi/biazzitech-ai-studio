@@ -1,4 +1,4 @@
-# ⚙ BiazziTech AI Studio
+# ⚙ BiazziTech Studio
 
 Estúdio de IA para quem cria jogos e histórias: código (Godot 4 / GDScript, Lua, Python, C#), lore, **páginas de quadrinho com personagens consistentes**, pixel art e **exportação direta para o Godot** — alternando sozinho entre vários provedores de IA, gratuitos primeiro.
 
@@ -15,6 +15,12 @@ Estúdio de IA para quem cria jogos e histórias: código (Godot 4 / GDScript, L
 
 ![Chat](docs/img/01-chat.png)
 
+> ### Novidades da 1.4.0
+> - **📁 Projetos & Story IDE**: gerenciador de projetos/universos com explorador lateral de arquivos, notas de lore vinculadas e projeto de exemplo.
+> - **📝 Editor de Texto (`.DOCX`, `.PDF` e `.MD`)**: faixa de opções (Ribbon), tabelas com quebra automática de página, seções **Retrato/Paisagem**, imagens com quebra de texto estilo Word, importação de **`.PDF` com detecção de tabelas (linhas e colunas)** e visor lado a lado, e suporte a **`.MD` (Markdown)** (abrir e exportar).
+> - **🎨 Editor de Imagens, Pixel Art & Quadrinhos**: camadas com pastas/grupos (`📁+`), vinculação (`🔗`), mesclagem, laço magnético, limpeza com IA, vetorizador **`.SVG`** (puro Python) e exportação **`.PSD`** / **`.PDF`**.
+> - **🎬 Estúdio 2D / Vídeo (estilo Flash 4/MX + Movie Maker)**: timeline multi-camadas, keyframes, onion skin, tween, trilha de áudio com waveform, importador **`.SWF`** (bitmaps, sons e formas), importação de **`.mp4`/`.avi`/`.wmv`/`.webm`** com camadas de vídeo e áudio vinculadas (`🔗`) ou desincronizadas, **Split (`✂️`)**, **Mute**, **transições** (Fade, Wipe, Slide, Zoom), projetos **`.btvideo`** e exportação **`.WEBM` / `.MP4`**.
+>
 > ### Novidades da 1.3.0
 > - **🌐 Busca na internet com fontes** (Groq com busca embutida; Gemini com busca do Google de reserva) e **📍 lugares perto** pelo OpenStreetMap, com a localização do navegador — sem chave e sem IA.
 > - **Modo demo**: sem nenhuma chave, as imagens já funcionam e o painel ensina a criar uma chave grátis para o chat.
@@ -31,7 +37,7 @@ Estúdio de IA para quem cria jogos e histórias: código (Godot 4 / GDScript, L
 > - **Modo demo**: instalado sem nenhuma chave, o painel já gera imagens (Flux/Pollinations sem chave) e mostra o passo a passo para criar uma chave grátis para o chat.
 
 > ### ☕ Pague um cafézinho pro dev!
-> O BiazziTech AI Studio é um projeto independente, feito com dedicação e sem anúncios. Se ele te ajudou, apoie a evolução com qualquer valor:
+> O BiazziTech Studio é um projeto independente, feito com dedicação e sem anúncios. Se ele te ajudou, apoie a evolução com qualquer valor:
 >
 > | | |
 > |---|---|
@@ -85,7 +91,7 @@ O instalador faz 6 passos e pergunta o que precisar:
 | 2. App | Instala em `%USERPROFILE%\.biazzitech\app`. |
 | 3. Porta, usuários e rede | Pergunta a **porta** (padrão 9090; recusa 8080 e portas ocupadas), oferece criar um **usuário administrador** e — só se houver usuário — explica os riscos e pergunta se libera o **acesso pela rede**. |
 | 4. Antigravity | Só se o Antigravity estiver instalado: cria o painel lateral (Sidecar) e registra o servidor MCP `biazzitech`, sem apagar outros MCPs (instalações antigas com o MCP `deepseek` são migradas sozinhas). |
-| 5. Atalhos | Atalho **BiazziTech AI Studio** na Área de Trabalho e, se quiser, iniciar com o Windows. |
+| 5. Atalhos | Atalho **BiazziTech Studio** na Área de Trabalho e, se quiser, iniciar com o Windows. |
 | 6. IA local | **Analisa a capacidade da máquina** para modelos locais (recomendado / mínimo / abaixo do mínimo) e pergunta se instala o Ollama. |
 
 **Opções úteis:**
@@ -108,7 +114,7 @@ Baixe o `biazzitech-ai-studio_<versão>_all.deb` na página de [Releases](https:
 sudo apt install ./biazzitech-ai-studio_*_all.deb
 ```
 
-Abra pelo **menu de aplicativos → BiazziTech AI Studio** ou no terminal com `biazzitech-studio` (opções `--port 9191` e `--no-browser`). As chaves ficam em `~/.env` e os dados em `~/.biazzitech`, por usuário. Para remover: `sudo apt remove biazzitech-ai-studio` (seus dados ficam). Em outras distribuições, rode direto do repositório: `python3 biazzitech_studio.py`. O pacote é gerado por `python build_deb.py` (funciona em qualquer sistema) e é instalado e testado num Ubuntu a cada envio.
+Abra pelo **menu de aplicativos → BiazziTech Studio** ou no terminal com `biazzitech-studio` (opções `--port 9191` e `--no-browser`). As chaves ficam em `~/.env` e os dados em `~/.biazzitech`, por usuário. Para remover: `sudo apt remove biazzitech-ai-studio` (seus dados ficam). Em outras distribuições, rode direto do repositório: `python3 biazzitech_studio.py`. O pacote é gerado por `python build_deb.py` (funciona em qualquer sistema) e é instalado e testado num Ubuntu a cada envio.
 
 No Linux funciona o painel inteiro; o que é só do Windows: o instalador PowerShell, os `.bat`, o `.exe` e o "Abrir no visualizador". O Ollama do Linux é usado se estiver rodando; o SD local precisa do `sd-server` colocado à mão em `~/.biazzitech/sdlocal/bin`.
 
@@ -128,8 +134,8 @@ Por que não vem uma chave pronta? Toda chave pertence a uma conta; uma chave pu
 
 | Jeito | Como |
 |---|---|
-| **Atalho** (stand-alone) | Duplo-clique em **BiazziTech AI Studio** na Área de Trabalho. Sobe o servidor numa janela minimizada (feche-a para desligar) e abre o navegador. Se já estiver rodando, só abre o painel. |
-| **Dentro do Antigravity** | Reinicie o Antigravity → *Skills & Customizations* → *Plugins* → **BiazziTech AI Studio** → em *Sidecars*, **Enable**. Depois, no painel da direita, botão **+** → BiazziTech AI Studio. |
+| **Atalho** (stand-alone) | Duplo-clique em **BiazziTech Studio** na Área de Trabalho. Sobe o servidor numa janela minimizada (feche-a para desligar) e abre o navegador. Se já estiver rodando, só abre o painel. |
+| **Dentro do Antigravity** | Reinicie o Antigravity → *Skills & Customizations* → *Plugins* → **BiazziTech Studio** → em *Sidecars*, **Enable**. Depois, no painel da direita, botão **+** → BiazziTech Studio. |
 | **Navegador** | `http://localhost:9090` (ou a porta escolhida) com o servidor rodando. |
 | **Linha de comando** | `python %USERPROFILE%\.biazzitech\app\biazzitech_studio.py [--port 9191] [--no-browser]` |
 | **.bat do repositório** | `bat\Abrir_Painel_Studio_IA.bat`, `bat\Iniciar_Proxy_IA.bat`, `bat\Gerar_GDScript_IA.bat`, `bat\Gerar_Texto_Lore_IA.bat`, `bat\Gerar_Imagem_IA.bat` |
@@ -176,6 +182,31 @@ Um cartão por provedor, na ordem do rodízio: **ATIVO**, **EM ESPERA** (com o m
 ![Acesso](docs/img/04-acesso.png)
 
 Liga/desliga o **acesso pela rede**, mostra se o **HTTPS** está ativo (e como ativar), muda a **porta** e gerencia **usuários e permissões**. Só para administradores. Detalhes na [seção 8](#8-usuários-senhas-rede-e-porta).
+
+### Projetos & Story IDE
+![Projetos & Story IDE](docs/img/10-projetos.png)
+
+Organiza seus livros, HQs, sprites e vídeos por projeto/universo, com **Explorador lateral** para abrir `.docx`, `.pdf`, `.md`, imagens e spritesheets sem copiar arquivos à mão, além de **Guia Rápido** e **Projeto de Exemplo**.
+
+### Editor de Texto (`.DOCX`, `.PDF` e `.MD`)
+![Editor de Texto](docs/img/11-editor-texto.png)
+
+Editor paginado com faixa de opções (Ribbon), estilos de livro, **tabelas** com quebra automática de página, seções **Retrato / Paisagem**, imagens com posicionamento/quebra de texto estilo Word, sumário ao vivo, travessão (`—`), marcas de formatação (`¶`), salvamento automático e notas de lore em `.studio.json` (invisíveis na exportação).
+- **`.PDF`**: importa texto contínuo e **tabelas (linhas e colunas)** com visor do PDF original lado a lado.
+- **`.MD`**: abre e exporta arquivos Markdown (títulos, negrito/itálico, listas, citações, código e tabelas).
+
+### Editor de Imagens, Pixel Art & Quadrinhos
+![Editor de Imagens](docs/img/12-editor-imagem.png)
+
+Editor completo com **camadas, grupos (`📁+`), vinculação (`🔗`) e mesclagem**, paleta com Cor 1 / Cor 2, formas (linha, forma livre, polígono, retângulo, elipse), **laço magnético**, varinha mágica, remoção/limpeza de fundo (inclusive por IA), **vetorizador `.SVG`** e exportação **`.PNG`**, **`.PSD`** (com grupos) e **`.PDF`**.
+
+### Estúdio 2D / Vídeo (estilo Flash 4/MX + Movie Maker)
+![Estúdio 2D / Vídeo](docs/img/13-video-2d.png)
+
+Timeline com camadas de desenho (keyframes, **Onion Skin**, **Tween** de X/Y/escala/rotação/opacidade), barra de ferramentas estilo Flash na esquerda e painel **Assets no Projeto** na direita:
+- **`.SWF` (Flash 4 / MX)**: extrai bitmaps, sons e formas vetoriais direto para os Assets e trilhas de áudio.
+- **Vídeos (`.mp4`, `.avi`, `.wmv`, `.webm`)**: importa como **camada de vídeo + trilha de áudio irmãs vinculadas (`🔗`)**, com **Mudo (`🔇`)**, **desincronização opcional**, **Split (`✂️`)**, deleção sincronizada e arrastar na timeline. *(Conversão de `.avi`/`.wmv` e extração separada de áudio usam `ffmpeg` quando instalado no PC.)*
+- **Transições & Projeto**: efeitos **Fade**, **Wipe**, **Slide** e **Zoom**, salvamento leve em **`.btvideo`** (referenciando os assets do projeto) e exportação **`.WEBM`** / **`.MP4`**.
 
 ---
 
@@ -403,7 +434,7 @@ Funciona no celular: chat com rodízio, conversas e memória, busca na web, luga
 ## 10. Versão .exe (sem Python)
 
 1. Numa máquina **com** Python, rode `bat\Gerar_EXE.bat`. Na primeira vez ele pede para instalar o **PyInstaller**.
-2. Saída: `dist\BiazziTech AI Studio.exe` (um arquivo, ~9 MB). Copie para qualquer Windows 10/11 e dê duplo-clique.
+2. Saída: `dist\BiazziTech Studio.exe` (um arquivo, ~9 MB). Copie para qualquer Windows 10/11 e dê duplo-clique.
 3. Cadastre as chaves pela aba **Provedores** (ficam em `%USERPROFILE%\.env` daquele PC). Sem chave nenhuma ele abre em [modo demo](#modo-demo-sem-nenhuma-chave): imagens já funcionam.
 
 O `.exe` tem o painel, o rodízio, as imagens e o controle de acesso. A integração com o Antigravity e o Ollama ficam com o instalador em PowerShell. Alguns antivírus estranham `.exe` do PyInstaller; se bloquear, libere o arquivo.
@@ -485,7 +516,7 @@ Streaming (SSE) funciona. A resposta traz o campo `provider` com quem respondeu.
 
 ### Responsabilidade de uso
 
-O BiazziTech AI Studio é uma ferramenta para uso local. Liberar o acesso pela rede é uma decisão de quem instala. Cada usuário é responsável pelas próprias chaves, pelo cumprimento dos termos de uso de cada provedor de IA (inclusive quanto ao uso de várias contas) e pelo conteúdo que gerar. O projeto não coleta dados nem envia nada ao autor. O software é fornecido sem garantias, conforme as seções 15 e 16 da licença.
+O BiazziTech Studio é uma ferramenta para uso local. Liberar o acesso pela rede é uma decisão de quem instala. Cada usuário é responsável pelas próprias chaves, pelo cumprimento dos termos de uso de cada provedor de IA (inclusive quanto ao uso de várias contas) e pelo conteúdo que gerar. O projeto não coleta dados nem envia nada ao autor. O software é fornecido sem garantias, conforme as seções 15 e 16 da licença.
 
 ---
 
@@ -506,7 +537,7 @@ O BiazziTech AI Studio é uma ferramenta para uso local. Liberar o acesso pela r
 
 Copyright © 2026 BiazziTech (Fausto Sousa).
 
-O BiazziTech AI Studio é software livre sob a **[GNU Affero General Public License v3.0](LICENSE)** (AGPL-3.0):
+O BiazziTech Studio é software livre sob a **[GNU Affero General Public License v3.0](LICENSE)** (AGPL-3.0):
 
 - Você pode usar, estudar, modificar e redistribuir, inclusive para fins comerciais.
 - Se distribuir uma versão modificada **ou oferecê-la como serviço pela rede** (ex.: hospedar o painel para outras pessoas), precisa disponibilizar o código-fonte completo dessa versão sob a mesma licença.
@@ -520,6 +551,6 @@ O BiazziTech AI Studio é software livre sob a **[GNU Affero General Public Lice
 
 ## 16. Como o projeto é feito
 
-O BiazziTech AI Studio é **desenvolvido com auxílio de IA** (Claude e Google Antigravity). A ideia, as decisões de produto, a revisão e a responsabilidade pelo projeto são do autor; as IAs ajudam a escrever e revisar o código.
+O BiazziTech Studio é **desenvolvido com auxílio de IA** (Claude e Google Antigravity). A ideia, as decisões de produto, a revisão e a responsabilidade pelo projeto são do autor; as IAs ajudam a escrever e revisar o código.
 
 **Testes:** `python -m unittest discover -s tests -t tests` — cobrem o rodízio, o controle de acesso, a segurança das rotas (inclusive HTTPS de verdade), anexos, auxiliar de prompt, quadrinhos, fichas e a exportação para o Godot. Rodam sem internet e sem chaves, e rodam sozinhos no GitHub a cada envio.

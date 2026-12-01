@@ -4,7 +4,7 @@ Obrigado pelo interesse! Issues com bugs, ideias e pull requests são bem-vindos
 
 ## Acordo de contribuição (obrigatório)
 
-O BiazziTech AI Studio é distribuído sob a AGPL-3.0 e **também** pode ser licenciado comercialmente pelo autor.
+O BiazziTech Studio é distribuído sob a AGPL-3.0 e **também** pode ser licenciado comercialmente pelo autor.
 Para que isso continue possível, toda contribuição precisa deste acordo:
 
 > Ao enviar um pull request, patch ou qualquer outra contribuição para este projeto, declaro que:

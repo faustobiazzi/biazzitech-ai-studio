@@ -165,16 +165,16 @@ if ($cmd -and $cmd.Source -notmatch "WindowsApps") {
 }
 if (-not $pythonExe) {
     Write-Host "`n[ERRO] Python 3.8+ nao encontrado. Instale em https://www.python.org/downloads/ (marque 'Add to PATH')" -ForegroundColor Red
-    Write-Host "       ou use a versao .exe do BiazziTech AI Studio (build_exe.ps1), que nao precisa de Python." -ForegroundColor Red
+    Write-Host "       ou use a versao .exe do BiazziTech Studio (build_exe.ps1), que nao precisa de Python." -ForegroundColor Red
     exit 1
 }
 
 # ------------------------------------------------------------ 2. App stand-alone
-Write-Host "[2/6] Instalando o BiazziTech AI Studio em $appDir..." -ForegroundColor Green
+Write-Host "[2/6] Instalando o BiazziTech Studio em $appDir..." -ForegroundColor Green
 New-Item -ItemType Directory -Path $appDir -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $appHome "imagens") -Force | Out-Null
 
-$tools = @("biazzitech_studio.py", "studio_server.py", "provider_router.py", "image_providers.py", "access_control.py", "doc_extract.py", "prompt_assist.py", "characters.py", "comic_layouts.py", "conversations.py", "web_search.py", "godot_export.py", "sd_local.py", "studio_ui.html",
+$tools = @("biazzitech_studio.py", "studio_server.py", "provider_router.py", "image_providers.py", "access_control.py", "doc_extract.py", "prompt_assist.py", "characters.py", "comic_layouts.py", "conversations.py", "web_search.py", "godot_export.py", "sff_importer.py", "sprite_export.py", "lore_universe.py", "doc_editor.py", "sd_local.py", "studio_ui.html",
            "studio_mcp.py", "studio_cli.py", "free_image_gen.py", "pixai_gen.py", "model_health.py")
 foreach ($t in $tools) {
     $src = Join-Path $sourceDir $t
@@ -344,16 +344,16 @@ if ($integrarAntigravity) {
         $sidecarObj = [PSCustomObject]@{
             command        = $pythonCmd
             args           = @("studio_server.py", "$portaEscolhida")
-            description    = "Painel BiazziTech AI Studio (rodizio de IAs, pixel art) e Proxy OpenAI na porta $portaEscolhida."
-            display_name   = "BiazziTech AI Studio"
+            description    = "Painel BiazziTech Studio (rodizio de IAs, pixel art) e Proxy OpenAI na porta $portaEscolhida."
+            display_name   = "BiazziTech Studio"
             has_web_ui     = $true
             restart_policy = "always"
             ui_config      = [PSCustomObject]@{
-                display_name = "BiazziTech AI Studio"
+                display_name = "BiazziTech Studio"
                 views        = @([PSCustomObject]@{
                     entrypoint = "SIDECAR_UI_ENTRYPOINT_AUX_PANE"
                     path       = "/ui.html"
-                    title      = "BiazziTech AI Studio"
+                    title      = "BiazziTech Studio"
                 })
             }
         }
@@ -401,14 +401,14 @@ function New-Atalho([string]$caminho, [string]$extraArgs, [string]$descricao) {
 }
 if (-not $SemAtalho) {
     $desk = [Environment]::GetFolderPath("Desktop")
-    $atalho = Join-Path $desk "BiazziTech AI Studio.lnk"
-    New-Atalho $atalho "" "Abre o painel BiazziTech AI Studio (http://localhost:$portaEscolhida)"
+    $atalho = Join-Path $desk "BiazziTech Studio.lnk"
+    New-Atalho $atalho "" "Abre o painel BiazziTech Studio (http://localhost:$portaEscolhida)"
     Write-Host "  -> Area de Trabalho: $atalho" -ForegroundColor Gray
 }
-$startupLnk = Join-Path ([Environment]::GetFolderPath("Startup")) "BiazziTech AI Studio (servidor).lnk"
+$startupLnk = Join-Path ([Environment]::GetFolderPath("Startup")) "BiazziTech Studio (servidor).lnk"
 $querAutostart = $IniciarComWindows -or (Read-SimNao "  Iniciar o servidor junto com o Windows (sem abrir o navegador)?" $false)
 if ($querAutostart) {
-    New-Atalho $startupLnk "--no-browser" "Servidor BiazziTech AI Studio (porta $portaEscolhida)"
+    New-Atalho $startupLnk "--no-browser" "Servidor BiazziTech Studio (porta $portaEscolhida)"
     Write-Host "  -> Inicia com o Windows: $startupLnk" -ForegroundColor Gray
 } elseif (Test-Path $startupLnk) {
     Write-Host "  -> (ja inicia com o Windows; apague '$startupLnk' para desativar)" -ForegroundColor Gray
@@ -433,11 +433,11 @@ if (Test-Path $sdScript) {
 Write-Host "`n==========================================================" -ForegroundColor Cyan
 Write-Host "  INSTALACAO CONCLUIDA! Painel: http://localhost:$portaEscolhida" -ForegroundColor Green
 Write-Host "==========================================================" -ForegroundColor Cyan
-Write-Host "Abrir:        atalho 'BiazziTech AI Studio' na Area de Trabalho" -ForegroundColor White
+Write-Host "Abrir:        atalho 'BiazziTech Studio' na Area de Trabalho" -ForegroundColor White
 Write-Host "              (ou: $pythonCmd `"$appDir\biazzitech_studio.py`")" -ForegroundColor Gray
 Write-Host "Arquivos:     $appHome  (imagens em $appHome\imagens)" -ForegroundColor White
 if ($integrarAntigravity) {
-    Write-Host "Antigravity:  reinicie e ative o Sidecar em Plugins > BiazziTech AI Studio" -ForegroundColor White
+    Write-Host "Antigravity:  reinicie e ative o Sidecar em Plugins > BiazziTech Studio" -ForegroundColor White
 }
 Write-Host "Rodizio IA:   Gemini > Groq > OpenRouter > Ollama Cloud > DeepSeek > ChatGPT > Claude > xAI > Ollama > Pollinations" -ForegroundColor Gray
 Write-Host "Proxy OpenAI: http://localhost:$portaEscolhida/v1 (chave: local; com usuarios, use o token btk_ do usuario)" -ForegroundColor Yellow

@@ -4,17 +4,17 @@
     "studio_server.py",
     "9090"
   ],
-  "description": "Painel BiazziTech AI Studio com dropdown de modelos (DeepSeek/Codex + Pollinations) e Proxy OpenAI na porta 9090.",
-  "display_name": "BiazziTech AI Studio",
+  "description": "Painel BiazziTech Studio com dropdown de modelos (DeepSeek/Codex + Pollinations) e Proxy OpenAI na porta 9090.",
+  "display_name": "BiazziTech Studio",
   "has_web_ui": true,
   "restart_policy": "always",
   "ui_config": {
-    "display_name": "BiazziTech AI Studio",
+    "display_name": "BiazziTech Studio",
     "views": [
       {
         "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
         "path": "/ui.html",
-        "title": "BiazziTech AI Studio"
+        "title": "BiazziTech Studio"
       }
     ]
   }

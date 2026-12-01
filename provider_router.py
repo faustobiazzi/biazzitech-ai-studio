@@ -1521,7 +1521,7 @@ def open_chat(payload, explicit_deepseek_key=None, only=None, timeout=90):
             headers = auth_headers(pid, key)
             headers["Content-Type"] = "application/json"
             if base_id(pid) == "openrouter":
-                headers["X-Title"] = "BiazziTech AI Studio"
+                headers["X-Title"] = "BiazziTech Studio"
             req = urllib.request.Request(PROVIDERS[pid]["base"] + "/chat/completions",
                                          data=_build_body(pid, model, payload), headers=headers, method="POST")
             try:

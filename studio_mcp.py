@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Servidor MCP (Model Context Protocol) do BiazziTech AI Studio.
+Servidor MCP (Model Context Protocol) do BiazziTech Studio.
 Ferramentas de código (GDScript/Godot), texto/lore (rodízio entre provedores) e imagens
 (Pollinations, PixAI) para o Antigravity ou qualquer cliente MCP.
 """

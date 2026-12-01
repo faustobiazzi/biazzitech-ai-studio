@@ -1,6 +1,6 @@
 {
-  "name": "BiazziTech AI Studio",
-  "short_name": "AI Studio",
+  "name": "BiazziTech Studio",
+  "short_name": "Studio",
   "description": "Estúdio de IA para jogos e histórias: chat com memória, busca na web, imagens, quadrinhos e Godot.",
   "lang": "pt-BR",
   "start_url": "/?app=1",

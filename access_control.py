@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Controle de acesso do BiazziTech AI Studio: porta, acesso pela rede, usuários e senhas.
+Controle de acesso do BiazziTech Studio: porta, acesso pela rede, usuários e senhas.
 
 - Configuração em <pasta de dados>/config.json  -> {"port": 9090, "lan": false, "auth_local": false}
 - Usuários em     <pasta de dados>/users.json   -> senhas com PBKDF2-SHA256 + salt (nunca em texto)

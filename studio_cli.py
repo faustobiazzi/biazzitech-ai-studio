@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Linha de comando do BiazziTech AI Studio: código (GDScript/Godot) e texto/lore pelo rodízio
+Linha de comando do BiazziTech Studio: código (GDScript/Godot) e texto/lore pelo rodízio
 de provedores (Gemini, Groq, OpenRouter, Claude, ChatGPT, DeepSeek, Ollama...).
 """
 
@@ -29,7 +29,7 @@ def query_ai(
     return res
 
 def main():
-    parser = argparse.ArgumentParser(description="BiazziTech AI Studio - codigo e texto pelo rodizio de provedores")
+    parser = argparse.ArgumentParser(description="BiazziTech Studio - codigo e texto pelo rodizio de provedores")
     parser.add_argument("prompt", nargs="?", default="", help="Prompt para o motor")
     parser.add_argument("--file", "-f", default="", help="Carregar prompt de arquivo")
     parser.add_argument("--system", "-s", default="", help="System prompt personalizado")

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-BiazziTech AI Studio & OpenAI-Compatible Local Proxy (Porta padrão: 9090)
-- Serve o painel visual BiazziTech AI Studio em / e /ui.html (0% consumo de tokens do Antigravity)
+BiazziTech Studio & OpenAI-Compatible Local Proxy (Porta padrão: 9090)
+- Serve o painel visual BiazziTech Studio em / e /ui.html (0% consumo de tokens do Antigravity)
 - Expõe endpoint compatível com OpenAI em /v1/chat/completions e /v1/models
 - Expõe geração privada de imagens sem marca d'água em /api/image
 - Compatível nativamente com o protocolo Sidecar Web UI do Antigravity (ANTIGRAVITY_SIDECAR_WEB_PORT)
@@ -35,6 +35,14 @@ import prompt_assist
 import characters
 import comic_layouts
 import godot_export
+import sff_importer
+import sprite_export
+import psd_export
+import vectorize_svg
+import swf_importer
+import video_assets
+import lore_universe
+import doc_editor
 import conversations
 import web_search
 
@@ -52,6 +60,12 @@ POLLINATIONS_IMAGE_MAP = {
 load_env = router.load_env  # um só leitor de ~/.env
 
 UI_FILES = {"studio.css": "text/css; charset=utf-8", "studio.js": "application/javascript; charset=utf-8",
+            "pixel_editor.js": "application/javascript; charset=utf-8",
+            "spritesheet_studio.js": "application/javascript; charset=utf-8",
+            "lore_studio.js": "application/javascript; charset=utf-8",
+            "doc_editor.js": "application/javascript; charset=utf-8",
+            "project_ide.js": "application/javascript; charset=utf-8",
+            "video_studio.js": "application/javascript; charset=utf-8",
             # app instalável (PWA): manifesto, service worker e ícones
             "manifest.webmanifest": "application/manifest+json; charset=utf-8",
             "sw.js": "application/javascript; charset=utf-8", "icon-192.png": "image/png", "icon-512.png": "image/png",
@@ -538,7 +552,15 @@ class StudioHandler(BaseHTTPRequestHandler):
         except conversations.ConversationError as e:
             self._send_json(403, {"ok": False, "message": str(e)})
             return
-        messages = conversations.build_context(conv, req.get("system") or "", intent=intent,
+        system_txt = req.get("system") or ""
+        if req.get("universe_id"):
+            lore_ctx = lore_universe.build_lore_context(
+                req.get("universe_id"), req.get("work_id") or "", req.get("display") or content,
+                owner=me, is_admin=self._is_admin(),
+            )
+            if lore_ctx:
+                system_txt = (system_txt + "\n\n" + lore_ctx).strip()
+        messages = conversations.build_context(conv, system_txt, intent=intent,
                                                query=req.get("display") or content)
         rescue = conv.pop("_last_rescue", {})
         try:
@@ -942,6 +964,26 @@ class StudioHandler(BaseHTTPRequestHandler):
             self._send_json(200, comic_layouts.layouts())
             return
 
+        if parsed_path == "/api/lore/universes":
+            if not (access.decide("chat", self._is_local(), self._user())[0] or access.decide("imagens", self._is_local(), self._user())[0]):
+                self._send_json(403, {"ok": False, "message": "Sem permissão."})
+                return
+            self._send_json(200, {
+                "ok": True,
+                "universes": lore_universe.list_universes(owner=self._owner(), is_admin=self._is_admin()),
+                "roles": [{"id": r[0], "label": r[1]} for r in lore_universe.WORK_ROLES],
+            })
+            return
+
+        if parsed_path == "/api/image/exists":
+            if not self._guard("imagens"):
+                return
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            name = (qs.get("name") or [""])[0]
+            p = resolve_output_image(name)
+            self._send_json(200, {"exists": bool(p), "file_name": name})
+            return
+
         if parsed_path == "/api/images":
             if not self._guard("imagens"):
                 return
@@ -1047,6 +1089,55 @@ class StudioHandler(BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(data)
+            return
+
+        if parsed_path.startswith("/api/video/asset/"):
+            if not self._guard("imagens"):
+                return
+            asset_name = urllib.parse.unquote(parsed_path[len("/api/video/asset/"):])
+            asset_path = video_assets.resolve_video_asset(asset_name)
+            if not asset_path:
+                self._send_json(404, {"error": "Asset de vídeo não encontrado"})
+                return
+            ext = os.path.splitext(asset_path)[1].lower()
+            ctype = video_assets.VIDEO_MIME_TYPES.get(ext, "application/octet-stream")
+            file_size = os.path.getsize(asset_path)
+            range_hdr = self.headers.get("Range") or ""
+            m = re.match(r"bytes=(\d*)-(\d*)", range_hdr.strip())
+            if m:
+                start = int(m.group(1)) if m.group(1) else 0
+                end = int(m.group(2)) if m.group(2) else file_size - 1
+                end = min(end, file_size - 1)
+                if start > end or start >= file_size:
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{file_size}")
+                    self.end_headers()
+                    return
+                length = end - start + 1
+                self.send_response(206)
+                self._security_headers()
+                self.send_header("Content-Type", ctype)
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Range", f"bytes {start}-{end}/{file_size}")
+                self.send_header("Content-Length", str(length))
+                self.end_headers()
+                with open(asset_path, "rb") as f:
+                    f.seek(start)
+                    self.wfile.write(f.read(length))
+                return
+            self.send_response(200)
+            self._security_headers()
+            self.send_header("Content-Type", ctype)
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(file_size))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            with open(asset_path, "rb") as f:
+                while True:
+                    chunk = f.read(256 * 1024)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
             return
 
         self._send_json(404, {"error": "Rota nao encontrada"})
@@ -1283,6 +1374,321 @@ class StudioHandler(BaseHTTPRequestHandler):
             self.wfile.write(data)
             return
 
+        if parsed_path == "/api/sff/parse":
+            if not self._guard("imagens"):
+                return
+            req = self._read_json(body)
+            raw_b64 = (req.get("data") or "").split(",", 1)[-1]
+            try:
+                raw = base64.b64decode(raw_b64)
+                parsed = sff_importer.parse_sff(raw)
+            except sff_importer.SFFError as e:
+                self._send_json(400, {"ok": False, "message": str(e)})
+                return
+            except Exception as e:
+                self._send_json(400, {"ok": False, "message": f"Falha ao ler .sff: {e}"})
+                return
+            self._send_json(200, {"ok": True, **parsed})
+            return
+
+        if parsed_path == "/api/spritesheet/export":
+            if not self._guard("imagens"):
+                return
+            req = self._read_json(body)
+            raw_b64 = (req.get("image_data") or "").split(",", 1)[-1]
+            try:
+                png_bytes = base64.b64decode(raw_b64)
+                fn = sprite_export.export_spritesheet_single if req.get("single") else sprite_export.export_spritesheet_bundle
+                zip_bytes, fname, ctype = fn(
+                    req.get("format") or "godot",
+                    req.get("name") or "spritesheet",
+                    png_bytes,
+                    int(req.get("width") or 0),
+                    int(req.get("height") or 0),
+                    req.get("animations") or [],
+                    req.get("res_prefix") or "res://assets/",
+                )
+            except Exception as e:
+                self._send_json(400, {"ok": False, "message": f"Falha ao exportar spritesheet: {e}"})
+                return
+            self.send_response(200)
+            self._security_headers()
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
+            self.send_header("Content-Length", str(len(zip_bytes)))
+            self.end_headers()
+            self.wfile.write(zip_bytes)
+            return
+
+        if parsed_path == "/api/spritesheet/import-zip":
+            if not self._guard("imagens"):
+                return
+            req = self._read_json(body)
+            raw_b64 = (req.get("data") or "").split(",", 1)[-1]
+            try:
+                zip_bytes = base64.b64decode(raw_b64)
+                parsed = sprite_export.parse_spritesheet_zip(zip_bytes, req.get("name") or "spritesheet")
+            except Exception as e:
+                self._send_json(400, {"ok": False, "message": f"Falha ao importar .zip: {e}"})
+                return
+            self._send_json(200, {"ok": True, **parsed})
+            return
+
+        if parsed_path == "/api/editor/export-psd":
+            if not self._guard("imagens"):
+                return
+            req = self._read_json(body)
+            try:
+                w = int(req.get("width") or 1)
+                h = int(req.get("height") or 1)
+                merged_rgba = base64.b64decode(req.get("merged_rgba_b64") or "")
+                layers_in = []
+                for lyr in (req.get("layers") or []):
+                    layers_in.append({
+                        "name": lyr.get("name") or "Camada",
+                        "opacity": float(lyr.get("opacity", 1.0)),
+                        "visible": bool(lyr.get("visible", True)),
+                        "blend": lyr.get("blend") or "source-over",
+                        "section_type": lyr.get("section_type"),
+                        "rgba": base64.b64decode(lyr.get("rgba_b64") or ""),
+                    })
+                psd_bytes = psd_export.export_psd(w, h, layers_in, merged_rgba)
+                fname = re.sub(r"[^\w.-]", "_", os.path.splitext(req.get("name") or "pagina")[0]) + ".psd"
+                self.send_response(200)
+                self._security_headers()
+                self.send_header("Content-Type", "image/vnd.adobe.photoshop")
+                self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
+                self.send_header("Content-Length", str(len(psd_bytes)))
+                self.end_headers()
+                self.wfile.write(psd_bytes)
+            except Exception as e:
+                self._send_json(400, {"ok": False, "message": f"Falha ao exportar .psd: {e}"})
+            return
+
+        if parsed_path == "/api/editor/export-pdf":
+            if not self._guard("imagens"):
+                return
+            req = self._read_json(body)
+            try:
+                w = int(req.get("width") or 1)
+                h = int(req.get("height") or 1)
+                merged_rgba = base64.b64decode(req.get("merged_rgba_b64") or "")
+                pdf_bytes = psd_export.export_image_pdf(w, h, merged_rgba)
+                fname = re.sub(r"[^\w.-]", "_", os.path.splitext(req.get("name") or "pagina")[0]) + ".pdf"
+                self.send_response(200)
+                self._security_headers()
+                self.send_header("Content-Type", "application/pdf")
+                self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
+                self.send_header("Content-Length", str(len(pdf_bytes)))
+                self.end_headers()
+                self.wfile.write(pdf_bytes)
+            except Exception as e:
+                self._send_json(400, {"ok": False, "message": f"Falha ao exportar .pdf: {e}"})
+            return
+
+        if parsed_path == "/api/editor/ai-clean-selection":
+            if not self._guard("imagens"):
+                return
+            req = self._read_json(body)
+            data_url = req.get("data_url") or ""
+            raw = base64.b64decode(data_url.split(",", 1)[-1]) if "," in data_url else b""
+            if not raw:
+                self._send_json(400, {"ok": False, "message": "Trecho vazio."})
+                return
+            try:
+                import rembg  # type: ignore
+                cleaned = rembg.remove(raw)
+                b64 = base64.b64encode(cleaned).decode("ascii")
+                self._send_json(200, {"ok": True, "data_url": f"data:image/png;base64,{b64}", "engine": "rembg"})
+                return
+            except Exception:
+                pass
+            self._send_json(200, {
+                "ok": False,
+                "offline_fallback": True,
+                "message": "Usando limpeza inteligente local por borda/contraste (rembg não instalado).",
+            })
+            return
+
+        if parsed_path == "/api/editor/vectorize-svg":
+            if not self._guard("imagens"):
+                return
+            req = self._read_json(body)
+            try:
+                w = int(req.get("width") or 1)
+                h = int(req.get("height") or 1)
+                rgba = base64.b64decode(req.get("rgba_b64") or "")
+                mode = (req.get("mode") or "bw").lower()
+                smooth = float(req.get("smoothness") or 1.4)
+                if mode == "color":
+                    svg, count, engine = vectorize_svg.vectorize_color(
+                        rgba, w, h, max_colors=int(req.get("max_colors") or 8), smoothness=smooth
+                    )
+                else:
+                    svg, count, engine = vectorize_svg.vectorize_bw(
+                        rgba, w, h, threshold=int(req.get("threshold") or 140), smoothness=smooth
+                    )
+                self._send_json(200, {"ok": True, "svg": svg, "paths": count, "engine": engine})
+            except Exception as e:
+                self._send_json(400, {"ok": False, "message": f"Falha ao vetorizar: {e}"})
+            return
+
+        if parsed_path == "/api/video/export-mp4":
+            if not self._guard("imagens"):
+                return
+            import shutil
+            import subprocess
+            import tempfile
+            ffmpeg = shutil.which("ffmpeg")
+            if not ffmpeg:
+                self._send_json(400, {"ok": False, "message": "FFmpeg não encontrado no PC. Use 'Exportar .WEBM' ou instale o FFmpeg (winget install Gyan.FFmpeg)."})
+                return
+            req = self._read_json(body)
+            data_url = req.get("data_url") or ""
+            raw = base64.b64decode(data_url.split(",", 1)[-1]) if "," in data_url else b""
+            if not raw:
+                self._send_json(400, {"ok": False, "message": "Vídeo vazio."})
+                return
+            try:
+                with tempfile.TemporaryDirectory() as tmp:
+                    vin = os.path.join(tmp, "in.webm")
+                    vout = os.path.join(tmp, "out.mp4")
+                    with open(vin, "wb") as f:
+                        f.write(raw)
+                    subprocess.run(
+                        [ffmpeg, "-y", "-i", vin, "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", "-movflags", "+faststart", vout],
+                        check=True, capture_output=True, timeout=120,
+                    )
+                    with open(vout, "rb") as f:
+                        mp4_bytes = f.read()
+                fname = re.sub(r"[^\w.-]", "_", os.path.splitext(req.get("name") or "animacao")[0]) + ".mp4"
+                self.send_response(200)
+                self._security_headers()
+                self.send_header("Content-Type", "video/mp4")
+                self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
+                self.send_header("Content-Length", str(len(mp4_bytes)))
+                self.end_headers()
+                self.wfile.write(mp4_bytes)
+            except Exception as e:
+                self._send_json(400, {"ok": False, "message": f"Falha ao converter para .mp4: {e}"})
+            return
+
+        if parsed_path == "/api/video/ai-assist":
+            if not self._guard("imagens"):
+                return
+            req = self._read_json(body)
+            goal = (req.get("goal") or "").strip()
+            summary = req.get("summary") or {}
+            if not goal:
+                self._send_json(400, {"ok": False, "message": "Descreva o que deseja animar."})
+                return
+            sys_prompt = (
+                "Você é um assistente técnico de animação 2D (estilo Flash MX). "
+                "Responda APENAS JSON válido no formato: "
+                '{"message":"resumo curto","ops":[{"action":"set_kf","layer":"Camada 1","frame":1,"x":0,"y":0,"scale":100,"rot":0,"opacity":100,"tween":true}]}. '
+                "Ações suportadas: "
+                "1) add_layer {action:'add_layer', name:'...'} "
+                "2) set_kf {action:'set_kf', layer:'...', frame:int, x:num, y:num, scale:num, rot:num, opacity:0..100, tween:bool} "
+                "3) set_total_frames {action:'set_total_frames', total:int}."
+            )
+            try:
+                resp_json, info = router.chat_completion({
+                    "model": "auto",
+                    "messages": [
+                        {"role": "system", "content": sys_prompt},
+                        {"role": "user", "content": f"Estado atual: {json.dumps(summary, ensure_ascii=False)}\nPedido: {goal}"},
+                    ],
+                    "temperature": 0.2,
+                }, timeout=45)
+                raw_txt = (resp_json.get("choices") or [{}])[0].get("message", {}).get("content") or "{}"
+                m = re.search(r"\{[\s\S]*\}", raw_txt)
+                parsed = json.loads(m.group(0) if m else raw_txt)
+                self._send_json(200, {"ok": True, "plan": parsed, "provider": info.get("provider")})
+            except Exception as e:
+                self._send_json(400, {"ok": False, "message": f"IA indisponível: {e}"})
+            return
+
+        if parsed_path == "/api/video/import-swf":
+            if not self._guard("imagens"):
+                return
+            req = self._read_json(body)
+            data_url = req.get("data") or ""
+            raw = base64.b64decode(data_url.split(",", 1)[-1]) if "," in data_url else b""
+            try:
+                parsed = swf_importer.parse_swf(raw)
+                saved_dir = ""
+                saved_count = 0
+                if req.get("save_to_folder"):
+                    target_dir = (req.get("target_dir") or "").strip()
+                    if not target_dir:
+                        if not self._is_local():
+                            raise ValueError("Seletor de pasta só funciona no PC local.")
+                        import tkinter as tk
+                        from tkinter import filedialog
+                        root = tk.Tk()
+                        root.withdraw()
+                        root.attributes("-topmost", True)
+                        target_dir = filedialog.askdirectory(title="Escolha a pasta para extrair os componentes do .SWF")
+                        root.destroy()
+                    if target_dir:
+                        saved = swf_importer.save_swf_components(parsed, target_dir)
+                        saved_dir = target_dir
+                        saved_count = len(saved)
+                clean = {
+                    k: parsed[k] for k in ("version", "compressed", "width", "height", "fps", "frame_count", "placed_count")
+                }
+                for bucket in ("images", "sounds", "shapes"):
+                    clean[bucket] = [{kk: vv for kk, vv in it.items() if kk != "bytes"} for it in parsed[bucket]]
+                self._send_json(200, {"ok": True, "swf": clean, "saved_dir": saved_dir, "saved_count": saved_count})
+            except Exception as e:
+                self._send_json(400, {"ok": False, "message": f"Falha ao ler .SWF: {e}"})
+            return
+
+        if parsed_path == "/api/video/import-video":
+            if not self._guard("imagens"):
+                return
+            ctype = (self.headers.get("Content-Type") or "").lower()
+            try:
+                if "application/json" in ctype:
+                    req = self._read_json(body)
+                    filename = req.get("name") or "video.mp4"
+                    data_url = req.get("data_url") or ""
+                    raw = base64.b64decode(data_url.split(",", 1)[-1]) if "," in data_url else b""
+                    sep = req.get("separate_audio", True) is not False
+                else:
+                    filename = urllib.parse.unquote(self.headers.get("X-File-Name") or "video.mp4")
+                    raw = body
+                    sep = (self.headers.get("X-Separate-Audio") or "1") != "0"
+                result = video_assets.import_video_bytes(raw, filename, separate_audio=sep)
+                self._send_json(200, result)
+            except Exception as e:
+                self._send_json(400, {"ok": False, "message": f"Falha ao importar vídeo: {e}"})
+            return
+
+        if parsed_path == "/api/spritesheet/ai-suggest":
+            if not self._guard("imagens"):
+                return
+            req = self._read_json(body)
+            summary = req.get("summary") or ""
+            try:
+                resp_json, info = router.chat_completion({
+                    "model": "auto",
+                    "messages": [
+                        {"role": "system", "content": "Você é especialista em spritesheets de jogos 2D e MUGEN. Responda apenas em JSON válido."},
+                        {"role": "user", "content": (
+                            f"Com base nestes grupos/frames de spritesheet: {summary}\n"
+                            "Sugira nomes de animações (ex: idle, walk, jump, attack), fps e loop no formato JSON: "
+                            '{"suggestions": [{"action": 0, "name": "idle", "fps": 8, "loop": true}]}'
+                        )},
+                    ],
+                    "temperature": 0.2,
+                }, timeout=25)
+                text = (resp_json.get("choices") or [{}])[0].get("message", {}).get("content") or "{}"
+                self._send_json(200, {"ok": True, "provider": info.get("provider"), "text": text})
+            except Exception as e:
+                self._send_json(200, {"ok": False, "offline": True, "message": f"IA indisponível no momento ({e}). Continue usando normalmente offline."})
+            return
+
         if parsed_path == "/api/prompt-fix":
             if not self._guard("imagens", check_origin=True):
                 return
@@ -1316,12 +1722,51 @@ class StudioHandler(BaseHTTPRequestHandler):
                 self._send_json(400, {"ok": False, "message": "Imagem muito grande."})
                 return
             ext = ".jpg" if m.group(1) == "jpeg" else "." + m.group(1)
+            raw_name = (req.get("file_name") or "").strip()
             label = re.sub(r"[^\w-]", "_", req.get("label") or "pagina")[:40]
-            saved = save_output_image(data, f"{label}_{int(time.time())}", ext, {
+            if req.get("overwrite") and raw_name:
+                existing = resolve_output_image(raw_name)
+                if existing:
+                    with _gallery_lock:
+                        tmp_img = f"{existing}.{os.getpid()}.tmp"
+                        with open(tmp_img, "wb") as f:
+                            f.write(data)
+                        os.replace(tmp_img, existing)
+                        st = os.stat(existing)
+                        w, h = _image_dimensions(data)
+                        sp = sidecar_json_path(existing)
+                        rec = {}
+                        if os.path.isfile(sp):
+                            try:
+                                with open(sp, "r", encoding="utf-8") as sf:
+                                    rec = json.load(sf)
+                            except Exception:
+                                rec = {}
+                        rec.update({
+                            "file_name": os.path.basename(existing),
+                            "width": w or rec.get("width") or "",
+                            "height": h or rec.get("height") or "",
+                            "updated_at": time.time(),
+                            "modified": True,
+                            "file_size": st.st_size,
+                            "file_mtime_ns": st.st_mtime_ns,
+                            "sha256": hashlib.sha256(data).hexdigest(),
+                        })
+                        with open(sp, "w", encoding="utf-8") as sf:
+                            json.dump(rec, sf, ensure_ascii=False, indent=2)
+                    self._send_json(200, {"ok": True, **rec, "overwritten": True, "data_url": req["data_url"]})
+                    return
+            stem = re.sub(r"[^\w-]", "_", os.path.splitext(raw_name)[0])[:60] if raw_name else f"{label}_{int(time.time())}"
+            stem = stem or f"{label}_{int(time.time())}"
+            saved = save_output_image(data, stem, ext, {
                 "model": req.get("label") or "página montada",
                 "provider": "montagem",
                 "owner": self._owner(),
                 "prompt": req.get("prompt") or "",
+                "universe_id": req.get("universe_id") or "",
+                "universe_name": req.get("universe_name") or "",
+                "work_id": req.get("work_id") or "",
+                "work_title": req.get("work_title") or "",
                 "settings": req.get("settings") if isinstance(req.get("settings"), dict) else {},
             })
             self._send_json(200, {"ok": True, **saved, "data_url": req["data_url"]})
@@ -1337,6 +1782,272 @@ class StudioHandler(BaseHTTPRequestHandler):
             if not self._guard("chat", check_origin=True):
                 return
             self._handle_conversation_action(self._read_json(body))
+            return
+
+        if parsed_path == "/api/doc/open":
+            if not self._guard("chat", check_origin=True):
+                return
+            req = self._read_json(body)
+            path = (req.get("path") or "").strip()
+            try:
+                if path:
+                    if not self._is_local():
+                        raise ValueError("Abrir caminho do disco só funciona no PC local.")
+                    with open(path, "rb") as f:
+                        raw = f.read()
+                else:
+                    raw = base64.b64decode((req.get("data") or "").split(",", 1)[-1])
+                doc = doc_editor.read_docx(raw)
+                notes = doc_editor.load_sidecar_notes(path) if path else {"universe_id": "", "work_id": "", "refs": []}
+                self._send_json(200, {"ok": True, "doc": doc, "notes": notes, "path": path, "name": os.path.basename(path or req.get("name") or "documento.docx")})
+            except Exception as e:
+                self._send_json(400, {"ok": False, "message": f"Falha ao abrir .docx: {e}"})
+            return
+
+        if parsed_path == "/api/doc/save":
+            if not self._guard("chat", check_origin=True):
+                return
+            req = self._read_json(body)
+            doc = req.get("doc") or {}
+            notes = req.get("notes") or {}
+            path = (req.get("path") or "").strip()
+            try:
+                docx_bytes = doc_editor.write_docx(doc)
+                if path and req.get("to_disk"):
+                    if not self._is_local():
+                        raise ValueError("Salvar direto no disco só funciona no PC local.")
+                    with open(path, "wb") as f:
+                        f.write(docx_bytes)
+                    sp = doc_editor.save_sidecar_notes(path, notes)
+                    self._send_json(200, {"ok": True, "path": path, "sidecar": sp})
+                    return
+                fname = re.sub(r"[^\w.-]", "_", os.path.basename(path or req.get("name") or "documento.docx"))
+                if not fname.lower().endswith(".docx"):
+                    fname += ".docx"
+                self.send_response(200)
+                self._security_headers()
+                self.send_header("Content-Type", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+                self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
+                self.send_header("Content-Length", str(len(docx_bytes)))
+                self.end_headers()
+                self.wfile.write(docx_bytes)
+            except Exception as e:
+                self._send_json(400, {"ok": False, "message": f"Falha ao salvar .docx: {e}"})
+            return
+
+        if parsed_path == "/api/doc/export-pdf":
+            if not self._guard("chat", check_origin=True):
+                return
+            req = self._read_json(body)
+            doc = req.get("doc") or {}
+            try:
+                pdf_bytes = doc_editor.export_pdf(doc)
+                fname = re.sub(r"[^\w.-]", "_", os.path.splitext(req.get("name") or "documento")[0]) + ".pdf"
+                self.send_response(200)
+                self._security_headers()
+                self.send_header("Content-Type", "application/pdf")
+                self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
+                self.send_header("Content-Length", str(len(pdf_bytes)))
+                self.end_headers()
+                self.wfile.write(pdf_bytes)
+            except Exception as e:
+                self._send_json(400, {"ok": False, "message": f"Falha ao exportar PDF: {e}"})
+            return
+
+        if parsed_path == "/api/doc/import-pdf":
+            if not self._guard("chat", check_origin=True):
+                return
+            req = self._read_json(body)
+            try:
+                raw = base64.b64decode((req.get("data") or "").split(",", 1)[-1])
+                doc = doc_editor.read_pdf(raw)
+                self._send_json(200, {"ok": True, "doc": doc, "name": req.get("name") or "documento.pdf"})
+            except Exception as e:
+                self._send_json(400, {"ok": False, "message": f"Falha ao importar PDF: {e}"})
+            return
+
+        if parsed_path == "/api/doc/pdf-ai-clean":
+            if not self._guard("chat", check_origin=True):
+                return
+            req = self._read_json(body)
+            text = (req.get("text") or "").strip()
+            if not text:
+                self._send_json(400, {"ok": False, "message": "Texto vazio."})
+                return
+            try:
+                resp_json, info = router.chat_completion({
+                    "model": "auto",
+                    "messages": [
+                        {"role": "system", "content": "Você corrige quebras de linha de texto extraído de PDF. Junte linhas quebradas em parágrafos contínuos SEM alterar, resumir ou inventar nenhuma palavra. Separe parágrafos com linha em branco."},
+                        {"role": "user", "content": text[:12000]},
+                    ],
+                    "temperature": 0.1,
+                }, timeout=45)
+                cleaned = (resp_json.get("choices") or [{}])[0].get("message", {}).get("content") or text
+                self._send_json(200, {"ok": True, "text": cleaned, "provider": info.get("provider")})
+            except Exception as e:
+                self._send_json(200, {"ok": False, "offline": True, "message": f"IA indisponível ({e}). O texto já foi reconstruído offline."})
+            return
+
+        if parsed_path == "/api/doc/pick-file":
+            if not self._guard("chat", check_origin=True):
+                return
+            if not self._is_local():
+                self._send_json(403, {"ok": False, "message": "Seletor de arquivo só funciona no PC local."})
+                return
+            req = self._read_json(body)
+            mode = req.get("mode") or "open"
+            import tkinter as tk
+            from tkinter import filedialog
+            root = tk.Tk()
+            root.withdraw()
+            root.attributes("-topmost", True)
+            if mode == "save":
+                p = filedialog.asksaveasfilename(defaultextension=".docx", filetypes=[("Word DOCX", "*.docx")], title="Salvar documento .docx (cria .studio.json anexo)")
+            else:
+                p = filedialog.askopenfilename(filetypes=[("Word DOCX", "*.docx")], title="Abrir documento .docx")
+            root.destroy()
+            self._send_json(200, {"ok": True, "path": p or ""})
+            return
+
+        if parsed_path == "/api/lore/universes":
+            if not self._guard("chat", check_origin=True):
+                return
+            req = self._read_json(body)
+            act = req.get("action") or ""
+            me, adm = self._owner(), self._is_admin()
+            try:
+                if act == "create_universe":
+                    res = lore_universe.create_universe(req.get("name"), req.get("description"), owner=me)
+                elif act == "delete_universe":
+                    lore_universe.delete_universe(req.get("universe_id"), owner=me, is_admin=adm)
+                    res = True
+                elif act == "upsert_work":
+                    res = lore_universe.upsert_work(
+                        req.get("universe_id"), req.get("title"), req.get("role") or "principal",
+                        req.get("order") or 1, req.get("summary") or "", req.get("work_id"), owner=me, is_admin=adm,
+                    )
+                elif act == "delete_work":
+                    lore_universe.delete_work(req.get("universe_id"), req.get("work_id"), owner=me, is_admin=adm)
+                    res = True
+                elif act == "link_path":
+                    res = lore_universe.link_path(req.get("universe_id"), req.get("path"), req.get("work_id"), owner=me, is_admin=adm)
+                elif act == "unlink_path":
+                    res = lore_universe.unlink_path(req.get("universe_id"), req.get("path"), req.get("work_id"), owner=me, is_admin=adm)
+                elif act == "add_event":
+                    res = lore_universe.add_event(
+                        req.get("universe_id"), req.get("title"), req.get("work_id") or "",
+                        req.get("tags"), req.get("notes") or "", req.get("linked_works"), owner=me, is_admin=adm,
+                    )
+                elif act == "delete_event":
+                    lore_universe.delete_event(req.get("universe_id"), req.get("event_id"), owner=me, is_admin=adm)
+                    res = True
+                elif act == "search":
+                    res = lore_universe.search_universe(req.get("universe_id"), req.get("query") or "", owner=me, is_admin=adm)
+                elif act == "tree":
+                    res = lore_universe.list_project_tree(req.get("universe_id"), owner=me, is_admin=adm)
+                elif act == "create_sample":
+                    res = lore_universe.create_sample_project(owner=me)
+                elif act == "pick_folder":
+                    if not self._is_local():
+                        raise ValueError("Seletor de pasta só funciona no PC local.")
+                    import tkinter as tk
+                    from tkinter import filedialog
+                    root = tk.Tk()
+                    root.withdraw()
+                    root.attributes("-topmost", True)
+                    chosen = filedialog.askdirectory(title="Selecione a pasta para vincular (sem copiar)")
+                    root.destroy()
+                    res = {"path": chosen or ""}
+                else:
+                    raise ValueError(f"Ação desconhecida: {act}")
+                self._send_json(200, {"ok": True, "result": res})
+            except PermissionError as e:
+                self._send_json(403, {"ok": False, "message": str(e)})
+            except Exception as e:
+                self._send_json(400, {"ok": False, "message": str(e)})
+            return
+
+        if parsed_path == "/api/project/open-file":
+            if not (access.decide("chat", self._is_local(), self._user())[0] or access.decide("imagens", self._is_local(), self._user())[0]):
+                self._send_json(403, {"ok": False, "message": "Sem permissão."})
+                return
+            if not self._is_local():
+                self._send_json(403, {"ok": False, "message": "Abertura direta de arquivos do projeto só funciona no PC local."})
+                return
+            req = self._read_json(body)
+            path = (req.get("path") or "").strip()
+            if not path or not os.path.isfile(path):
+                self._send_json(404, {"ok": False, "message": "Arquivo não encontrado no disco."})
+                return
+            name = os.path.basename(path)
+            ext = os.path.splitext(name)[1].lower()
+            try:
+                with open(path, "rb") as f:
+                    raw = f.read()
+                if ext == ".docx":
+                    doc = doc_editor.read_docx(raw)
+                    notes = doc_editor.load_sidecar_notes(path)
+                    self._send_json(200, {"ok": True, "kind": "docx", "doc": doc, "notes": notes, "path": path, "name": name})
+                elif ext == ".pdf":
+                    doc = doc_editor.read_pdf(raw)
+                    b64 = base64.b64encode(raw).decode("ascii")
+                    self._send_json(200, {"ok": True, "kind": "pdf", "doc": doc, "pdf_data_url": f"data:application/pdf;base64,{b64}", "path": path, "name": name})
+                elif ext in (".md", ".txt", ".json"):
+                    text = raw.decode("utf-8", errors="replace")
+                    blocks = [{"type": "h1" if ln.startswith("# ") else ("h2" if ln.startswith("## ") else ("h3" if ln.startswith("### ") else "p")),
+                               "runs": [{"text": ln.lstrip("# ").strip() if ln.startswith(("# ", "## ", "### ")) else ln}]}
+                              for ln in text.splitlines()] or [{"type": "p", "runs": [{"text": ""}]}]
+                    doc = {
+                        "title": os.path.splitext(name)[0],
+                        "blocks": blocks,
+                        "style": {"font": "Georgia", "size": 12, "line_height": 1.6, "margin_mm": 25},
+                        "header": "", "footer": "", "page_numbers": True,
+                    }
+                    notes = {"universe_id": "", "work_id": "", "refs": [], "priority_refs": []}
+                    if not name.lower().endswith(".studio.json"):
+                        notes = doc_editor.load_sidecar_notes(path)
+                    self._send_json(200, {"ok": True, "kind": "text", "doc": doc, "text": text, "notes": notes, "path": path, "name": name})
+                elif ext in (".png", ".jpg", ".jpeg", ".webp"):
+                    mime = "image/jpeg" if ext in (".jpg", ".jpeg") else f"image/{ext[1:]}"
+                    b64 = base64.b64encode(raw).decode("ascii")
+                    self._send_json(200, {"ok": True, "kind": "image", "data_url": f"data:{mime};base64,{b64}", "path": path, "name": name})
+                elif ext == ".sff":
+                    parsed = sff_importer.parse_sff(raw)
+                    self._send_json(200, {"ok": True, "kind": "sff", "parsed": parsed, "path": path, "name": name})
+                elif ext == ".zip":
+                    parsed = sprite_export.parse_spritesheet_zip(raw, name)
+                    self._send_json(200, {"ok": True, "kind": "zip", "parsed": parsed, "path": path, "name": name})
+                else:
+                    self._send_json(400, {"ok": False, "message": f"Formato não suportado no explorador: {ext}"})
+            except Exception as e:
+                self._send_json(400, {"ok": False, "message": f"Falha ao abrir {name}: {e}"})
+            return
+
+        if parsed_path == "/api/image/tag":
+            if not self._guard("imagens", check_origin=True):
+                return
+            req = self._read_json(body)
+            name = req.get("name") or ""
+            p = resolve_output_image(name)
+            if not p or not self._can_see_image(name):
+                self._send_json(404, {"ok": False, "message": "Imagem não encontrada."})
+                return
+            sp = sidecar_json_path(p)
+            rec = {}
+            if os.path.isfile(sp):
+                try:
+                    with open(sp, "r", encoding="utf-8") as f:
+                        rec = json.load(f)
+                except Exception:
+                    rec = {}
+            rec["universe_id"] = req.get("universe_id") or ""
+            rec["universe_name"] = req.get("universe_name") or ""
+            rec["work_id"] = req.get("work_id") or ""
+            rec["work_title"] = req.get("work_title") or ""
+            with open(sp, "w", encoding="utf-8") as f:
+                json.dump(rec, f, ensure_ascii=False, indent=2)
+            self._send_json(200, {"ok": True, **rec})
             return
 
         if parsed_path in ("/api/image/open", "/api/image/delete"):

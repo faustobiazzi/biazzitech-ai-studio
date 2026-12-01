@@ -1,4 +1,4 @@
-// BiazziTech AI Studio - lógica do painel (servido em /ui/studio.js)
+// BiazziTech Studio - lógica do painel (servido em /ui/studio.js)
 const PRESETS = {
   gdscript: "Você é um programador sênior especialista em Godot 4.7 GDScript, shaders e arquitetura de jogos. Escreva código limpo, tipado e direto ao ponto.",
   lua: "Você é um programador sênior de jogos em Lua (LÖVE 2D, Defold, Roblox Luau, Pico-8, scripts embutidos). Escreva código Lua idiomático, comentado e direto; diga para qual engine/versão é quando fizer diferença.",
@@ -13,12 +13,69 @@ let convEditable = true;
 let convData = null;
 let chatDisplay = '';
 
+function showLoading(msg, pct, sub) {
+  const ov = document.getElementById('studio-loader');
+  if (!ov) return;
+  ov.style.display = 'flex';
+  const m = document.getElementById('loader-msg');
+  const b = document.getElementById('loader-bar');
+  const s = document.getElementById('loader-sub');
+  if (m && msg) m.textContent = msg;
+  if (b && pct != null) b.style.width = Math.max(5, Math.min(100, pct)) + '%';
+  if (s) s.textContent = sub || 'Processando...';
+}
+function hideLoading() {
+  const ov = document.getElementById('studio-loader');
+  if (ov) ov.style.display = 'none';
+}
+
 function switchTab(name, btn) {
   document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
   document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
   document.getElementById('view-' + name).classList.add('active');
-  btn.classList.add('active');
+  if (btn) btn.classList.add('active');
+  if (window.projOnTabChange) window.projOnTabChange(name);
   if (name === 'image') loadGallery();
+  if (name === 'editors') {
+    const docOn = document.getElementById('ed-tab-doc')?.classList.contains('on');
+    const vidOn = document.getElementById('ed-tab-video')?.classList.contains('on');
+    if (docOn && window.docInitOnce) docInitOnce();
+    else if (vidOn && window.vidInitOnce) vidInitOnce();
+    else if (window.edInitOnce) edInitOnce();
+  }
+  if (name === 'config') {
+    const accOn = document.getElementById('cfg-tab-access')?.classList.contains('on');
+    if (accOn) loadAccess();
+  }
+}
+
+function switchEditorTab(sub) {
+  const isDoc = sub === 'doc';
+  const isVid = sub === 'video';
+  const isImg = !isDoc && !isVid;
+  const pImg = document.getElementById('ed-pane-image');
+  const pDoc = document.getElementById('ed-pane-doc');
+  const pVid = document.getElementById('ed-pane-video');
+  if (pImg) pImg.style.display = isImg ? '' : 'none';
+  if (pDoc) pDoc.style.display = isDoc ? '' : 'none';
+  if (pVid) pVid.style.display = isVid ? '' : 'none';
+  document.getElementById('ed-tab-image')?.classList.toggle('on', isImg);
+  document.getElementById('ed-tab-doc')?.classList.toggle('on', isDoc);
+  document.getElementById('ed-tab-video')?.classList.toggle('on', isVid);
+  if (isDoc && window.docInitOnce) docInitOnce();
+  if (isVid && window.vidInitOnce) vidInitOnce();
+  if (isImg && window.edInitOnce) edInitOnce();
+}
+
+function switchConfigTab(sub) {
+  const isAcc = sub === 'access';
+  const pProv = document.getElementById('cfg-pane-providers');
+  const pAcc = document.getElementById('cfg-pane-access');
+  if (pProv) pProv.style.display = isAcc ? 'none' : '';
+  if (pAcc) pAcc.style.display = isAcc ? '' : 'none';
+  document.getElementById('cfg-tab-providers')?.classList.toggle('on', !isAcc);
+  document.getElementById('cfg-tab-access')?.classList.toggle('on', isAcc);
+  if (isAcc) loadAccess();
 }
 
 // ================= CONVERSAS (guardadas no servidor, com memória) =================
@@ -481,6 +538,7 @@ async function sendChat() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ conversation_id: currentConv, content, display, model, system: sysPrompt,
                              preset: presetKey, temperature: 0.7, web: webMode, location: location_,
+                             universe_id: document.getElementById('chat-universe')?.value || '',
                              secure: window.isSecureContext }),
       signal
     });
@@ -555,7 +613,7 @@ async function shareImage(data, img, prompt) {
   // 1) Menu "Compartilhar" do sistema (Windows/Android), quando o navegador permite
   if (navigator.canShare && navigator.canShare({ files: [file] })) {
     try {
-      await navigator.share({ files: [file], title: 'BiazziTech AI Studio', text: prompt || '' });
+      await navigator.share({ files: [file], title: 'BiazziTech Studio', text: prompt || '' });
       setStatus('Imagem compartilhada.');
       return;
     } catch (e) {
@@ -597,6 +655,16 @@ function buildImageCard(data, prompt) {
     if (!data.width) footer.firstChild.textContent = data.model + ` (${img.naturalWidth}x${img.naturalHeight})`;
   });
   if (galleryAdmin) footer.appendChild(el('span', 'ref-name', '👤 ' + (data.owner ? (data.owner === galleryMe ? 'você' : data.owner) : 'sem dono (imagem antiga)')));
+  const storyBadge = el('span', 'ref-name', '');
+  const updateStoryBadge = d => {
+    card.dataset.universeId = d.universe_id || '';
+    card.dataset.workId = d.work_id || '';
+    const txt = [d.universe_name, d.work_title].filter(Boolean).join(' · ');
+    storyBadge.textContent = txt ? ('📚 ' + txt) : '';
+    storyBadge.style.display = txt ? '' : 'none';
+  };
+  updateStoryBadge(data);
+  footer.appendChild(storyBadge);
   footer.appendChild(el('span', null, 'Salvo em: ' + data.saved_path));
 
   const actions = el('div', 'img-actions');
@@ -672,8 +740,18 @@ function buildImageCard(data, prompt) {
   bGodot.onclick = () => openGodot(data);
   if (!/\.png$/i.test(data.file_name || '')) { bGodot.disabled = true; bGodot.title = 'Só imagens PNG da galeria'; }
 
-  if (!data.file_name) { bOpen.disabled = bDel.disabled = bAnim.disabled = true; }
+  const bEdit = el('button', 'mini-btn', '✏️ Editar');
+  bEdit.title = 'Abre esta imagem no Editor de Imagens & Pixel Art';
+  bEdit.onclick = () => { if (window.openInEditor) openInEditor(src, data.file_name); };
+
+  const bTag = el('button', 'mini-btn', '🏷 História');
+  bTag.title = 'Vincular esta imagem a um Universo / História para filtrar na galeria';
+  bTag.onclick = () => { if (window.loreTagGalleryImage) loreTagGalleryImage(data, updateStoryBadge); };
+
+  if (!data.file_name) { bOpen.disabled = bDel.disabled = bAnim.disabled = bTag.disabled = true; }
   actions.appendChild(bOpen);
+  actions.appendChild(bEdit);
+  actions.appendChild(bTag);
   actions.appendChild(bShare);
   actions.appendChild(bRef);
   actions.appendChild(bAnim);
@@ -1949,7 +2027,7 @@ async function refreshDemo() {
     chat.appendChild(ol);
     const row = el('div', 'assist-row');
     const go = el('button', 'mini-btn key-save', 'Colar a chave na aba Provedores');
-    go.onclick = () => { const b = document.querySelector('.tab-btn[data-tab="providers"]'); if (b) b.click(); };
+    go.onclick = () => { const b = document.querySelector('.tab-btn[data-tab="config"]'); if (b) b.click(); switchConfigTab('providers'); };
     row.appendChild(go);
     row.appendChild(el('span', 'ref-name', 'Sem internet ou sem conta? Use uma IA no próprio PC: Ollama (bat\\Instalar_Ollama_IA.bat), se a máquina aguentar.'));
     chat.appendChild(row);
@@ -2712,9 +2790,19 @@ async function loadMe() {
   }
   // Mostra só as abas que o usuário pode usar
   const can = p => (me.perms || []).includes(p);
-  const vis = { chat: can('chat'), image: can('imagens'), providers: can('chat') || can('admin'), access: can('admin') };
+  const vis = { projects: can('imagens') || can('chat'), editors: can('imagens') || can('chat'), image: can('imagens'), chat: can('chat'), config: can('chat') || can('admin') };
   const addBtn = document.getElementById('btn-add-custom');
   if (addBtn) addBtn.style.display = can('admin') ? '' : 'none';
+  const edImgSub = document.getElementById('ed-tab-image');
+  if (edImgSub) edImgSub.style.display = can('imagens') ? '' : 'none';
+  const edVidSub = document.getElementById('ed-tab-video');
+  if (edVidSub) edVidSub.style.display = can('imagens') ? '' : 'none';
+  const edDocSub = document.getElementById('ed-tab-doc');
+  if (edDocSub) edDocSub.style.display = can('chat') ? '' : 'none';
+  const accSub = document.getElementById('cfg-tab-access');
+  if (accSub) accSub.style.display = can('admin') ? '' : 'none';
+  const provSub = document.getElementById('cfg-tab-providers');
+  if (provSub) provSub.style.display = (can('chat') || can('admin')) ? '' : 'none';
   document.querySelectorAll('.tab-btn[data-tab]').forEach(b => { b.style.display = vis[b.dataset.tab] ? '' : 'none'; });
   if (!(me.perms || []).length) { showLogin(me.auth_enabled ? '' : 'Sem permissão.'); return; }
   const active = document.querySelector('.tab-btn.active');
@@ -2722,14 +2810,25 @@ async function loadMe() {
     const first = [...document.querySelectorAll('.tab-btn[data-tab]')].find(b => b.style.display !== 'none');
     if (first) first.click();
   }
+  if (vis.editors && document.getElementById('view-editors')?.classList.contains('active')) {
+    if (can('imagens') && window.edInitOnce) edInitOnce();
+    else if (can('chat')) switchEditorTab('doc');
+  }
   if (vis.chat) loadConversations();
+  if (vis.projects && window.projLoadProjects) projLoadProjects();
+  if ((vis.chat || vis.image) && window.loadLoreUniverses) loadLoreUniverses();
   if (vis.chat || vis.image) refreshDemo();
   if (vis.image) loadGallery(false);
-  if (vis.providers) { loadProviders(true); setInterval(() => loadProviders(false), 15000); }
-  // ?tab=image|providers|access abre direto numa aba
+  if (vis.config) { loadProviders(true); setInterval(() => loadProviders(false), 15000); }
+  // ?tab=editor|image|chat|config|providers|access abre direto numa aba
   const want = new URLSearchParams(location.search).get('tab');
-  const wb = want && document.querySelector(`.tab-btn[data-tab="${want}"]`);
-  if (wb && wb.style.display !== 'none') wb.click();
+  if (want === 'providers' || want === 'access') {
+    const cb = document.querySelector('.tab-btn[data-tab="config"]');
+    if (cb && cb.style.display !== 'none') { cb.click(); switchConfigTab(want); }
+  } else {
+    const wb = want && document.querySelector(`.tab-btn[data-tab="${want}"]`);
+    if (wb && wb.style.display !== 'none') wb.click();
+  }
 }
 
 function permBoxes(selected, disabled) {
@@ -2808,6 +2907,22 @@ async function loadAccess() {
   net.appendChild(msgLine);
   box.appendChild(net);
 
+  // ---- Preferências do Editor (local)
+  const edSec = section('Editor de Imagens (preferências locais)');
+  const modeSel = el('select');
+  [['ask', 'Perguntar sempre (sobrescrever ou copiar)'], ['overwrite', 'Sempre sobrescrever'], ['copy', 'Sempre criar cópia']].forEach(([val, lbl]) => {
+    const o = el('option', null, lbl); o.value = val; modeSel.appendChild(o);
+  });
+  try { modeSel.value = localStorage.getItem('bt_ed_save_mode') || 'ask'; } catch (e) {}
+  modeSel.onchange = () => {
+    try { localStorage.setItem('bt_ed_save_mode', modeSel.value); } catch (e) {}
+    setStatus('Preferência do Editor salva.');
+  };
+  const edRow = el('div', 'prov-row');
+  edRow.append(document.createTextNode('Ao salvar imagem já existente: '), modeSel);
+  edSec.appendChild(edRow);
+  box.appendChild(edSec);
+
   // ---- HTTPS
   const hs = section('HTTPS na rede (criptografia)');
   hs.appendChild(row('Situação', https.ready ? `Ativo: a rede usa https na porta ${https.port}; a porta ${d.running_port} fica só neste PC.`
@@ -2836,7 +2951,7 @@ async function loadAccess() {
     catch (e) { pmsg.className = 'key-msg err'; pmsg.textContent = e.message; }
   };
   rbtn.onclick = async () => {
-    if (!confirm('Reiniciar o servidor do BiazziTech AI Studio agora?\n\nPedidos em andamento serão interrompidos e configurações/porta serão recarregadas.')) return;
+    if (!confirm('Reiniciar o servidor do BiazziTech Studio agora?\n\nPedidos em andamento serão interrompidos e configurações/porta serão recarregadas.')) return;
     rbtn.disabled = true;
     pmsg.className = 'key-msg'; pmsg.textContent = 'Reiniciando servidor... aguarde alguns segundos.';
     try {
@@ -2933,6 +3048,16 @@ async function loadAccess() {
 }
 
 loadMe();
+
+(function applyInitialViewParam() {
+  const v = new URLSearchParams(window.location.search).get('view');
+  if (!v) return;
+  if (v === 'doc' || v === 'image' || v === 'video') {
+    const edBtn = document.querySelector('.tab-btn[onclick*="\'editors\'"]');
+    switchTab('editors', edBtn);
+    switchEditorTab(v);
+  }
+})();
 
 // ================= APP INSTALÁVEL (PWA) =================
 // O navegador só registra o service worker em contexto seguro (HTTPS ou localhost).

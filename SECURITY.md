@@ -5,7 +5,7 @@
 **Não abra uma issue pública** para falhas de segurança (outras pessoas poderiam explorá-la antes da correção).
 
 - Use **Security → Report a vulnerability** neste repositório no GitHub (aviso privado), ou
-- escreva para `fausto@biazzitech.com.br` com o assunto "Segurança - BiazziTech AI Studio".
+- escreva para `fausto@biazzitech.com.br` com o assunto "Segurança - BiazziTech Studio".
 
 Conte o que acontece, como reproduzir e a versão usada. A resposta vem em até 7 dias; depois da correção,
 você recebe os créditos no histórico de versões (se quiser).

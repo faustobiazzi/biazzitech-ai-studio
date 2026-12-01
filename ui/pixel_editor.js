@@ -1,0 +1,2740 @@
+// BiazziTech AI Studio - Editor local de Imagens & Pixel Art (camadas, remoção de fundo, grade, régua e retícula)
+(function () {
+  const PALETTE = [
+    '#000000', '#1d2b53', '#7e2553', '#008751', '#ab5236', '#5f574f',
+    '#c2c3c7', '#fff1e8', '#ff004d', '#ffa300', '#ffec27', '#00e436',
+    '#29adff', '#83769c', '#ff77a8', '#ffccaa', '#3a4466', '#ffffff'
+  ];
+
+  const state = {
+    inited: false,
+    w: 32,
+    h: 32,
+    layers: [],
+    activeLayer: 0,
+    tool: 'pencil',
+    shape: 'square',
+    size: 1,
+    tol: 24,
+    paintTransparent: false,
+    zoom: 12,
+    panX: 0,
+    panY: 0,
+    opts: { grid: true, gridStep: 1, ruler: true, reticle: true, checker: true },
+    cursor: { x: -1, y: -1, inside: false },
+    drawing: false,
+    panning: false,
+    spaceDown: false,
+    lastPt: null,
+    shapeStart: null,
+    selection: null,
+    polySelection: null,
+    lassoPts: [],
+    freePts: [],
+    polyPts: [],
+    shapePreview: null,
+    pendingShape: null,
+    shapeDrag: null,
+    customBrush: null,
+    undoStack: [],
+    redoStack: [],
+    sourceName: '',
+    galleryFileName: ''
+  };
+
+  function $(id) { return document.getElementById(id); }
+
+  function createLayer(name, w, h) {
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    return { id: Math.random().toString(36).slice(2, 9), name, visible: true, opacity: 1, blend: 'source-over', canvas: c, ctx: c.getContext('2d', { willReadFrequently: true }) };
+  }
+
+  function cloneLayersSnapshot() {
+    return {
+      w: state.w,
+      h: state.h,
+      activeLayer: state.activeLayer,
+      layers: state.layers.map(l => {
+        const copy = createLayer(l.name, state.w, state.h);
+        copy.id = l.id;
+        copy.visible = l.visible;
+        copy.opacity = l.opacity;
+        copy.blend = l.blend || 'source-over';
+        if (l.isGroup) copy.isGroup = true;
+        if (l.groupId) copy.groupId = l.groupId;
+        if (l.collapsed) copy.collapsed = true;
+        if (l.linked) copy.linked = true;
+        if (l.panelPoly) copy.panelPoly = l.panelPoly.map(p => [p[0], p[1]]);
+        if (l.panelOverflow) copy.panelOverflow = true;
+        if (l.panelHiddenFrame) copy.panelHiddenFrame = true;
+        copy.ctx.drawImage(l.canvas, 0, 0);
+        return copy;
+      })
+    };
+  }
+
+  function pushUndo() {
+    state.undoStack.push(cloneLayersSnapshot());
+    if (state.undoStack.length > 30) state.undoStack.shift();
+    state.redoStack.length = 0;
+  }
+
+  function restoreSnapshot(snap) {
+    state.w = snap.w;
+    state.h = snap.h;
+    state.layers = snap.layers;
+    state.activeLayer = Math.min(snap.activeLayer, state.layers.length - 1);
+    $('ed-w').value = state.w;
+    $('ed-h').value = state.h;
+    renderLayersList();
+    renderAll();
+  }
+
+  window.edUndo = function () {
+    if (!state.undoStack.length) return;
+    state.redoStack.push(cloneLayersSnapshot());
+    restoreSnapshot(state.undoStack.pop());
+  };
+
+  window.edRedo = function () {
+    if (!state.redoStack.length) return;
+    state.undoStack.push(cloneLayersSnapshot());
+    restoreSnapshot(state.redoStack.pop());
+  };
+
+  function curLayer() {
+    return state.layers[state.activeLayer] || state.layers[0];
+  }
+
+  function hexToRgba(hex) {
+    const h = hex.replace('#', '');
+    return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16), 255];
+  }
+
+  function rgbaToHex(r, g, b) {
+    return '#' + [r, g, b].map(v => v.toString(16).padStart(2, '0')).join('');
+  }
+
+  function loadCustomPalette() {
+    try { return JSON.parse(localStorage.getItem('bt_ed_custom_palette') || '[]'); } catch (e) { return []; }
+  }
+
+  function saveCustomPalette(list) {
+    try { localStorage.setItem('bt_ed_custom_palette', JSON.stringify(list.slice(0, 30))); } catch (e) {}
+  }
+
+  function buildPalette() {
+    const box = $('ed-palette');
+    if (!box) return;
+    box.innerHTML = '';
+    PALETTE.forEach(hex => {
+      const btn = document.createElement('button');
+      btn.className = 'ed-swatch';
+      btn.style.background = hex;
+      btn.title = hex;
+      btn.onclick = () => { $('ed-color').value = hex; edSyncHexFromColor(); };
+      box.appendChild(btn);
+    });
+    loadCustomPalette().forEach((hex, idx) => {
+      const btn = document.createElement('button');
+      btn.className = 'ed-swatch custom';
+      btn.style.background = hex;
+      btn.title = hex + ' (personalizada — clique direito para remover)';
+      btn.onclick = () => { $('ed-color').value = hex; edSyncHexFromColor(); };
+      btn.oncontextmenu = e => {
+        e.preventDefault();
+        const cur = loadCustomPalette();
+        cur.splice(idx, 1);
+        saveCustomPalette(cur);
+        buildPalette();
+      };
+      box.appendChild(btn);
+    });
+  }
+
+  window.edSyncHexFromColor = function () {
+    const c = $('ed-color')?.value;
+    if (c && $('ed-hex')) $('ed-hex').value = c;
+  };
+
+  window.edSetHexColor = function (val) {
+    const v = (val || '').trim();
+    if (/^#[0-9a-fA-F]{6}$/.test(v)) {
+      $('ed-color').value = v.toLowerCase();
+    } else {
+      edSyncHexFromColor();
+    }
+  };
+
+  window.edAddCustomColor = function () {
+    const hex = ($('ed-color')?.value || '').toLowerCase();
+    if (!hex) return;
+    const list = loadCustomPalette();
+    if (!list.includes(hex) && !PALETTE.includes(hex)) {
+      list.push(hex);
+      saveCustomPalette(list);
+      buildPalette();
+    }
+  };
+
+  function syncOptButtons() {
+    $('ed-btn-grid').classList.toggle('on', state.opts.grid);
+    $('ed-btn-ruler').classList.toggle('on', state.opts.ruler);
+    $('ed-btn-reticle').classList.toggle('on', state.opts.reticle);
+    $('ed-btn-checker').classList.toggle('on', state.opts.checker);
+    $('ed-stage-wrap').classList.toggle('no-ruler', !state.opts.ruler);
+    $('ed-zoom-lbl').textContent = Math.round(state.zoom * 100) + '%';
+  }
+
+  window.edToggleOpt = function (key) {
+    state.opts[key] = !state.opts[key];
+    syncOptButtons();
+    renderAll();
+  };
+
+  window.edSetGridStep = function (val) {
+    state.opts.gridStep = Math.max(1, parseInt(val, 10) || 1);
+    renderAll();
+  };
+
+  window.edSetTool = function (tool) {
+    if (state.tool === 'polygon' && tool !== 'polygon' && state.polyPts.length >= 3) commitPolygon();
+    state.tool = tool;
+    document.querySelectorAll('.ed-tool').forEach(b => {
+      const match = b.dataset.tool === tool || (b.id === 'ed-shape-tool-btn' && tool !== 'line' && SHAPE_TOOLS.has(tool));
+      b.classList.toggle('active', match);
+    });
+    const vp = $('ed-viewport');
+    if (vp) vp.style.cursor = tool === 'pan' ? 'grab' : 'crosshair';
+  };
+
+  window.edPickShapeTool = function (tool, icon) {
+    const btn = $('ed-shape-tool-btn');
+    if (btn) {
+      btn.dataset.tool = tool;
+      btn.innerHTML = icon + '<span class="ed-fly-caret">▾</span>';
+    }
+    const menu = $('ed-shape-menu');
+    if (menu) menu.style.display = 'none';
+    edSetTool(tool);
+  };
+
+  function bindShapeFlyout() {
+    const btn = $('ed-shape-tool-btn');
+    const menu = $('ed-shape-menu');
+    if (!btn || !menu) return;
+    let holdTimer = null;
+    let held = false;
+    const showMenu = () => {
+      const r = btn.getBoundingClientRect();
+      menu.style.left = Math.round(r.right + 4) + 'px';
+      menu.style.top = Math.round(r.top) + 'px';
+      menu.style.display = 'flex';
+    };
+    btn.addEventListener('pointerdown', e => {
+      if (e.button === 2) return;
+      held = false;
+      holdTimer = setTimeout(() => {
+        held = true;
+        showMenu();
+      }, 280);
+    });
+    btn.addEventListener('pointerup', () => {
+      if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; }
+      if (!held) edSetTool(btn.dataset.tool || 'rect');
+    });
+    btn.addEventListener('pointerleave', () => {
+      if (holdTimer) { clearTimeout(holdTimer); holdTimer = null; }
+    });
+    btn.addEventListener('contextmenu', e => {
+      e.preventDefault();
+      if (menu.style.display === 'none') showMenu();
+      else menu.style.display = 'none';
+    });
+    document.addEventListener('pointerdown', e => {
+      if (menu.style.display !== 'none' && !btn.contains(e.target) && !menu.contains(e.target)) {
+        menu.style.display = 'none';
+      }
+    });
+  }
+
+  window.edSetSize = function (v) {
+    state.size = Math.max(1, parseInt(v, 10) || 1);
+    $('ed-size-lbl').textContent = state.size;
+    if (window.edUpdatePendingStyle) edUpdatePendingStyle();
+    renderAll();
+  };
+
+  window.edSetShape = function (v) {
+    state.shape = v || 'square';
+    renderAll();
+  };
+
+  window.edImportBrushStamp = function (input) {
+    const file = input.files && input.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        state.customBrush = img;
+        state.shape = 'custom';
+        if ($('ed-shape')) $('ed-shape').value = 'custom';
+        if (window.setStatus) setStatus('Ponta de pincel importada: ' + file.name);
+        renderAll();
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+    input.value = '';
+  };
+
+  window.edSetTol = function (v) {
+    state.tol = Math.max(0, parseInt(v, 10) || 0);
+    $('ed-tol-lbl').textContent = state.tol;
+  };
+
+  window.edApplyPreset = function (val) {
+    if (val === 'custom') return;
+    const [w, h] = val.split('x').map(n => parseInt(n, 10));
+    if (w && h) { $('ed-w').value = w; $('ed-h').value = h; }
+  };
+
+  window.edMarkCustomPreset = function () {
+    const sel = $('ed-preset');
+    if (sel) sel.value = 'custom';
+  };
+
+  window.edNewCanvas = function (wOverride, hOverride) {
+    const w = Math.max(1, Math.min(4096, parseInt(wOverride || $('ed-w').value, 10) || 32));
+    const h = Math.max(1, Math.min(4096, parseInt(hOverride || $('ed-h').value, 10) || 32));
+    $('ed-w').value = w;
+    $('ed-h').value = h;
+    state.w = w;
+    state.h = h;
+    state.layers = [createLayer('Camada 1', w, h)];
+    state.activeLayer = 0;
+    state.undoStack.length = 0;
+    state.redoStack.length = 0;
+    state.sourceName = '';
+    state.galleryFileName = '';
+    renderLayersList();
+    edFitView();
+  };
+
+  window.edResizeCanvas = function () {
+    const w = Math.max(1, Math.min(4096, parseInt($('ed-w').value, 10) || state.w));
+    const h = Math.max(1, Math.min(4096, parseInt($('ed-h').value, 10) || state.h));
+    if (w === state.w && h === state.h) return;
+    pushUndo();
+    state.layers = state.layers.map(l => {
+      const nl = createLayer(l.name, w, h);
+      nl.visible = l.visible;
+      nl.opacity = l.opacity;
+      nl.ctx.drawImage(l.canvas, 0, 0);
+      return nl;
+    });
+    state.w = w;
+    state.h = h;
+    renderLayersList();
+    edFitView();
+  };
+
+  window.edFitView = function () {
+    const vp = $('ed-viewport');
+    if (!vp) return;
+    const rect = vp.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const pad = 28;
+    const z = Math.max(0.25, Math.min(32, Math.min((rect.width - pad) / state.w, (rect.height - pad) / state.h)));
+    state.zoom = state.w <= 128 ? Math.max(1, Math.floor(z)) : z;
+    state.panX = Math.floor((rect.width - state.w * state.zoom) / 2);
+    state.panY = Math.floor((rect.height - state.h * state.zoom) / 2);
+    syncOptButtons();
+    renderAll();
+  };
+
+  window.edZoomBy = function (factor, anchorX, anchorY) {
+    const vp = $('ed-viewport');
+    if (!vp) return;
+    const rect = vp.getBoundingClientRect();
+    const cx = anchorX != null ? anchorX : rect.width / 2;
+    const cy = anchorY != null ? anchorY : rect.height / 2;
+    const wx = (cx - state.panX) / state.zoom;
+    const wy = (cy - state.panY) / state.zoom;
+    state.zoom = Math.max(0.15, Math.min(40, state.zoom * factor));
+    state.panX = Math.round(cx - wx * state.zoom);
+    state.panY = Math.round(cy - wy * state.zoom);
+    syncOptButtons();
+    renderAll();
+  };
+
+  // ---------------- Camadas & Pastas ----------------
+  function findGroup(gid) {
+    return gid ? state.layers.find(x => x.id === gid && x.isGroup) : null;
+  }
+
+  function resolveLayerProps(l) {
+    const grp = findGroup(l.groupId);
+    const linkedPanel = (!l.panelPoly && l.linked) ? state.layers.find(x => x.linked && x.panelPoly) : null;
+    const panelSrc = l.panelPoly ? l : (grp && grp.panelPoly ? grp : linkedPanel);
+    return {
+      visible: !!l.visible && (grp ? !!grp.visible : true),
+      opacity: grp ? (l.opacity * grp.opacity) : l.opacity,
+      panelPoly: panelSrc ? panelSrc.panelPoly : null,
+      panelOverflow: panelSrc ? !!panelSrc.panelOverflow : false,
+      panelHiddenFrame: panelSrc ? !!panelSrc.panelHiddenFrame : false,
+    };
+  }
+
+  window.edAddGroup = function () {
+    pushUndo();
+    const g = createLayer(`Pasta ${state.layers.filter(x => x.isGroup).length + 1}`, state.w, state.h);
+    g.isGroup = true;
+    g.collapsed = false;
+    state.layers.push(g);
+    state.activeLayer = state.layers.length - 1;
+    renderLayersList();
+    renderAll();
+  };
+
+  window.edAddSubLayer = function (idx) {
+    const target = state.layers[idx];
+    if (!target) return;
+    pushUndo();
+    if (target.isGroup) {
+      const sub = createLayer(`Subcamada`, state.w, state.h);
+      sub.groupId = target.id;
+      target.collapsed = false;
+      state.layers.splice(idx, 0, sub);
+      state.activeLayer = idx;
+    } else {
+      // Promove camada/quadrinho para pasta mantendo moldura no grupo
+      const grp = createLayer(target.name, state.w, state.h);
+      grp.isGroup = true;
+      grp.collapsed = false;
+      if (target.panelPoly) {
+        grp.panelPoly = target.panelPoly;
+        grp.panelOverflow = !!target.panelOverflow;
+        grp.panelHiddenFrame = !!target.panelHiddenFrame;
+        delete target.panelPoly;
+      }
+      target.name = target.name + ' (Base)';
+      target.groupId = grp.id;
+      const sub = createLayer('Camada extra', state.w, state.h);
+      sub.groupId = grp.id;
+      state.layers.splice(idx + 1, 0, sub, grp);
+      state.activeLayer = idx + 1;
+    }
+    renderLayersList();
+    renderAll();
+  };
+
+  window.edToggleNest = function (idx) {
+    const l = state.layers[idx];
+    if (!l || l.isGroup) return;
+    pushUndo();
+    if (l.groupId) {
+      l.groupId = '';
+    } else {
+      for (let j = idx + 1; j < state.layers.length; j++) {
+        if (state.layers[j].isGroup) { l.groupId = state.layers[j].id; break; }
+      }
+    }
+    renderLayersList();
+    renderAll();
+  };
+
+  function renderLayersList() {
+    const list = $('ed-layers-list');
+    if (!list) return;
+    list.innerHTML = '';
+    for (let i = state.layers.length - 1; i >= 0; i--) {
+      const l = state.layers[i];
+      const grp = findGroup(l.groupId);
+      if (grp && grp.collapsed) continue;
+
+      const row = document.createElement('div');
+      row.className = 'ed-layer-row' + (i === state.activeLayer ? ' active' : '');
+      if (grp) row.style.cssText = 'margin-left:14px;border-left:2px solid #ffc107;padding-left:4px';
+      row.onclick = () => { state.activeLayer = i; renderLayersList(); renderAll(); };
+
+      if (l.isGroup) {
+        const colBtn = document.createElement('button');
+        colBtn.className = 'ed-layer-btn';
+        colBtn.textContent = l.collapsed ? '▸' : '▾';
+        colBtn.title = 'Expandir/recolher pasta';
+        colBtn.onclick = e => { e.stopPropagation(); l.collapsed = !l.collapsed; renderLayersList(); };
+        row.appendChild(colBtn);
+      }
+
+      const eye = document.createElement('button');
+      eye.className = 'ed-layer-btn';
+      eye.textContent = l.visible ? '👁' : '🚫';
+      eye.title = 'Mostrar/ocultar camada';
+      eye.onclick = e => { e.stopPropagation(); l.visible = !l.visible; renderLayersList(); renderAll(); };
+
+      const name = document.createElement('span');
+      name.className = 'ed-layer-name';
+      name.textContent = (l.isGroup ? '📁 ' : '') + l.name;
+      name.ondblclick = e => {
+        e.stopPropagation();
+        const nn = prompt('Nome da camada:', l.name);
+        if (nn && nn.trim()) { l.name = nn.trim(); renderLayersList(); }
+      };
+
+      const opBadge = document.createElement('span');
+      opBadge.className = 'ed-layer-op';
+      opBadge.dataset.layerIdx = String(i);
+      opBadge.textContent = Math.round(l.opacity * 100) + '%';
+
+      const subBtn = document.createElement('button');
+      subBtn.className = 'ed-layer-btn';
+      subBtn.textContent = '+Sub';
+      subBtn.title = 'Adicionar subcamada aninhada';
+      subBtn.onclick = e => { e.stopPropagation(); edAddSubLayer(i); };
+
+      const nestBtn = !l.isGroup ? document.createElement('button') : null;
+      if (nestBtn) {
+        nestBtn.className = 'ed-layer-btn';
+        nestBtn.textContent = l.groupId ? '↖' : '↳';
+        nestBtn.title = l.groupId ? 'Desaninhar da pasta' : 'Aninhar na pasta acima';
+        nestBtn.onclick = e => { e.stopPropagation(); edToggleNest(i); };
+      }
+
+      const linkBtn = !l.isGroup ? document.createElement('button') : null;
+      if (linkBtn) {
+        linkBtn.className = 'ed-layer-btn';
+        linkBtn.textContent = '🔗';
+        linkBtn.title = l.linked ? 'Camada vinculada (compartilha crop de quadrinho e mescla junta) — clique para desvincular' : 'Vincular camada (🔗)';
+        if (l.linked) linkBtn.style.color = '#ffc107';
+        else linkBtn.style.opacity = '0.45';
+        linkBtn.onclick = e => { e.stopPropagation(); l.linked = !l.linked; renderLayersList(); renderAll(); };
+      }
+
+      const up = document.createElement('button');
+      up.className = 'ed-layer-btn'; up.textContent = '↑'; up.title = 'Subir camada';
+      up.onclick = e => { e.stopPropagation(); moveLayer(i, 1); };
+
+      const dn = document.createElement('button');
+      dn.className = 'ed-layer-btn'; dn.textContent = '↓'; dn.title = 'Descer camada';
+      dn.onclick = e => { e.stopPropagation(); moveLayer(i, -1); };
+
+      const del = document.createElement('button');
+      del.className = 'ed-layer-btn'; del.textContent = '✕'; del.title = 'Excluir camada';
+      del.onclick = e => { e.stopPropagation(); deleteLayer(i); };
+
+      row.append(eye, name, opBadge, subBtn);
+      if (linkBtn) row.appendChild(linkBtn);
+      if (nestBtn) row.appendChild(nestBtn);
+      row.append(up, dn, del);
+      list.appendChild(row);
+      if (l.panelPoly) {
+        const sub = document.createElement('div');
+        sub.style.cssText = 'display:flex;flex-wrap:wrap;gap:4px;align-items:center;padding:3px 6px 5px;margin:-2px 0 4px;background:rgba(255,255,255,0.03);border:1px solid var(--border);border-top:none;border-radius:0 0 5px 5px;font-size:10.5px';
+        const mkChk = (lbl, checked, title, fn) => {
+          const lb = document.createElement('label');
+          lb.style.cssText = 'display:inline-flex;align-items:center;gap:3px;cursor:pointer';
+          lb.title = title;
+          const inp = document.createElement('input');
+          inp.type = 'checkbox';
+          inp.checked = !!checked;
+          inp.onchange = () => { fn(inp.checked); renderAll(); };
+          lb.append(inp, document.createTextNode(lbl));
+          return lb;
+        };
+        const ovChk = mkChk('Vazar', l.panelOverflow, 'Permite a imagem vazar e ser exibida sobre as outras camadas', v => { l.panelOverflow = v; });
+        const hidChk = mkChk('Ocultar moldura', l.panelHiddenFrame, 'Mantém a área da moldura sem desenhar a borda na tela', v => { l.panelHiddenFrame = v; });
+        const bGal = document.createElement('button');
+        bGal.className = 'mini-btn';
+        bGal.style.cssText = 'font-size:10px;padding:1px 5px';
+        bGal.textContent = '🖼 Galeria';
+        bGal.onclick = e => { e.stopPropagation(); edOpenPanelGallery(i); };
+        const bAi = document.createElement('button');
+        bAi.className = 'mini-btn';
+        bAi.style.cssText = 'font-size:10px;padding:1px 5px';
+        bAi.textContent = '✨ IA';
+        bAi.onclick = e => { e.stopPropagation(); edOpenPanelAi(i); };
+        sub.append(ovChk, hidChk, bGal, bAi);
+        list.appendChild(sub);
+      }
+    }
+    const cur = curLayer();
+    if (cur) {
+      const pct = Math.round(cur.opacity * 100);
+      $('ed-op').value = pct;
+      $('ed-op-lbl').textContent = pct + '%';
+      if ($('ed-blend')) $('ed-blend').value = cur.blend || 'source-over';
+    }
+  }
+
+  function moveLayer(idx, dir) {
+    const target = idx + dir;
+    if (target < 0 || target >= state.layers.length) return;
+    pushUndo();
+    const [item] = state.layers.splice(idx, 1);
+    state.layers.splice(target, 0, item);
+    state.activeLayer = target;
+    renderLayersList();
+    renderAll();
+  }
+
+  function deleteLayer(idx) {
+    if (state.layers.length <= 1) return alert('É preciso manter ao menos 1 camada.');
+    pushUndo();
+    state.layers.splice(idx, 1);
+    state.activeLayer = Math.max(0, Math.min(state.activeLayer, state.layers.length - 1));
+    renderLayersList();
+    renderAll();
+  }
+
+  window.edAddLayer = function () {
+    pushUndo();
+    const l = createLayer('Camada ' + (state.layers.length + 1), state.w, state.h);
+    state.layers.splice(state.activeLayer + 1, 0, l);
+    state.activeLayer += 1;
+    renderLayersList();
+    renderAll();
+  };
+
+  window.edDupLayer = function () {
+    const src = curLayer();
+    if (!src) return;
+    pushUndo();
+    const copy = createLayer(src.name + ' cópia', state.w, state.h);
+    copy.opacity = src.opacity;
+    copy.ctx.drawImage(src.canvas, 0, 0);
+    state.layers.splice(state.activeLayer + 1, 0, copy);
+    state.activeLayer += 1;
+    renderLayersList();
+    renderAll();
+  };
+
+  window.edMergeDown = function () {
+    if (state.activeLayer <= 0) return;
+    pushUndo();
+    const top = state.layers[state.activeLayer];
+    const bot = state.layers[state.activeLayer - 1];
+    bot.ctx.save();
+    bot.ctx.globalAlpha = top.opacity;
+    bot.ctx.drawImage(top.canvas, 0, 0);
+    bot.ctx.restore();
+    state.layers.splice(state.activeLayer, 1);
+    state.activeLayer -= 1;
+    renderLayersList();
+    renderAll();
+  };
+
+  function mergeLayerSubset(predicate, mergedName) {
+    const picked = state.layers.filter(l => !l.isGroup && predicate(l));
+    if (picked.length < 2) {
+      alert('É necessário pelo menos 2 camadas correspondentes para mesclar.');
+      return;
+    }
+    pushUndo();
+    const out = createLayer(mergedName, state.w, state.h);
+    const panelOwner = picked.find(l => l.panelPoly);
+    if (panelOwner) {
+      out.panelPoly = panelOwner.panelPoly.map(p => [p[0], p[1]]);
+      out.panelOverflow = !!panelOwner.panelOverflow;
+      out.panelHiddenFrame = !!panelOwner.panelHiddenFrame;
+    }
+    picked.forEach(l => {
+      const rp = resolveLayerProps(l);
+      out.ctx.save();
+      out.ctx.globalAlpha = rp.opacity;
+      out.ctx.globalCompositeOperation = l.blend || 'source-over';
+      if (rp.panelPoly && !rp.panelOverflow) {
+        out.ctx.beginPath();
+        rp.panelPoly.forEach(([px, py], k) => { if (k === 0) out.ctx.moveTo(px, py); else out.ctx.lineTo(px, py); });
+        out.ctx.closePath();
+        out.ctx.clip();
+      }
+      out.ctx.drawImage(l.canvas, 0, 0);
+      out.ctx.restore();
+    });
+    const firstIdx = state.layers.findIndex(l => picked.includes(l));
+    const remaining = state.layers.filter(l => !picked.includes(l));
+    remaining.splice(Math.min(firstIdx, remaining.length), 0, out);
+    state.layers = remaining;
+    state.activeLayer = state.layers.indexOf(out);
+    renderLayersList();
+    renderAll();
+  }
+
+  window.edMergeVisible = function () {
+    mergeLayerSubset(l => resolveLayerProps(l).visible, 'Camadas visíveis');
+  };
+
+  window.edMergeLinked = function () {
+    mergeLayerSubset(l => !!l.linked, 'Camadas vinculadas');
+  };
+
+  window.edSetLayerOpacity = function (val) {
+    const cur = curLayer();
+    if (!cur) return;
+    cur.opacity = Math.max(0, Math.min(1, parseInt(val, 10) / 100));
+    const pct = Math.round(cur.opacity * 100) + '%';
+    $('ed-op-lbl').textContent = pct;
+    const badge = document.querySelector(`.ed-layer-op[data-layer-idx="${state.activeLayer}"]`);
+    if (badge) badge.textContent = pct;
+    renderAll();
+  };
+
+  window.edSetLayerBlend = function (val) {
+    const cur = curLayer();
+    if (!cur) return;
+    cur.blend = val || 'source-over';
+    renderAll();
+  };
+
+  // ---------------- Desenho & Remoção de Fundo ----------------
+  function drawStamp(ctx, x, y, tool, size, color) {
+    const half = Math.floor(size / 2);
+    const x0 = x - half;
+    const y0 = y - half;
+    const isErase = tool === 'eraser' || state.paintTransparent;
+    const shape = state.shape || 'square';
+
+    if (shape === 'custom' && state.customBrush) {
+      const tmp = document.createElement('canvas');
+      tmp.width = size; tmp.height = size;
+      const tctx = tmp.getContext('2d');
+      tctx.imageSmoothingEnabled = false;
+      tctx.drawImage(state.customBrush, 0, 0, size, size);
+      if (!isErase) {
+        tctx.globalCompositeOperation = 'source-in';
+        tctx.fillStyle = color;
+        tctx.fillRect(0, 0, size, size);
+      }
+      ctx.save();
+      if (isErase) ctx.globalCompositeOperation = 'destination-out';
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(tmp, x0, y0);
+      ctx.restore();
+      return;
+    }
+
+    if (shape === 'soft' && size > 2) {
+      ctx.save();
+      if (isErase) ctx.globalCompositeOperation = 'destination-out';
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(x + 0.5, y + 0.5, size / 2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      return;
+    }
+
+    const paint = (px, py) => {
+      if (isErase) ctx.clearRect(px, py, 1, 1);
+      else ctx.fillRect(px, py, 1, 1);
+    };
+
+    if (!isErase) ctx.fillStyle = color;
+    if (shape === 'square' || size <= 1) {
+      if (isErase) ctx.clearRect(x0, y0, size, size);
+      else ctx.fillRect(x0, y0, size, size);
+      return;
+    }
+
+    const r = (size - 1) / 2;
+    const cx = x0 + r;
+    const cy = y0 + r;
+    for (let dy = 0; dy < size; dy++) {
+      for (let dx = 0; dx < size; dx++) {
+        const px = x0 + dx;
+        const py = y0 + dy;
+        const distX = Math.abs(px - cx);
+        const distY = Math.abs(py - cy);
+        if (shape === 'circle_px' && (distX * distX + distY * distY) <= (r + 0.35) * (r + 0.35)) {
+          paint(px, py);
+        } else if (shape === 'diamond' && (distX + distY) <= r + 0.35) {
+          paint(px, py);
+        }
+      }
+    }
+  }
+
+  function applySymmetry(x, y, fn) {
+    fn(x, y);
+    const sx = $('ed-sym-x').checked;
+    const sy = $('ed-sym-y').checked;
+    if (sx) fn(state.w - 1 - x, y);
+    if (sy) fn(x, state.h - 1 - y);
+    if (sx && sy) fn(state.w - 1 - x, state.h - 1 - y);
+  }
+
+  function drawLinePoints(x0, y0, x1, y1, cb) {
+    let dx = Math.abs(x1 - x0), sx = x0 < x1 ? 1 : -1;
+    let dy = -Math.abs(y1 - y0), sy = y0 < y1 ? 1 : -1;
+    let err = dx + dy;
+    while (true) {
+      cb(x0, y0);
+      if (x0 === x1 && y0 === y1) break;
+      const e2 = 2 * err;
+      if (e2 >= dy) { err += dy; x0 += sx; }
+      if (e2 <= dx) { err += dx; y0 += sy; }
+    }
+  }
+
+  function colorDist(d, idx, r, g, b, a) {
+    return Math.abs(d[idx] - r) + Math.abs(d[idx + 1] - g) + Math.abs(d[idx + 2] - b) + Math.abs(d[idx + 3] - a);
+  }
+
+  function floodAction(startX, startY, eraseMode) {
+    const l = curLayer();
+    if (!l) return;
+    const w = state.w, h = state.h;
+    if (startX < 0 || startY < 0 || startX >= w || startY >= h) return;
+    const img = l.ctx.getImageData(0, 0, w, h);
+    const d = img.data;
+    const i0 = (startY * w + startX) * 4;
+    const sr = d[i0], sg = d[i0 + 1], sb = d[i0 + 2], sa = d[i0 + 3];
+    const [tr, tg, tb, ta] = eraseMode ? [0, 0, 0, 0] : hexToRgba($('ed-color').value);
+    if (!eraseMode && sr === tr && sg === tg && sb === tb && sa === ta) return;
+    if (eraseMode && sa === 0) return;
+
+    const tol = state.tol * 3;
+    const visited = new Uint8Array(w * h);
+    const stack = [startX, startY];
+    while (stack.length) {
+      const y = stack.pop();
+      const x = stack.pop();
+      const p = y * w + x;
+      if (visited[p]) continue;
+      const idx = p * 4;
+      if (colorDist(d, idx, sr, sg, sb, sa) > tol) continue;
+      visited[p] = 1;
+      d[idx] = tr; d[idx + 1] = tg; d[idx + 2] = tb; d[idx + 3] = ta;
+      if (x > 0) stack.push(x - 1, y);
+      if (x + 1 < w) stack.push(x + 1, y);
+      if (y > 0) stack.push(x, y - 1);
+      if (y + 1 < h) stack.push(x, y + 1);
+    }
+    l.ctx.putImageData(img, 0, 0);
+  }
+
+  window.edRemoveBgCorners = function () {
+    const l = curLayer();
+    if (!l) return;
+    pushUndo();
+    [[0, 0], [state.w - 1, 0], [0, state.h - 1], [state.w - 1, state.h - 1]].forEach(([cx, cy]) => {
+      floodAction(cx, cy, true);
+    });
+    renderAll();
+  };
+
+  function clearColorOnLayer(l, hexColor) {
+    const [tr, tg, tb] = hexToRgba(hexColor);
+    const tol = state.tol * 3;
+    const img = l.ctx.getImageData(0, 0, state.w, state.h);
+    const d = img.data;
+    for (let i = 0; i < d.length; i += 4) {
+      if (d[i + 3] > 0 && Math.abs(d[i] - tr) + Math.abs(d[i + 1] - tg) + Math.abs(d[i + 2] - tb) <= tol) {
+        d[i + 3] = 0;
+      }
+    }
+    l.ctx.putImageData(img, 0, 0);
+  }
+
+  window.edRemoveSelectedColor = function () {
+    const l = curLayer();
+    if (!l) return;
+    pushUndo();
+    clearColorOnLayer(l, $('ed-color').value);
+    renderAll();
+  };
+
+  window.edSwapColors = function () {
+    const c1 = $('ed-color'), c2 = $('ed-color2');
+    if (!c1 || !c2) return;
+    const tmp = c1.value;
+    c1.value = c2.value;
+    c2.value = tmp;
+    edSyncHexFromColor();
+    edUpdatePendingStyle();
+  };
+
+  window.edResetBWColors = function () {
+    const c1 = $('ed-color'), c2 = $('ed-color2');
+    if (c1) c1.value = '#000000';
+    if (c2) c2.value = '#ffffff';
+    edSyncHexFromColor();
+    edUpdatePendingStyle();
+  };
+
+  window.edToggleTranspPaint = function () {
+    state.paintTransparent = !state.paintTransparent;
+    $('ed-btn-transp-use')?.classList.toggle('on', state.paintTransparent);
+    edUpdatePendingStyle();
+    if (window.setStatus) setStatus(state.paintTransparent ? 'Modo cor transparente ativo: ferramentas pintam transparente.' : 'Modo cor transparente desativado.');
+  };
+
+  window.edOnTranspDialChange = function (val) {
+    if ($('ed-transp-hex')) $('ed-transp-hex').value = val;
+    edApplyTranspColor(false);
+  };
+
+  window.edOnTranspHexInput = function (val) {
+    const v = (val || '').trim();
+    if (/^#[0-9a-fA-F]{6}$/.test(v)) {
+      if ($('ed-transp-color')) $('ed-transp-color').value = v.toLowerCase();
+      edApplyTranspColor(false);
+    }
+  };
+
+  window.edApplyTranspColor = function (allLayers) {
+    const keyHex = $('ed-transp-color')?.value || '#ff00ff';
+    pushUndo();
+    const targets = allLayers ? state.layers : [curLayer()].filter(Boolean);
+    targets.forEach(l => clearColorOnLayer(l, keyHex));
+    renderAll();
+  };
+
+  // ---------------- Renderização (Canvas + Grade + Régua + Retícula) ----------------
+  function drawRulers(vpW, vpH) {
+    if (!state.opts.ruler) return;
+    const rt = $('ed-ruler-top');
+    const rl = $('ed-ruler-left');
+    if (!rt || !rl) return;
+    rt.width = vpW; rt.height = 22;
+    rl.width = 22; rl.height = vpH;
+
+    let step = 1;
+    const pxPerUnit = state.zoom;
+    if (pxPerUnit < 4) step = 32;
+    else if (pxPerUnit < 8) step = 16;
+    else if (pxPerUnit < 18) step = 8;
+    else if (pxPerUnit < 32) step = 4;
+
+    const ct = rt.getContext('2d');
+    ct.fillStyle = '#171a21';
+    ct.fillRect(0, 0, vpW, 22);
+    ct.strokeStyle = '#4b5563';
+    ct.fillStyle = '#9aa4b2';
+    ct.font = '10px monospace';
+    for (let x = 0; x <= state.w; x += step) {
+      const sx = Math.round(state.panX + x * state.zoom) + 0.5;
+      if (sx < 0 || sx > vpW) continue;
+      ct.beginPath(); ct.moveTo(sx, 14); ct.lineTo(sx, 22); ct.stroke();
+      ct.fillText(String(x), sx + 2, 11);
+    }
+    if (state.cursor.inside) {
+      const cx = state.panX + (state.cursor.x + 0.5) * state.zoom;
+      ct.fillStyle = 'rgba(245, 166, 35, 0.85)';
+      ct.fillRect(cx - 1, 0, 2, 22);
+    }
+
+    const cl = rl.getContext('2d');
+    cl.fillStyle = '#171a21';
+    cl.fillRect(0, 0, 22, vpH);
+    cl.strokeStyle = '#4b5563';
+    cl.fillStyle = '#9aa4b2';
+    cl.font = '9px monospace';
+    for (let y = 0; y <= state.h; y += step) {
+      const sy = Math.round(state.panY + y * state.zoom) + 0.5;
+      if (sy < 0 || sy > vpH) continue;
+      cl.beginPath(); cl.moveTo(14, sy); cl.lineTo(22, sy); cl.stroke();
+      cl.fillText(String(y), 2, sy + 9);
+    }
+    if (state.cursor.inside) {
+      const cy = state.panY + (state.cursor.y + 0.5) * state.zoom;
+      cl.fillStyle = 'rgba(245, 166, 35, 0.85)';
+      cl.fillRect(0, cy - 1, 22, 2);
+    }
+  }
+
+  function renderAll() {
+    const vp = $('ed-viewport');
+    const disp = $('ed-display');
+    if (!vp || !disp) return;
+    const rect = vp.getBoundingClientRect();
+    const vpW = Math.max(1, Math.floor(rect.width));
+    const vpH = Math.max(1, Math.floor(rect.height));
+    if (disp.width !== vpW || disp.height !== vpH) {
+      disp.width = vpW;
+      disp.height = vpH;
+    }
+
+    const ctx = disp.getContext('2d');
+    ctx.clearRect(0, 0, vpW, vpH);
+
+    const drawW = state.w * state.zoom;
+    const drawH = state.h * state.zoom;
+    const ox = state.panX;
+    const oy = state.panY;
+
+    // Fundo xadrez (transparência) ou sólido (visão limpa)
+    if (state.opts.checker) {
+      const cell = Math.max(6, Math.min(16, state.zoom));
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(ox, oy, drawW, drawH);
+      ctx.clip();
+      ctx.fillStyle = '#222733';
+      ctx.fillRect(ox, oy, drawW, drawH);
+      ctx.fillStyle = '#2d3343';
+      for (let y = 0; y < drawH; y += cell) {
+        for (let x = ((Math.floor(y / cell) % 2) * cell); x < drawW; x += cell * 2) {
+          ctx.fillRect(ox + x, oy + y, cell, cell);
+        }
+      }
+      ctx.restore();
+    } else {
+      ctx.fillStyle = '#1b1f29';
+      ctx.fillRect(ox, oy, drawW, drawH);
+    }
+
+    // Camadas
+    ctx.save();
+    ctx.imageSmoothingEnabled = false;
+    state.layers.forEach((l, idx) => {
+      const rp = resolveLayerProps(l);
+      if (!rp.visible) return;
+      if (!l.isGroup) {
+        ctx.save();
+        ctx.globalAlpha = rp.opacity;
+        ctx.globalCompositeOperation = l.blend || 'source-over';
+        if (rp.panelPoly && !rp.panelOverflow) {
+          ctx.beginPath();
+          rp.panelPoly.forEach(([px, py], k) => {
+            const sx = ox + px * state.zoom, sy = oy + py * state.zoom;
+            if (k === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
+          });
+          ctx.closePath();
+          ctx.clip();
+        }
+        ctx.drawImage(l.canvas, ox, oy, drawW, drawH);
+        if (idx === state.activeLayer && state.shapePreview) {
+          ctx.drawImage(state.shapePreview, ox, oy, drawW, drawH);
+        }
+        ctx.restore();
+      }
+      if (l.panelPoly && !l.panelHiddenFrame) {
+        ctx.save();
+        ctx.beginPath();
+        l.panelPoly.forEach(([px, py], k) => {
+          const sx = ox + px * state.zoom, sy = oy + py * state.zoom;
+          if (k === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
+        });
+        ctx.closePath();
+        ctx.strokeStyle = idx === state.activeLayer ? '#ffc107' : '#000000';
+        ctx.lineWidth = idx === state.activeLayer ? 2 : 1.5;
+        ctx.stroke();
+        ctx.restore();
+      }
+    });
+    ctx.restore();
+
+    // Grade
+    if (state.opts.grid) {
+      const step = state.opts.gridStep;
+      if (step * state.zoom >= 4) {
+        ctx.save();
+        ctx.strokeStyle = step === 1 ? 'rgba(255,255,255,0.14)' : 'rgba(255,255,255,0.24)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        for (let x = 0; x <= state.w; x += step) {
+          const px = Math.round(ox + x * state.zoom) + 0.5;
+          ctx.moveTo(px, oy); ctx.lineTo(px, oy + drawH);
+        }
+        for (let y = 0; y <= state.h; y += step) {
+          const py = Math.round(oy + y * state.zoom) + 0.5;
+          ctx.moveTo(ox, py); ctx.lineTo(ox + drawW, py);
+        }
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // Borda da tela
+    ctx.strokeStyle = 'rgba(245, 166, 35, 0.55)';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(ox + 0.5, oy + 0.5, drawW, drawH);
+
+    // Retangulo de selecao ativo
+    if (state.selection) {
+      const sel = state.selection;
+      const sx = ox + sel.x * state.zoom;
+      const sy = oy + sel.y * state.zoom;
+      const sw = sel.w * state.zoom;
+      const sh = sel.h * state.zoom;
+      ctx.save();
+      ctx.strokeStyle = '#000000';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(sx + 0.5, sy + 0.5, sw, sh);
+      ctx.strokeStyle = '#00e5ff';
+      ctx.setLineDash([5, 4]);
+      ctx.strokeRect(sx + 0.5, sy + 0.5, sw, sh);
+      ctx.restore();
+    }
+
+    // Selecao poligonal / laco magnetico
+    const polyDraw = (state.lassoPts && state.lassoPts.length > 1) ? state.lassoPts : state.polySelection;
+    if (polyDraw && polyDraw.length > 1) {
+      ctx.save();
+      ctx.beginPath();
+      polyDraw.forEach((p, k) => {
+        const px = ox + p.x * state.zoom, py = oy + p.y * state.zoom;
+        if (k === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+      });
+      if (state.polySelection && polyDraw === state.polySelection) ctx.closePath();
+      ctx.strokeStyle = '#000000';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.strokeStyle = '#00e5ff';
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([5, 4]);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Alças da forma selecionável antes da ancoragem
+    if (state.pendingShape) {
+      const box = shapeBounds(state.pendingShape);
+      const sx = ox + box.x * state.zoom;
+      const sy = oy + box.y * state.zoom;
+      const sw = box.w * state.zoom;
+      const sh = box.h * state.zoom;
+      ctx.save();
+      ctx.strokeStyle = '#00e436';
+      ctx.setLineDash([4, 3]);
+      ctx.strokeRect(sx + 0.5, sy + 0.5, sw, sh);
+      ctx.setLineDash([]);
+      getShapeHandles(state.pendingShape).forEach(h => {
+        const hx = ox + h.x * state.zoom;
+        const hy = oy + h.y * state.zoom;
+        if (h.id === 'rot') {
+          ctx.strokeStyle = '#29adff';
+          ctx.beginPath();
+          ctx.moveTo(sx + sw / 2, sy);
+          ctx.lineTo(hx, hy);
+          ctx.stroke();
+          ctx.fillStyle = '#29adff';
+          ctx.beginPath();
+          ctx.arc(hx, hy, 5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = '#000000';
+          ctx.stroke();
+          return;
+        }
+        ctx.fillStyle = '#ffec27';
+        ctx.strokeStyle = '#000000';
+        ctx.fillRect(hx - 4, hy - 4, 8, 8);
+        ctx.strokeRect(hx - 4, hy - 4, 8, 8);
+      });
+      ctx.restore();
+    }
+
+    // Retícula (eixos centrais + mira do cursor + área do pincel)
+    if (state.opts.reticle) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(41, 173, 255, 0.32)';
+      ctx.setLineDash([4, 4]);
+      const midX = Math.round(ox + drawW / 2) + 0.5;
+      const midY = Math.round(oy + drawH / 2) + 0.5;
+      ctx.beginPath();
+      ctx.moveTo(midX, oy); ctx.lineTo(midX, oy + drawH);
+      ctx.moveTo(ox, midY); ctx.lineTo(ox + drawW, midY);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      if (state.cursor.inside) {
+        const cx = ox + (state.cursor.x + 0.5) * state.zoom;
+        const cy = oy + (state.cursor.y + 0.5) * state.zoom;
+        ctx.strokeStyle = 'rgba(245, 166, 35, 0.55)';
+        ctx.beginPath();
+        ctx.moveTo(cx, 0); ctx.lineTo(cx, vpH);
+        ctx.moveTo(0, cy); ctx.lineTo(vpW, cy);
+        ctx.stroke();
+
+        const half = Math.floor(state.size / 2);
+        const bx = ox + (state.cursor.x - half) * state.zoom;
+        const by = oy + (state.cursor.y - half) * state.zoom;
+        const bw = state.size * state.zoom;
+        ctx.strokeStyle = '#ffec27';
+        if ((state.shape === 'circle_px' || state.shape === 'soft') && state.size > 2) {
+          ctx.beginPath();
+          ctx.arc(bx + bw / 2, by + bw / 2, bw / 2, 0, Math.PI * 2);
+          ctx.stroke();
+        } else {
+          ctx.strokeRect(bx + 0.5, by + 0.5, bw, bw);
+        }
+      }
+      ctx.restore();
+    }
+
+    // Quadros demarcados de spritesheet (se houver)
+    if (window.ssGetOverlayRects) {
+      const ov = window.ssGetOverlayRects();
+      if (ov && ov.length) {
+        ctx.save();
+        ctx.font = '10px monospace';
+        ov.forEach((r, idx) => {
+          const rx = ox + r.x * state.zoom;
+          const ry = oy + r.y * state.zoom;
+          const rw = r.w * state.zoom;
+          const rh = r.h * state.zoom;
+          ctx.strokeStyle = r.active ? '#00e436' : 'rgba(41, 173, 255, 0.85)';
+          ctx.lineWidth = r.active ? 2 : 1;
+          ctx.strokeRect(rx + 0.5, ry + 0.5, rw, rh);
+          ctx.fillStyle = r.active ? '#00e436' : '#29adff';
+          ctx.fillText(r.label || ('#' + (idx + 1)), rx + 3, ry + 11);
+        });
+        ctx.restore();
+      }
+    }
+
+    drawRulers(vpW, vpH);
+    const hud = $('ed-hud');
+    if (hud) {
+      hud.textContent = (state.cursor.inside ? `X: ${state.cursor.x}, Y: ${state.cursor.y}` : 'Fora da tela') +
+        ` | ${state.w}×${state.h} | ${Math.round(state.zoom * 100)}%`;
+    }
+  }
+
+  // ---------------- Eventos de Ponteiro ----------------
+  function screenToPixel(clientX, clientY) {
+    const rect = $('ed-viewport').getBoundingClientRect();
+    const sx = clientX - rect.left;
+    const sy = clientY - rect.top;
+    return {
+      x: Math.floor((sx - state.panX) / state.zoom),
+      y: Math.floor((sy - state.panY) / state.zoom),
+      sx, sy
+    };
+  }
+
+  const SHAPE_TOOLS = new Set(['line', 'rect', 'ellipse', 'tri_iso', 'tri_eq', 'tri_right']);
+
+  function shapeBounds(s) {
+    if (s.tool === 'line') {
+      const x = Math.min(s.x1, s.x2);
+      const y = Math.min(s.y1, s.y2);
+      return { x, y, w: Math.abs(s.x2 - s.x1) + 1, h: Math.abs(s.y2 - s.y1) + 1 };
+    }
+    return { x: s.x, y: s.y, w: Math.max(1, s.w), h: Math.max(1, s.h) };
+  }
+
+  function getShapeHandles(s) {
+    if (s.tool === 'line') {
+      return [
+        { id: 'p1', x: s.x1 + 0.5, y: s.y1 + 0.5 },
+        { id: 'p2', x: s.x2 + 0.5, y: s.y2 + 0.5 }
+      ];
+    }
+    const { x, y, w, h } = shapeBounds(s);
+    const rotOffset = 18 / Math.max(0.25, state.zoom);
+    return [
+      { id: 'rot', x: x + w / 2, y: y - rotOffset },
+      { id: 'nw', x, y },
+      { id: 'n', x: x + w / 2, y },
+      { id: 'ne', x: x + w, y },
+      { id: 'e', x: x + w, y: y + h / 2 },
+      { id: 'se', x: x + w, y: y + h },
+      { id: 's', x: x + w / 2, y: y + h },
+      { id: 'sw', x, y: y + h },
+      { id: 'w', x, y: y + h / 2 }
+    ];
+  }
+
+  function hitTestHandle(s, sx, sy) {
+    const handles = getShapeHandles(s);
+    for (const h of handles) {
+      const hx = state.panX + h.x * state.zoom;
+      const hy = state.panY + h.y * state.zoom;
+      if (Math.abs(sx - hx) <= 7 && Math.abs(sy - hy) <= 7) return h.id;
+    }
+    return null;
+  }
+
+  function fillPolygonPixels(pctx, pts, color) {
+    let minY = Infinity, maxY = -Infinity;
+    pts.forEach(p => { if (p.y < minY) minY = p.y; if (p.y > maxY) maxY = p.y; });
+    minY = Math.floor(minY); maxY = Math.ceil(maxY);
+    pctx.fillStyle = color;
+    for (let y = minY; y <= maxY; y++) {
+      const xs = [];
+      for (let i = 0; i < pts.length; i++) {
+        const a = pts[i], b = pts[(i + 1) % pts.length];
+        if ((a.y <= y && b.y > y) || (b.y <= y && a.y > y)) {
+          xs.push(a.x + ((y - a.y) * (b.x - a.x)) / (b.y - a.y));
+        }
+      }
+      xs.sort((a, b) => a - b);
+      for (let i = 0; i + 1 < xs.length; i += 2) {
+        const x0 = Math.round(xs[i]);
+        const x1 = Math.round(xs[i + 1]);
+        if (x1 >= x0) pctx.fillRect(x0, y, x1 - x0 + 1, 1);
+      }
+    }
+  }
+
+  function drawShapeGeometry(pctx, s) {
+    const color = state.paintTransparent ? 'transparent' : (s.color || '#ffffff');
+    const fillColor = state.paintTransparent ? 'transparent' : (s.fillColor || $('ed-color2')?.value || color);
+    const size = s.size || 1;
+    const style = s.style || 'outline';
+    const fill = style === 'fill';
+    const dashed = style === 'dashed';
+    const paintMode = state.paintTransparent ? 'eraser' : 'pencil';
+    let step = 0;
+    const stampIf = (px, py) => {
+      if (!dashed || (step++ % 4) < 2) drawStamp(pctx, px, py, paintMode, size, color);
+    };
+
+    if (s.tool === 'line') {
+      drawLinePoints(s.x1, s.y1, s.x2, s.y2, (x, y) => applySymmetry(x, y, stampIf));
+      return;
+    }
+    const { x, y, w, h } = shapeBounds(s);
+    if (s.tool === 'rect') {
+      if (fill) {
+        if (state.paintTransparent) pctx.clearRect(x, y, w, h);
+        else { pctx.fillStyle = fillColor; pctx.fillRect(x, y, w, h); }
+        const t = Math.min(size, w, h);
+        if (!state.paintTransparent && color !== fillColor) {
+          pctx.fillStyle = color;
+          pctx.fillRect(x, y, w, t);
+          pctx.fillRect(x, y + h - t, w, t);
+          pctx.fillRect(x, y, t, h);
+          pctx.fillRect(x + w - t, y, t, h);
+        }
+      } else if (dashed) {
+        drawLinePoints(x, y, x + w - 1, y, stampIf);
+        drawLinePoints(x + w - 1, y, x + w - 1, y + h - 1, stampIf);
+        drawLinePoints(x + w - 1, y + h - 1, x, y + h - 1, stampIf);
+        drawLinePoints(x, y + h - 1, x, y, stampIf);
+      } else {
+        const t = Math.min(size, w, h);
+        if (state.paintTransparent) {
+          pctx.clearRect(x, y, w, t);
+          pctx.clearRect(x, y + h - t, w, t);
+          pctx.clearRect(x, y, t, h);
+          pctx.clearRect(x + w - t, y, t, h);
+        } else {
+          pctx.fillStyle = color;
+          pctx.fillRect(x, y, w, t);
+          pctx.fillRect(x, y + h - t, w, t);
+          pctx.fillRect(x, y, t, h);
+          pctx.fillRect(x + w - t, y, t, h);
+        }
+      }
+      return;
+    }
+    if (s.tool === 'ellipse') {
+      const cx = x + (w - 1) / 2;
+      const cy = y + (h - 1) / 2;
+      const rx = Math.max(0.5, (w - 1) / 2);
+      const ry = Math.max(0.5, (h - 1) / 2);
+      for (let py = y; py < y + h; py++) {
+        for (let px = x; px < x + w; px++) {
+          const nx = (px - cx) / rx;
+          const ny = (py - cy) / ry;
+          const d = nx * nx + ny * ny;
+          const innerRx = Math.max(0.1, rx - size);
+          const innerRy = Math.max(0.1, ry - size);
+          const di = ((px - cx) / innerRx) ** 2 + ((py - cy) / innerRy) ** 2;
+          const isEdge = d <= 1.08 && (rx <= size || ry <= size || di >= 0.92);
+          if (fill && d <= 1.05) {
+            if (state.paintTransparent) pctx.clearRect(px, py, 1, 1);
+            else { pctx.fillStyle = isEdge ? color : fillColor; pctx.fillRect(px, py, 1, 1); }
+          } else if (!fill && isEdge) {
+            if (!dashed || ((px + py) % 4) < 2) {
+              if (state.paintTransparent) pctx.clearRect(px, py, 1, 1);
+              else { pctx.fillStyle = color; pctx.fillRect(px, py, 1, 1); }
+            }
+          }
+        }
+      }
+      return;
+    }
+    let pts = [];
+    if (s.tool === 'tri_iso') {
+      pts = [{ x: x + Math.floor(w / 2), y }, { x: x + w - 1, y: y + h - 1 }, { x, y: y + h - 1 }];
+    } else if (s.tool === 'tri_eq') {
+      const side = Math.max(1, w);
+      const eqH = Math.max(1, Math.round(side * Math.sqrt(3) / 2));
+      const topY = y + Math.max(0, h - eqH);
+      pts = [{ x: x + Math.floor(w / 2), y: topY }, { x: x + w - 1, y: y + h - 1 }, { x, y: y + h - 1 }];
+    } else if (s.tool === 'tri_right') {
+      pts = [{ x, y }, { x: x + w - 1, y: y + h - 1 }, { x, y: y + h - 1 }];
+    }
+    if (pts.length) {
+      if (fill) {
+        if (!state.paintTransparent) fillPolygonPixels(pctx, pts, fillColor);
+        for (let i = 0; i < pts.length; i++) {
+          const a = pts[i], b = pts[(i + 1) % pts.length];
+          drawLinePoints(a.x, a.y, b.x, b.y, (px, py) => drawStamp(pctx, px, py, paintMode, size, color));
+        }
+      } else {
+        for (let i = 0; i < pts.length; i++) {
+          const a = pts[i], b = pts[(i + 1) % pts.length];
+          drawLinePoints(a.x, a.y, b.x, b.y, stampIf);
+        }
+      }
+    }
+  }
+
+  function drawShapeToCtx(pctx, s) {
+    const ang = Number(s.angle) || 0;
+    if (!ang) {
+      drawShapeGeometry(pctx, s);
+      return;
+    }
+    const tmp = document.createElement('canvas');
+    tmp.width = state.w;
+    tmp.height = state.h;
+    const tctx = tmp.getContext('2d');
+    tctx.imageSmoothingEnabled = false;
+    drawShapeGeometry(tctx, s);
+    const b = shapeBounds(s);
+    const cx = b.x + b.w / 2;
+    const cy = b.y + b.h / 2;
+    pctx.save();
+    pctx.imageSmoothingEnabled = false;
+    pctx.translate(cx, cy);
+    pctx.rotate(ang * Math.PI / 180);
+    pctx.translate(-cx, -cy);
+    pctx.drawImage(tmp, 0, 0);
+    pctx.restore();
+  }
+
+  function syncPendingPreview() {
+    const bar = $('ed-anchor-bar');
+    if (!state.pendingShape) {
+      state.shapePreview = null;
+      if (bar) bar.style.display = 'none';
+      return;
+    }
+    if (bar) bar.style.display = 'flex';
+    if ($('ed-shape-angle')) $('ed-shape-angle').value = Math.round(state.pendingShape.angle || 0);
+    if (!state.shapePreview) state.shapePreview = document.createElement('canvas');
+    state.shapePreview.width = state.w;
+    state.shapePreview.height = state.h;
+    const pctx = state.shapePreview.getContext('2d');
+    pctx.clearRect(0, 0, state.w, state.h);
+    drawShapeToCtx(pctx, state.pendingShape);
+  }
+
+  window.edAnchorShape = function () {
+    if (!state.pendingShape) return;
+    pushUndo();
+    const l = curLayer();
+    if (l) drawShapeToCtx(l.ctx, state.pendingShape);
+    state.pendingShape = null;
+    state.shapeDrag = null;
+    syncPendingPreview();
+    renderAll();
+  };
+
+  window.edCancelShape = function () {
+    state.pendingShape = null;
+    state.shapeDrag = null;
+    syncPendingPreview();
+    renderAll();
+  };
+
+  window.edUpdatePendingStyle = function () {
+    if (!state.pendingShape) return;
+    state.pendingShape.color = $('ed-color')?.value || state.pendingShape.color;
+    state.pendingShape.fillColor = $('ed-color2')?.value || state.pendingShape.fillColor;
+    state.pendingShape.size = state.size;
+    state.pendingShape.style = $('ed-shape-style')?.value || 'outline';
+    syncPendingPreview();
+    renderAll();
+  };
+
+  window.edSetPendingAngle = function (val) {
+    if (!state.pendingShape) return;
+    state.pendingShape.angle = parseFloat(val) || 0;
+    syncPendingPreview();
+    renderAll();
+  };
+
+  function renderShapePreview(x0, y0, x1, y1) {
+    if (!state.shapePreview) state.shapePreview = document.createElement('canvas');
+    state.shapePreview.width = state.w;
+    state.shapePreview.height = state.h;
+    const pctx = state.shapePreview.getContext('2d');
+    pctx.clearRect(0, 0, state.w, state.h);
+    if (state.tool === 'frame' || state.tool === 'select') {
+      const rx = Math.min(x0, x1), ry = Math.min(y0, y1);
+      const rw = Math.abs(x1 - x0) + 1, rh = Math.abs(y1 - y0) + 1;
+      pctx.strokeStyle = state.tool === 'select' ? '#00e5ff' : '#00e436';
+      pctx.lineWidth = 1;
+      pctx.strokeRect(rx + 0.5, ry + 0.5, Math.max(1, rw - 1), Math.max(1, rh - 1));
+      return;
+    }
+    const style = $('ed-shape-style')?.value || 'outline';
+    const temp = state.tool === 'line'
+      ? { tool: 'line', x1: x0, y1: y0, x2: x1, y2: y1, color: $('ed-color').value, size: state.size, style, angle: 0 }
+      : { tool: state.tool, x: Math.min(x0, x1), y: Math.min(y0, y1), w: Math.abs(x1 - x0) + 1, h: Math.abs(y1 - y0) + 1, color: $('ed-color').value, size: state.size, style, angle: 0 };
+    drawShapeToCtx(pctx, temp);
+  }
+
+  function drawPolyShape(pctx, pts, closed, color, fillColor, size, style) {
+    if (!pts || pts.length < 2) return;
+    const fill = closed && style === 'fill';
+    const dashed = style === 'dashed';
+    const paintMode = state.paintTransparent ? 'eraser' : 'pencil';
+    if (fill) {
+      pctx.save();
+      pctx.beginPath();
+      pts.forEach((pt, idx) => { if (idx === 0) pctx.moveTo(pt.x + 0.5, pt.y + 0.5); else pctx.lineTo(pt.x + 0.5, pt.y + 0.5); });
+      pctx.closePath();
+      if (state.paintTransparent) {
+        pctx.globalCompositeOperation = 'destination-out';
+        pctx.fillStyle = '#000000';
+      } else {
+        pctx.fillStyle = fillColor;
+      }
+      pctx.fill();
+      pctx.restore();
+    }
+    let step = 0;
+    const stampIf = (px, py) => {
+      if (!dashed || (step++ % 4) < 2) drawStamp(pctx, px, py, paintMode, size, color);
+    };
+    for (let i = 0; i < pts.length - 1; i++) {
+      drawLinePoints(pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y, stampIf);
+    }
+    if (closed && pts.length >= 3) {
+      drawLinePoints(pts[pts.length - 1].x, pts[pts.length - 1].y, pts[0].x, pts[0].y, stampIf);
+    }
+  }
+
+  function renderPolyPreview(pts, closed) {
+    if (!state.shapePreview) {
+      state.shapePreview = document.createElement('canvas');
+      state.shapePreview.width = state.w;
+      state.shapePreview.height = state.h;
+    }
+    const pctx = state.shapePreview.getContext('2d');
+    pctx.clearRect(0, 0, state.w, state.h);
+    const style = $('ed-shape-style')?.value || 'outline';
+    const col = state.paintTransparent ? 'transparent' : ($('ed-color')?.value || '#ffffff');
+    const col2 = state.paintTransparent ? 'transparent' : ($('ed-color2')?.value || col);
+    drawPolyShape(pctx, pts, closed, col, col2, state.size, style);
+  }
+
+  function commitPolygon() {
+    if (state.polyPts.length >= 3) {
+      const l = curLayer();
+      if (l) {
+        pushUndo();
+        const style = $('ed-shape-style')?.value || 'outline';
+        const col = state.paintTransparent ? 'transparent' : ($('ed-color')?.value || '#ffffff');
+        const col2 = state.paintTransparent ? 'transparent' : ($('ed-color2')?.value || col);
+        drawPolyShape(l.ctx, state.polyPts, true, col, col2, state.size, style);
+      }
+    }
+    state.polyPts = [];
+    state.shapePreview = null;
+    renderAll();
+  }
+
+  function bindEvents() {
+    const vp = $('ed-viewport');
+    if (!vp) return;
+
+    vp.addEventListener('wheel', e => {
+      e.preventDefault();
+      const rect = vp.getBoundingClientRect();
+      edZoomBy(e.deltaY < 0 ? 1.15 : 0.87, e.clientX - rect.left, e.clientY - rect.top);
+    }, { passive: false });
+
+    vp.addEventListener('pointerdown', e => {
+      vp.setPointerCapture(e.pointerId);
+      const pt = screenToPixel(e.clientX, e.clientY);
+      if (e.button === 1 || state.tool === 'pan' || state.spaceDown) {
+        state.panning = true;
+        state.lastPt = { x: e.clientX, y: e.clientY };
+        vp.style.cursor = 'grabbing';
+        return;
+      }
+      if (e.button !== 0) return;
+
+      if (state.pendingShape) {
+        const hid = hitTestHandle(state.pendingShape, pt.sx, pt.sy);
+        if (hid) {
+          state.shapeDrag = { mode: 'handle', handle: hid, startPt: pt, orig: { ...state.pendingShape } };
+          return;
+        }
+        const b = shapeBounds(state.pendingShape);
+        if (pt.x >= b.x && pt.x < b.x + b.w && pt.y >= b.y && pt.y < b.y + b.h) {
+          state.shapeDrag = { mode: 'move', startPt: pt, orig: { ...state.pendingShape } };
+          return;
+        }
+        edAnchorShape();
+      }
+
+      if (state.tool === 'eyedropper') {
+        const l = curLayer();
+        if (l && pt.x >= 0 && pt.y >= 0 && pt.x < state.w && pt.y < state.h) {
+          const d = l.ctx.getImageData(pt.x, pt.y, 1, 1).data;
+          if (d[3] > 0) { $('ed-color').value = rgbaToHex(d[0], d[1], d[2]); edSyncHexFromColor(); }
+        }
+        return;
+      }
+
+      if (state.tool === 'fill' || state.tool === 'wand') {
+        pushUndo();
+        floodAction(pt.x, pt.y, state.tool === 'wand' || state.paintTransparent);
+        renderAll();
+        return;
+      }
+
+      if (state.tool === 'lasso') {
+        if (state.lassoPts.length >= 3) {
+          const p0 = state.lassoPts[0];
+          if (Math.hypot(pt.x - p0.x, pt.y - p0.y) <= Math.max(4, 8 / state.zoom)) {
+            state.polySelection = state.lassoPts.slice();
+            state.lassoPts = [];
+            state.selection = null;
+            renderAll();
+            return;
+          }
+        }
+        const snapped = e.shiftKey ? pt : snapToEdge(pt.x, pt.y, 6);
+        state.drawing = true;
+        state.lassoPts.push(snapped);
+        renderAll();
+        return;
+      }
+
+      if (state.tool === 'polygon') {
+        if (state.polyPts.length >= 3) {
+          const p0 = state.polyPts[0];
+          if (Math.hypot(pt.x - p0.x, pt.y - p0.y) <= Math.max(3, 6 / state.zoom)) {
+            commitPolygon();
+            return;
+          }
+        }
+        state.polyPts.push({ x: pt.x, y: pt.y });
+        renderPolyPreview(state.polyPts, false);
+        renderAll();
+        return;
+      }
+
+      if (state.tool === 'freeform') {
+        state.drawing = true;
+        state.freePts = [{ x: pt.x, y: pt.y }];
+        renderPolyPreview(state.freePts, false);
+        renderAll();
+        return;
+      }
+
+      if (SHAPE_TOOLS.has(state.tool) || state.tool === 'frame' || state.tool === 'select') {
+        state.drawing = true;
+        state.lastPt = pt;
+        state.shapeStart = pt;
+        renderShapePreview(pt.x, pt.y, pt.x, pt.y);
+      } else {
+        pushUndo();
+        state.drawing = true;
+        state.lastPt = pt;
+        const l = curLayer();
+        if (l) {
+          const col = $('ed-color').value;
+          applySymmetry(pt.x, pt.y, (px, py) => drawStamp(l.ctx, px, py, state.tool, state.size, col));
+        }
+      }
+      renderAll();
+    });
+
+    vp.addEventListener('pointermove', e => {
+      const pt = screenToPixel(e.clientX, e.clientY);
+      state.cursor = { x: pt.x, y: pt.y, inside: pt.x >= 0 && pt.y >= 0 && pt.x < state.w && pt.y < state.h };
+      if (state.panning && state.lastPt) {
+        state.panX += e.clientX - state.lastPt.x;
+        state.panY += e.clientY - state.lastPt.y;
+        state.lastPt = { x: e.clientX, y: e.clientY };
+        renderAll();
+        return;
+      }
+      if (state.shapeDrag && state.pendingShape) {
+        const dx = pt.x - state.shapeDrag.startPt.x;
+        const dy = pt.y - state.shapeDrag.startPt.y;
+        const o = state.shapeDrag.orig;
+        const s = state.pendingShape;
+        if (state.shapeDrag.mode === 'move') {
+          if (s.tool === 'line') { s.x1 = o.x1 + dx; s.y1 = o.y1 + dy; s.x2 = o.x2 + dx; s.y2 = o.y2 + dy; }
+          else { s.x = o.x + dx; s.y = o.y + dy; }
+        } else {
+          const h = state.shapeDrag.handle;
+          if (h === 'rot') {
+            const b = shapeBounds(o);
+            const cx = b.x + b.w / 2;
+            const cy = b.y + b.h / 2;
+            s.angle = Math.round((Math.atan2(pt.y - cy, pt.x - cx) * 180 / Math.PI) + 90);
+          } else if (s.tool === 'line') {
+            if (h === 'p1') { s.x1 = o.x1 + dx; s.y1 = o.y1 + dy; }
+            else { s.x2 = o.x2 + dx; s.y2 = o.y2 + dy; }
+          } else {
+            let x1 = o.x, y1 = o.y, x2 = o.x + o.w, y2 = o.y + o.h;
+            if (h.includes('w')) x1 += dx;
+            if (h.includes('e')) x2 += dx;
+            if (h.includes('n')) y1 += dy;
+            if (h.includes('s')) y2 += dy;
+            s.x = Math.min(x1, x2);
+            s.y = Math.min(y1, y2);
+            s.w = Math.max(1, Math.abs(x2 - x1));
+            s.h = Math.max(1, Math.abs(y2 - y1));
+          }
+        }
+        syncPendingPreview();
+        renderAll();
+        return;
+      }
+      if (state.tool === 'lasso' && state.drawing) {
+        const snapped = e.shiftKey ? pt : snapToEdge(pt.x, pt.y, 6);
+        const last = state.lassoPts[state.lassoPts.length - 1];
+        if (!last || Math.hypot(snapped.x - last.x, snapped.y - last.y) >= 3) {
+          state.lassoPts.push(snapped);
+          renderAll();
+        }
+        return;
+      }
+      if (state.tool === 'polygon' && state.polyPts.length) {
+        renderPolyPreview([...state.polyPts, { x: pt.x, y: pt.y }], false);
+        renderAll();
+        return;
+      }
+      if (state.drawing) {
+        if (state.tool === 'freeform') {
+          const last = state.freePts[state.freePts.length - 1];
+          if (!last || last.x !== pt.x || last.y !== pt.y) {
+            state.freePts.push({ x: pt.x, y: pt.y });
+            renderPolyPreview(state.freePts, false);
+          }
+        } else if (SHAPE_TOOLS.has(state.tool) || state.tool === 'frame' || state.tool === 'select') {
+          renderShapePreview(state.shapeStart.x, state.shapeStart.y, pt.x, pt.y);
+          state.lastPt = pt;
+        } else {
+          const l = curLayer();
+          if (l && state.lastPt) {
+            const col = $('ed-color').value;
+            drawLinePoints(state.lastPt.x, state.lastPt.y, pt.x, pt.y, (x, y) => {
+              applySymmetry(x, y, (px, py) => drawStamp(l.ctx, px, py, state.tool, state.size, col));
+            });
+          }
+          state.lastPt = pt;
+        }
+      }
+      renderAll();
+    });
+
+    const endDraw = () => {
+      if (state.panning) {
+        state.panning = false;
+        vp.style.cursor = state.tool === 'pan' ? 'grab' : 'crosshair';
+      }
+      if (state.shapeDrag) {
+        state.shapeDrag = null;
+        renderAll();
+        return;
+      }
+      if (state.drawing && state.tool === 'freeform') {
+        if (state.freePts.length >= 2) {
+          const l = curLayer();
+          if (l) {
+            pushUndo();
+            const style = $('ed-shape-style')?.value || 'outline';
+            const col = state.paintTransparent ? 'transparent' : ($('ed-color')?.value || '#ffffff');
+            const col2 = state.paintTransparent ? 'transparent' : ($('ed-color2')?.value || col);
+            drawPolyShape(l.ctx, state.freePts, true, col, col2, state.size, style);
+          }
+        }
+        state.freePts = [];
+        state.shapePreview = null;
+      } else if (state.drawing && state.tool === 'select' && state.shapeStart) {
+        const end = state.lastPt || state.shapeStart;
+        const sx = Math.max(0, Math.min(state.shapeStart.x, end.x));
+        const sy = Math.max(0, Math.min(state.shapeStart.y, end.y));
+        const sw = Math.min(state.w - sx, Math.abs(end.x - state.shapeStart.x) + 1);
+        const sh = Math.min(state.h - sy, Math.abs(end.y - state.shapeStart.y) + 1);
+        state.selection = (sw > 0 && sh > 0) ? { x: sx, y: sy, w: sw, h: sh } : null;
+        state.shapePreview = null;
+        state.shapeStart = null;
+      } else if (state.drawing && state.tool === 'frame' && state.shapeStart) {
+        const end = state.lastPt || state.shapeStart;
+        const fx = Math.max(0, Math.min(state.shapeStart.x, end.x));
+        const fy = Math.max(0, Math.min(state.shapeStart.y, end.y));
+        const fw = Math.min(state.w - fx, Math.abs(end.x - state.shapeStart.x) + 1);
+        const fh = Math.min(state.h - fy, Math.abs(end.y - state.shapeStart.y) + 1);
+        if (fw > 0 && fh > 0 && window.ssAddManualFrame) {
+          window.ssAddManualFrame({ x: fx, y: fy, w: fw, h: fh });
+        }
+        state.shapePreview = null;
+        state.shapeStart = null;
+      } else if (state.drawing && SHAPE_TOOLS.has(state.tool) && state.shapeStart) {
+        const end = state.lastPt || state.shapeStart;
+        const style = $('ed-shape-style')?.value || 'outline';
+        state.pendingShape = state.tool === 'line'
+          ? { tool: 'line', x1: state.shapeStart.x, y1: state.shapeStart.y, x2: end.x, y2: end.y, color: $('ed-color').value, fillColor: $('ed-color2')?.value, size: state.size, style, angle: 0 }
+          : { tool: state.tool, x: Math.min(state.shapeStart.x, end.x), y: Math.min(state.shapeStart.y, end.y), w: Math.abs(end.x - state.shapeStart.x) + 1, h: Math.abs(end.y - state.shapeStart.y) + 1, color: $('ed-color').value, fillColor: $('ed-color2')?.value, size: state.size, style, angle: 0 };
+        state.shapeStart = null;
+        syncPendingPreview();
+      }
+      state.drawing = false;
+      state.lastPt = null;
+      renderAll();
+    };
+    vp.addEventListener('pointerup', endDraw);
+    vp.addEventListener('dblclick', () => {
+      if (state.tool === 'polygon' && state.polyPts.length >= 3) commitPolygon();
+      if (state.tool === 'lasso' && state.lassoPts.length >= 3) {
+        state.polySelection = state.lassoPts.slice();
+        state.lassoPts = [];
+        state.selection = null;
+        renderAll();
+      }
+    });
+    vp.addEventListener('pointerleave', () => { state.cursor.inside = false; renderAll(); });
+
+    window.addEventListener('keydown', e => {
+      const view = $('view-editor');
+      if (!view || !view.classList.contains('active')) return;
+      if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+      if (e.code === 'Space') { state.spaceDown = true; vp.style.cursor = 'grab'; }
+      if (e.key === 'Enter' && state.tool === 'polygon' && state.polyPts.length >= 3) { e.preventDefault(); commitPolygon(); }
+      if (e.key === 'Enter' && state.tool === 'lasso' && state.lassoPts.length >= 3) {
+        e.preventDefault();
+        state.polySelection = state.lassoPts.slice();
+        state.lassoPts = [];
+        state.selection = null;
+        renderAll();
+      }
+      if (e.key === 'Escape' && state.tool === 'polygon' && state.polyPts.length) { e.preventDefault(); state.polyPts = []; state.shapePreview = null; renderAll(); }
+      if (e.key === 'Escape' && state.tool === 'lasso' && state.lassoPts.length) { e.preventDefault(); state.lassoPts = []; renderAll(); }
+      if (e.key === 'Enter' && state.pendingShape) { e.preventDefault(); edAnchorShape(); }
+      if (e.key === 'Escape' && state.pendingShape) { e.preventDefault(); edCancelShape(); }
+      if (e.key === 'Escape' && !state.pendingShape && (state.selection || state.polySelection)) { e.preventDefault(); state.selection = null; state.polySelection = null; renderAll(); }
+      if ((e.key === 'Delete' || e.key === 'Backspace') && (state.selection || state.polySelection)) {
+        e.preventDefault();
+        const l = curLayer();
+        if (l) {
+          pushUndo();
+          if (state.polySelection) {
+            l.ctx.save();
+            l.ctx.beginPath();
+            state.polySelection.forEach((p, k) => { if (k === 0) l.ctx.moveTo(p.x, p.y); else l.ctx.lineTo(p.x, p.y); });
+            l.ctx.closePath();
+            l.ctx.clip();
+            l.ctx.clearRect(0, 0, state.w, state.h);
+            l.ctx.restore();
+          } else {
+            l.ctx.clearRect(state.selection.x, state.selection.y, state.selection.w, state.selection.h);
+          }
+          renderAll();
+        }
+      }
+      if (e.ctrlKey && e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        state.selection = { x: 0, y: 0, w: state.w, h: state.h };
+        renderAll();
+        if (window.setStatus) setStatus('Tudo selecionado (Ctrl+A).');
+      }
+      if (e.ctrlKey && e.key.toLowerCase() === 'i') { e.preventDefault(); window.edInvertColors(); }
+      if (e.ctrlKey && e.key.toLowerCase() === 'z') { e.preventDefault(); edUndo(); }
+      if (e.ctrlKey && e.key.toLowerCase() === 'y') { e.preventDefault(); edRedo(); }
+    });
+    window.addEventListener('keyup', e => {
+      if (e.code === 'Space') { state.spaceDown = false; vp.style.cursor = state.tool === 'pan' ? 'grab' : 'crosshair'; }
+    });
+    window.addEventListener('resize', () => {
+      if ($('view-editor')?.classList.contains('active')) renderAll();
+    });
+  }
+
+  // ---------------- Abrir & Exportar ----------------
+  function flattenToCanvas() {
+    const out = document.createElement('canvas');
+    out.width = state.w;
+    out.height = state.h;
+    const octx = out.getContext('2d');
+    octx.imageSmoothingEnabled = false;
+    state.layers.forEach(l => {
+      const rp = resolveLayerProps(l);
+      if (!rp.visible) return;
+      if (!l.isGroup) {
+        octx.save();
+        octx.globalAlpha = rp.opacity;
+        octx.globalCompositeOperation = l.blend || 'source-over';
+        if (rp.panelPoly && !rp.panelOverflow) {
+          octx.beginPath();
+          rp.panelPoly.forEach(([px, py], k) => { if (k === 0) octx.moveTo(px, py); else octx.lineTo(px, py); });
+          octx.closePath();
+          octx.clip();
+        }
+        octx.drawImage(l.canvas, 0, 0);
+        octx.restore();
+      }
+      if (l.panelPoly && !l.panelHiddenFrame) {
+        octx.save();
+        octx.beginPath();
+        l.panelPoly.forEach(([px, py], k) => { if (k === 0) octx.moveTo(px, py); else octx.lineTo(px, py); });
+        octx.closePath();
+        octx.strokeStyle = '#000000';
+        octx.lineWidth = 2;
+        octx.stroke();
+        octx.restore();
+      }
+    });
+    return out;
+  }
+
+  function loadImageUrlIntoEditor(url, name) {
+    edInitOnce();
+    const img = new Image();
+    img.onload = () => {
+      const w = Math.min(4096, img.naturalWidth || 64);
+      const h = Math.min(4096, img.naturalHeight || 64);
+      state.w = w;
+      state.h = h;
+      $('ed-w').value = w;
+      $('ed-h').value = h;
+      const presetEl = $('ed-preset');
+      if (presetEl) {
+        const key = `${w}x${h}`;
+        presetEl.value = [...presetEl.options].some(o => o.value === key) ? key : 'custom';
+      }
+      const l = createLayer(name || 'Imagem', w, h);
+      l.ctx.drawImage(img, 0, 0, w, h);
+      state.layers = [l];
+      state.activeLayer = 0;
+      state.undoStack.length = 0;
+      state.redoStack.length = 0;
+      state.sourceName = name || 'editada';
+      state.galleryFileName = '';
+      renderLayersList();
+      edFitView();
+    };
+    img.src = url;
+  }
+
+  window.openInEditor = function (url, fileName) {
+    const tabBtn = document.querySelector('.tab-btn[data-tab="editors"]');
+    if (tabBtn) tabBtn.click();
+    if (window.switchEditorTab) switchEditorTab('image');
+    loadImageUrlIntoEditor(url, fileName || 'galeria');
+    setTimeout(() => { state.galleryFileName = fileName || ''; }, 50);
+  };
+
+  window.edCloseImage = function () {
+    if (state.undoStack.length && !confirm('Fechar a imagem atual e limpar a tela do Editor?')) return;
+    state.pendingShape = null;
+    state.shapeDrag = null;
+    edNewCanvas(32, 32);
+    if (window.setStatus) setStatus('Imagem fechada.');
+  };
+
+  window.edIsDirty = function () {
+    return { dirty: state.undoStack.length > 0, label: state.sourceName || state.galleryFileName || 'imagem.png' };
+  };
+
+  window.edForceClear = function () {
+    state.pendingShape = null;
+    state.shapeDrag = null;
+    state.polyPts = [];
+    state.freePts = [];
+    edNewCanvas(32, 32);
+  };
+
+  window.edOpenFile = function (input) {
+    const file = input.files && input.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => loadImageUrlIntoEditor(reader.result, file.name.replace(/\.[^.]+$/, ''));
+    reader.readAsDataURL(file);
+    input.value = '';
+  };
+
+  window.edDownloadPng = function () {
+    const a = document.createElement('a');
+    a.href = flattenToCanvas().toDataURL('image/png');
+    a.download = (state.sourceName || 'pixelart') + '_edit.png';
+    a.click();
+  };
+
+  function populateSaveStorySelect() {
+    const sel = $('ed-save-story');
+    if (!sel) return;
+    sel.innerHTML = '<option value="">(Sem projeto/história)</option>';
+    const universes = window.loreListUniverses ? loreListUniverses() : [];
+    universes.forEach(u => {
+      const ou = document.createElement('option');
+      ou.value = JSON.stringify({ universe_id: u.id, universe_name: u.name, work_id: '', work_title: '' });
+      ou.textContent = '📚 ' + u.name + ' (universo geral)';
+      sel.appendChild(ou);
+      (u.works || []).forEach(w => {
+        const ow = document.createElement('option');
+        ow.value = JSON.stringify({ universe_id: u.id, universe_name: u.name, work_id: w.id, work_title: w.title });
+        ow.textContent = `   ↳ ${u.name} · ${w.title}`;
+        sel.appendChild(ow);
+      });
+    });
+  }
+
+  let _saveResolver = null;
+  window.edResolveSaveModal = function (choice) {
+    const ov = $('ed-save-overlay');
+    if (ov) ov.style.display = 'none';
+    if ((choice === 'overwrite' || choice === 'copy') && $('ed-save-remember')?.checked) {
+      try { localStorage.setItem('bt_ed_save_mode', choice); } catch (e) {}
+    }
+    if (_saveResolver) {
+      const fn = _saveResolver;
+      _saveResolver = null;
+      fn(choice || 'cancel');
+    }
+  };
+
+  function openSaveDialog(isExisting, suggestedName) {
+    populateSaveStorySelect();
+    const ov = $('ed-save-overlay');
+    $('ed-save-title').textContent = isExisting ? '💾 Imagem já existe na galeria' : '💾 Salvar na Galeria';
+    $('ed-save-msg').textContent = isExisting ? `O arquivo "${suggestedName}" já consta na galeria. O que deseja fazer?` : '';
+    $('ed-save-name-wrap').style.display = isExisting ? 'none' : 'flex';
+    $('ed-save-name').value = suggestedName.replace(/\.png$/i, '');
+    $('ed-save-rem-wrap').style.display = isExisting ? 'flex' : 'none';
+    $('ed-save-remember').checked = false;
+    $('ed-save-btn-new').style.display = isExisting ? 'none' : '';
+    $('ed-save-btn-copy').style.display = isExisting ? '' : 'none';
+    $('ed-save-btn-over').style.display = isExisting ? '' : 'none';
+    ov.style.display = 'flex';
+    return new Promise(res => { _saveResolver = res; });
+  }
+
+  window.edSaveToGallery = async function () {
+    if (window.loadLoreUniverses && (!window.loreListUniverses || !loreListUniverses().length)) {
+      await loadLoreUniverses();
+    }
+    const dataUrl = flattenToCanvas().toDataURL('image/png');
+    let fileName = state.galleryFileName || '';
+    let overwrite = false;
+    let storyMeta = { universe_id: '', universe_name: '', work_id: '', work_title: '' };
+
+    const readStoryMeta = () => {
+      const v = $('ed-save-story')?.value;
+      if (v) { try { storyMeta = JSON.parse(v); } catch (e) {} }
+    };
+
+    if (!fileName) {
+      const suggested = (state.sourceName || 'pixelart').replace(/\.png$/i, '');
+      const act = await openSaveDialog(false, suggested);
+      if (act === 'cancel') return;
+      const clean = (($('ed-save-name').value || suggested).trim()).replace(/[^\w-]/g, '_');
+      fileName = clean + '.png';
+      readStoryMeta();
+    }
+
+    try {
+      const chk = await fetch('/api/image/exists?name=' + encodeURIComponent(fileName)).then(r => r.json());
+      if (chk.exists) {
+        let mode = 'ask';
+        try { mode = localStorage.getItem('bt_ed_save_mode') || 'ask'; } catch (e) {}
+        if (mode !== 'overwrite' && mode !== 'copy') {
+          mode = await openSaveDialog(true, fileName);
+          if (mode === 'cancel') return;
+          readStoryMeta();
+        }
+        overwrite = mode === 'overwrite';
+      }
+    } catch (e) {}
+
+    const label = fileName.replace(/\.png$/i, '');
+    if (window.setStatus) setStatus('Salvando imagem na Galeria...');
+    try {
+      const r = await fetch('/api/image/upload', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ label, file_name: fileName, overwrite, data_url: dataUrl, prompt: 'Editada no Editor de Pixel Art', ...storyMeta })
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || !d.ok) throw new Error(d.message || d.error || ('HTTP ' + r.status));
+      state.galleryFileName = d.file_name || fileName;
+      state.sourceName = state.galleryFileName.replace(/\.png$/i, '');
+      if (window.setStatus) setStatus((d.overwritten ? 'Imagem sobrescrita na Galeria: ' : 'Imagem salva na Galeria: ') + state.galleryFileName);
+      if (window.loadGallery && d.overwritten) loadGallery(true);
+      else if (window.prependGalleryCard) prependGalleryCard(d, 'Editada no Editor');
+    } catch (e) {
+      alert('Não deu para salvar na galeria: ' + e.message);
+    }
+  };
+
+  // ---------------- Quadrinhos: Criar Modelo P&B, Importar como Layers e Preencher ----------------
+  function polyBounds(poly) {
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    (poly || []).forEach(([x, y]) => {
+      if (x < minX) minX = x; if (y < minY) minY = y;
+      if (x > maxX) maxX = x; if (y > maxY) maxY = y;
+    });
+    return { x: minX, y: minY, w: Math.max(1, maxX - minX), h: Math.max(1, maxY - minY) };
+  }
+
+  function drawImageCoverIntoPanel(layer, img) {
+    const b = layer.panelPoly ? polyBounds(layer.panelPoly) : { x: 0, y: 0, w: state.w, h: state.h };
+    const iw = img.naturalWidth || img.width || b.w;
+    const ih = img.naturalHeight || img.height || b.h;
+    const sc = Math.max(b.w / iw, b.h / ih);
+    const dw = iw * sc, dh = ih * sc;
+    const dx = b.x + (b.w - dw) / 2;
+    const dy = b.y + (b.h - dh) / 2;
+    pushUndo('Preencher quadrinho');
+    layer.ctx.clearRect(0, 0, state.w, state.h);
+    layer.ctx.drawImage(img, dx, dy, dw, dh);
+    renderAll();
+  }
+
+  window.edOpenComicTemplateCreator = async function () {
+    let pw = 768, ph = 1152;
+    try {
+      const d = await fetch('/api/comic/layouts').then(r => r.json());
+      if (d?.page?.width && d?.page?.height) { pw = d.page.width; ph = d.page.height; }
+    } catch (e) {}
+    const edBtn = document.querySelector('.tab-btn[data-tab="editors"]');
+    if (edBtn && window.switchTab) switchTab('editors', edBtn);
+    if (window.switchEditorTab) switchEditorTab('image');
+    edInitOnce();
+    edNewCanvas(pw, ph);
+    const l = state.layers[0];
+    if (l) {
+      l.name = 'Modelo P&B';
+      l.ctx.fillStyle = '#ffffff';
+      l.ctx.fillRect(0, 0, pw, ph);
+    }
+    state.color = '#000000';
+    renderLayersList();
+    renderAll();
+    if (window.setStatus) setStatus('Desenhe as bordas pretas no fundo branco e clique em "📐 Salvar Modelo P&B" para importar!');
+  };
+
+  window.edSaveAsComicLayout = async function () {
+    const name = prompt('Nome do novo Modelo de Página (P&B):', 'Meu Modelo');
+    if (!name || !name.trim()) return;
+    const flat = flattenToCanvas();
+    const white = document.createElement('canvas');
+    white.width = flat.width; white.height = flat.height;
+    const wctx = white.getContext('2d');
+    wctx.fillStyle = '#ffffff';
+    wctx.fillRect(0, 0, white.width, white.height);
+    wctx.drawImage(flat, 0, 0);
+    const dataUrl = white.toDataURL('image/png');
+    try {
+      const d = await fetch('/api/comic/layouts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'import', name: name.trim(), data_url: dataUrl })
+      }).then(r => r.json());
+      if (!d.ok) throw new Error(d.message || 'Falha ao importar modelo');
+      if (window.loadLayouts) await loadLayouts(true, d.layout.id);
+      if (window.setStatus) setStatus(d.message || 'Modelo P&B importado!');
+      alert(d.message || 'Modelo P&B importado com sucesso!');
+    } catch (e) {
+      alert('Erro ao salvar Modelo P&B: ' + e.message);
+    }
+  };
+
+  window.edOpenImportLayoutModal = async function () {
+    const ov = $('ed-comic-modal'), grid = $('ed-comic-grid');
+    if (!ov || !grid) return;
+    ov.style.display = 'flex';
+    grid.innerHTML = '<span class="ref-name">Carregando modelos...</span>';
+    try {
+      const data = await fetch('/api/comic/layouts').then(r => r.json());
+      grid.innerHTML = '';
+      (data.layouts || []).forEach(lay => {
+        const card = document.createElement('button');
+        card.className = 'mini-btn';
+        card.style.cssText = 'display:flex;flex-direction:column;align-items:center;gap:6px;padding:8px';
+        const cv = document.createElement('canvas');
+        cv.width = 64; cv.height = 96;
+        const g = cv.getContext('2d');
+        g.fillStyle = '#fff'; g.fillRect(0, 0, 64, 96);
+        const k = 64 / data.page.width;
+        (lay.panels || []).forEach(p => {
+          g.beginPath();
+          p.poly.forEach(([x, y], i) => i ? g.lineTo(x * k, y * k) : g.moveTo(x * k, y * k));
+          g.closePath(); g.fillStyle = '#d6e4f5'; g.fill(); g.strokeStyle = '#000'; g.stroke();
+        });
+        const lbl = document.createElement('span');
+        lbl.style.fontSize = '11px';
+        lbl.textContent = `${lay.name} (${lay.count})`;
+        card.append(cv, lbl);
+        card.onclick = () => {
+          ov.style.display = 'none';
+          importLayoutAsLayers(lay, data.page);
+        };
+        grid.appendChild(card);
+      });
+    } catch (e) {
+      grid.innerHTML = `<span class="ref-name">Erro: ${e.message}</span>`;
+    }
+  };
+
+  function importLayoutAsLayers(lay, page) {
+    edInitOnce();
+    const doResize = !!$('ed-comic-resize')?.checked;
+    if (doResize && page?.width && page?.height) {
+      state.w = page.width; state.h = page.height;
+      if ($('ed-w')) $('ed-w').value = state.w;
+      if ($('ed-h')) $('ed-h').value = state.h;
+    }
+    const sx = state.w / (page?.width || state.w);
+    const sy = state.h / (page?.height || state.h);
+    const bg = createLayer('Fundo Página', state.w, state.h);
+    bg.ctx.fillStyle = '#ffffff';
+    bg.ctx.fillRect(0, 0, state.w, state.h);
+    const newLayers = [bg];
+    (lay.panels || []).forEach((p, idx) => {
+      const l = createLayer(`Quadrinho ${idx + 1}`, state.w, state.h);
+      l.panelPoly = (p.poly || []).map(([x, y]) => [Math.round(x * sx), Math.round(y * sy)]);
+      l.panelOverflow = false;
+      l.panelHiddenFrame = false;
+      newLayers.push(l);
+    });
+    state.layers = newLayers;
+    state.activeLayer = newLayers.length > 1 ? 1 : 0;
+    state.undoStack.length = 0; state.redoStack.length = 0;
+    if (($('ed-color')?.value || '').toLowerCase() === '#ffffff') {
+      $('ed-color').value = '#000000';
+      edSyncHexFromColor();
+    }
+    renderLayersList();
+    edFitView();
+    if (window.setStatus) setStatus(`Modelo "${lay.name}" importado em ${lay.count} camadas de quadrinhos.`);
+  }
+
+  let _panelTargetIdx = -1;
+  let _panelGalCache = [];
+  window.edOpenPanelGallery = async function (layerIdx) {
+    _panelTargetIdx = layerIdx;
+    const ov = $('ed-panel-gal-modal'), grid = $('ed-panel-gal-grid');
+    if (!ov || !grid) return;
+    ov.style.display = 'flex';
+    grid.innerHTML = '<span class="ref-name">Carregando imagens da galeria...</span>';
+    try {
+      const d = await fetch('/api/images').then(r => r.json());
+      _panelGalCache = d.images || [];
+      window.edRenderPanelGallery();
+    } catch (e) {
+      grid.innerHTML = `<span class="ref-name">Erro: ${e.message}</span>`;
+    }
+  };
+
+  window.edRenderPanelGallery = function () {
+    const grid = $('ed-panel-gal-grid');
+    if (!grid) return;
+    const projUid = $('img-project-select')?.value || '';
+    const onlyProj = !!$('ed-panel-gal-proj-only')?.checked;
+    let imgs = _panelGalCache;
+    if (onlyProj && projUid) imgs = imgs.filter(im => (im.universe_id || '') === projUid);
+    grid.innerHTML = '';
+    if (!imgs.length) { grid.innerHTML = '<span class="ref-name">Nenhuma imagem encontrada. Use "📂 Do PC" acima ou desmarque "Só do projeto".</span>'; return; }
+    imgs.forEach(item => {
+      const card = document.createElement('button');
+      card.className = 'mini-btn';
+      card.style.cssText = 'display:flex;flex-direction:column;gap:4px;padding:4px';
+      const imEl = document.createElement('img');
+      imEl.src = item.url || ('/imagens/' + encodeURIComponent(item.file_name));
+      imEl.style.cssText = 'width:100%;height:96px;object-fit:cover;border-radius:4px';
+      const nm = document.createElement('span');
+      nm.style.cssText = 'font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;width:100%';
+      nm.textContent = item.label || item.file_name;
+      card.append(imEl, nm);
+      card.onclick = () => {
+        $('ed-panel-gal-modal').style.display = 'none';
+        const layer = state.layers[_panelTargetIdx];
+        if (!layer) return;
+        const loader = new Image();
+        loader.onload = () => drawImageCoverIntoPanel(layer, loader);
+        loader.src = imEl.src;
+      };
+      grid.appendChild(card);
+    });
+  };
+
+  window.edFillPanelFromFile = function (input) {
+    const file = input.files && input.files[0];
+    if (!file) return;
+    const layer = state.layers[_panelTargetIdx];
+    if (!layer) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const loader = new Image();
+      loader.onload = () => {
+        drawImageCoverIntoPanel(layer, loader);
+        if ($('ed-panel-gal-modal')) $('ed-panel-gal-modal').style.display = 'none';
+      };
+      loader.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+    input.value = '';
+  };
+
+  function u8ToBase64(u8) {
+    let bin = '';
+    const chunk = 0x8000;
+    for (let i = 0; i < u8.length; i += chunk) {
+      bin += String.fromCharCode.apply(null, u8.subarray(i, i + chunk));
+    }
+    return btoa(bin);
+  }
+
+  function layerRgbaForExport(l) {
+    const rp = resolveLayerProps(l);
+    // Se o quadrinho nao for vazavel (!panelOverflow), faz crop fisico nos pixels fora da moldura!
+    if (rp.panelPoly && !rp.panelOverflow) {
+      const tmp = document.createElement('canvas');
+      tmp.width = state.w; tmp.height = state.h;
+      const tctx = tmp.getContext('2d');
+      tctx.save();
+      tctx.beginPath();
+      rp.panelPoly.forEach(([px, py], k) => { if (k === 0) tctx.moveTo(px, py); else tctx.lineTo(px, py); });
+      tctx.closePath();
+      tctx.clip();
+      tctx.drawImage(l.canvas, 0, 0);
+      tctx.restore();
+      if (!rp.panelHiddenFrame && !l.groupId) {
+        tctx.save();
+        tctx.beginPath();
+        rp.panelPoly.forEach(([px, py], k) => { if (k === 0) tctx.moveTo(px, py); else tctx.lineTo(px, py); });
+        tctx.closePath();
+        tctx.strokeStyle = '#000000';
+        tctx.lineWidth = 2;
+        tctx.stroke();
+        tctx.restore();
+      }
+      return u8ToBase64(tctx.getImageData(0, 0, state.w, state.h).data);
+    }
+    return u8ToBase64(l.ctx.getImageData(0, 0, state.w, state.h).data);
+  }
+
+  function buildPsdLayersPayload() {
+    const out = [];
+    const emitted = new Set();
+    state.layers.forEach(l => {
+      if (emitted.has(l.id)) return;
+      if (l.isGroup) {
+        out.push({ name: '</Group>', opacity: 1, visible: true, blend: 'source-over', section_type: 3, rgba_b64: '' });
+        state.layers.forEach(ch => {
+          if (ch.groupId === l.id && !ch.isGroup) {
+            emitted.add(ch.id);
+            out.push({ name: ch.name, opacity: ch.opacity, visible: !!ch.visible, blend: ch.blend || 'source-over', rgba_b64: layerRgbaForExport(ch) });
+          }
+        });
+        out.push({ name: l.name, opacity: l.opacity, visible: !!l.visible, blend: l.blend || 'source-over', section_type: l.collapsed ? 2 : 1, rgba_b64: '' });
+        emitted.add(l.id);
+      } else if (!findGroup(l.groupId)) {
+        emitted.add(l.id);
+        out.push({ name: l.name, opacity: l.opacity, visible: !!l.visible, blend: l.blend || 'source-over', rgba_b64: layerRgbaForExport(l) });
+      }
+    });
+    return out;
+  }
+
+  window.edExportPsd = async function () {
+    if (window.showLoading) showLoading('Exportando .PSD com camadas e pastas...', 40, state.sourceName || 'pagina.psd');
+    try {
+      const flat = flattenToCanvas();
+      const mergedB64 = u8ToBase64(flat.getContext('2d').getImageData(0, 0, state.w, state.h).data);
+      const layersPayload = buildPsdLayersPayload();
+      const r = await fetch('/api/editor/export-psd', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ width: state.w, height: state.h, name: state.sourceName || 'pagina', merged_rgba_b64: mergedB64, layers: layersPayload })
+      });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const blob = await r.blob();
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = (state.sourceName || 'pagina').replace(/\.[a-z0-9]+$/i, '') + '.psd';
+      a.click();
+      if (window.setStatus) setStatus('PSD exportado com camadas e recorte aplicado!');
+    } catch (e) {
+      alert('Erro ao exportar PSD: ' + e.message);
+    } finally {
+      if (window.hideLoading) hideLoading();
+    }
+  };
+
+  window.edExportPdf = async function () {
+    if (window.showLoading) showLoading('Exportando página como .PDF...', 40, state.sourceName || 'pagina.pdf');
+    try {
+      const flat = flattenToCanvas();
+      const mergedB64 = u8ToBase64(flat.getContext('2d').getImageData(0, 0, state.w, state.h).data);
+      const r = await fetch('/api/editor/export-pdf', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ width: state.w, height: state.h, name: state.sourceName || 'pagina', merged_rgba_b64: mergedB64 })
+      });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const blob = await r.blob();
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = (state.sourceName || 'pagina').replace(/\.[a-z0-9]+$/i, '') + '.pdf';
+      a.click();
+      if (window.setStatus) setStatus('Página exportada em .PDF!');
+    } catch (e) {
+      alert('Erro ao exportar PDF: ' + e.message);
+    } finally {
+      if (window.hideLoading) hideLoading();
+    }
+  };
+
+  window.edOpenPanelAi = function (layerIdx) {
+    _panelTargetIdx = layerIdx;
+    const ov = $('ed-panel-ai-modal');
+    if (!ov) return;
+    const layer = state.layers[layerIdx];
+    if ($('ed-panel-ai-title')) $('ed-panel-ai-title').textContent = `✨ Gerar Imagem — ${layer?.name || 'Quadrinho'}`;
+    if ($('ed-panel-ai-msg')) $('ed-panel-ai-msg').textContent = '';
+    ov.style.display = 'flex';
+  };
+
+  window.edRunPanelAiFill = async function () {
+    const promptTxt = ($('ed-panel-ai-prompt')?.value || '').trim();
+    const layer = state.layers[_panelTargetIdx];
+    if (!promptTxt || !layer) return;
+    const btn = $('ed-panel-ai-go'), msg = $('ed-panel-ai-msg');
+    if (btn) btn.disabled = true;
+    if (msg) msg.textContent = 'Gerando imagem com IA...';
+    try {
+      const b = layer.panelPoly ? polyBounds(layer.panelPoly) : { w: 512, h: 512 };
+      const r = await fetch('/api/image', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          prompt: promptTxt,
+          model: 'auto',
+          width: Math.max(256, Math.min(1024, Math.round(b.w / 64) * 64 || 512)),
+          height: Math.max(256, Math.min(1024, Math.round(b.h / 64) * 64 || 512)),
+          universe_id: $('img-project-select')?.value || ''
+        })
+      }).then(res => res.json());
+      if (!r.ok) throw new Error(r.message || 'Falha na geração');
+      const url = r.url || (r.file_name ? ('/imagens/' + encodeURIComponent(r.file_name)) : '') || r.data_url;
+      if (!url) throw new Error('Nenhuma imagem retornada');
+      const loader = new Image();
+      loader.onload = () => {
+        drawImageCoverIntoPanel(layer, loader);
+        if ($('ed-panel-ai-modal')) $('ed-panel-ai-modal').style.display = 'none';
+      };
+      loader.src = url;
+    } catch (e) {
+      if (msg) msg.textContent = 'Erro: ' + e.message;
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  };
+
+  function snapToEdge(px, py, radius) {
+    const l = curLayer();
+    if (!l || l.isGroup) return { x: px, y: py };
+    const r = radius || 6;
+    const x0 = Math.max(1, px - r), y0 = Math.max(1, py - r);
+    const x1 = Math.min(state.w - 2, px + r), y1 = Math.min(state.h - 2, py + r);
+    if (x1 <= x0 || y1 <= y0) return { x: px, y: py };
+    const gw = x1 - x0 + 3, gh = y1 - y0 + 3;
+    const data = l.ctx.getImageData(x0 - 1, y0 - 1, gw, gh).data;
+    const lum = (ix, iy) => {
+      const o = ((iy - (y0 - 1)) * gw + (ix - (x0 - 1))) * 4;
+      return (data[o] + data[o + 1] + data[o + 2]) * (data[o + 3] / 255);
+    };
+    let bestX = px, bestY = py, bestG = 28; // limiar minimo para nao puxar em area lisa
+    for (let y = y0; y <= y1; y++) {
+      for (let x = x0; x <= x1; x++) {
+        const g = Math.abs(lum(x + 1, y) - lum(x - 1, y)) + Math.abs(lum(x, y + 1) - lum(x, y - 1));
+        const distPen = Math.hypot(x - px, y - py) * 4;
+        if (g - distPen > bestG) { bestG = g - distPen; bestX = x; bestY = y; }
+      }
+    }
+    return { x: bestX, y: bestY };
+  }
+
+  function pointInPoly(x, y, poly) {
+    let inside = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const xi = poly[i].x, yi = poly[i].y;
+      const xj = poly[j].x, yj = poly[j].y;
+      const intersect = ((yi > y) !== (yj > y)) && (x < (xj - xi) * (y - yi) / ((yj - yi) || 1e-9) + xi);
+      if (intersect) inside = !inside;
+    }
+    return inside;
+  }
+
+  function getSelectionBounds() {
+    if (state.polySelection && state.polySelection.length >= 3) {
+      let minX = state.w, minY = state.h, maxX = 0, maxY = 0;
+      state.polySelection.forEach(p => {
+        if (p.x < minX) minX = p.x; if (p.y < minY) minY = p.y;
+        if (p.x > maxX) maxX = p.x; if (p.y > maxY) maxY = p.y;
+      });
+      minX = Math.max(0, Math.floor(minX)); minY = Math.max(0, Math.floor(minY));
+      maxX = Math.min(state.w - 1, Math.ceil(maxX)); maxY = Math.min(state.h - 1, Math.ceil(maxY));
+      return { x: minX, y: minY, w: Math.max(1, maxX - minX + 1), h: Math.max(1, maxY - minY + 1), poly: state.polySelection };
+    }
+    if (state.selection && state.selection.w > 0 && state.selection.h > 0) {
+      return { ...state.selection, poly: null };
+    }
+    return null;
+  }
+
+  window.edCleanSelectionBg = function () {
+    const l = curLayer();
+    const sb = getSelectionBounds();
+    if (!l || l.isGroup || !sb) {
+      alert('Selecione primeiro o trecho (com ⬚ Seleção ou 🧲 Laço Magnético) na camada desejada.');
+      return;
+    }
+    pushUndo();
+    const imgData = l.ctx.getImageData(sb.x, sb.y, sb.w, sb.h);
+    const d = imgData.data;
+    const w = sb.w, h = sb.h;
+    const mask = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        if (!sb.poly || pointInPoly(sb.x + x + 0.5, sb.y + y + 0.5, sb.poly)) {
+          mask[y * w + x] = 1;
+        }
+      }
+    }
+    const tol = Math.max(4, Number(state.tol || 24));
+    const visited = new Uint8Array(w * h);
+    const queue = [];
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const idx = y * w + x;
+        if (!mask[idx]) continue;
+        const isEdge = x === 0 || y === 0 || x === w - 1 || y === h - 1 || !mask[idx - 1] || !mask[idx + 1] || !mask[idx - w] || !mask[idx + w];
+        if (isEdge && d[idx * 4 + 3] > 0) {
+          visited[idx] = 1;
+          queue.push(idx);
+        }
+      }
+    }
+    let head = 0;
+    while (head < queue.length) {
+      const idx = queue[head++];
+      const o = idx * 4;
+      const r0 = d[o], g0 = d[o + 1], b0 = d[o + 2];
+      d[o + 3] = 0;
+      const x = idx % w, y = (idx / w) | 0;
+      const nbrs = [];
+      if (x > 0) nbrs.push(idx - 1);
+      if (x + 1 < w) nbrs.push(idx + 1);
+      if (y > 0) nbrs.push(idx - w);
+      if (y + 1 < h) nbrs.push(idx + w);
+      for (let k = 0; k < nbrs.length; k++) {
+        const ni = nbrs[k];
+        if (!mask[ni] || visited[ni]) continue;
+        const no = ni * 4;
+        if (d[no + 3] === 0) { visited[ni] = 1; continue; }
+        const dist = Math.abs(d[no] - r0) + Math.abs(d[no + 1] - g0) + Math.abs(d[no + 2] - b0);
+        if (dist <= tol * 3) {
+          visited[ni] = 1;
+          queue.push(ni);
+        }
+      }
+    }
+    l.ctx.putImageData(imgData, sb.x, sb.y);
+    renderAll();
+    if (window.setStatus) setStatus('Fundo do trecho selecionado limpo!');
+  };
+
+  window.edAiCleanSelection = async function () {
+    const l = curLayer();
+    const sb = getSelectionBounds();
+    if (!l || l.isGroup || !sb) {
+      alert('Selecione primeiro o trecho (com ⬚ Seleção ou 🧲 Laço Magnético).');
+      return;
+    }
+    const crop = document.createElement('canvas');
+    crop.width = sb.w; crop.height = sb.h;
+    const cctx = crop.getContext('2d');
+    if (sb.poly) {
+      cctx.beginPath();
+      sb.poly.forEach((p, k) => { if (k === 0) cctx.moveTo(p.x - sb.x, p.y - sb.y); else cctx.lineTo(p.x - sb.x, p.y - sb.y); });
+      cctx.closePath();
+      cctx.clip();
+    }
+    cctx.drawImage(l.canvas, sb.x, sb.y, sb.w, sb.h, 0, 0, sb.w, sb.h);
+    if (window.showLoading) showLoading('Limpando fundo do trecho selecionado...', 45, `${sb.w}×${sb.h}px`);
+    try {
+      const d = await fetch('/api/editor/ai-clean-selection', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ data_url: crop.toDataURL('image/png') })
+      }).then(r => r.json());
+      if (d.ok && d.data_url) {
+        const im = new Image();
+        im.onload = () => {
+          pushUndo();
+          l.ctx.save();
+          if (sb.poly) {
+            l.ctx.beginPath();
+            sb.poly.forEach((p, k) => { if (k === 0) l.ctx.moveTo(p.x, p.y); else l.ctx.lineTo(p.x, p.y); });
+            l.ctx.closePath();
+            l.ctx.clip();
+          }
+          l.ctx.clearRect(sb.x, sb.y, sb.w, sb.h);
+          l.ctx.drawImage(im, sb.x, sb.y, sb.w, sb.h);
+          l.ctx.restore();
+          renderAll();
+          if (window.setStatus) setStatus('Trecho limpo com assistente de IA (' + (d.engine || 'IA') + ')!');
+        };
+        im.src = d.data_url;
+      } else {
+        window.edCleanSelectionBg();
+        if (window.setStatus && d.message) setStatus(d.message);
+      }
+    } catch (e) {
+      window.edCleanSelectionBg();
+    } finally {
+      if (window.hideLoading) hideLoading();
+    }
+  };
+
+  let _lastVecSvg = '';
+  window.edToggleVecMode = function () {
+    const m = $('ed-vec-mode')?.value || 'bw';
+    if ($('ed-vec-thr-wrap')) $('ed-vec-thr-wrap').style.display = m === 'bw' ? '' : 'none';
+    if ($('ed-vec-col-wrap')) $('ed-vec-col-wrap').style.display = m === 'color' ? '' : 'none';
+  };
+
+  window.edOpenVectorizeModal = function () {
+    const ov = $('ed-vec-modal');
+    if (!ov) return;
+    ov.style.display = 'flex';
+    window.edToggleVecMode();
+    window.edRunVectorize();
+  };
+
+  window.edRunVectorize = async function () {
+    const prev = $('ed-vec-preview'), info = $('ed-vec-info'), dl = $('ed-vec-dl');
+    if (prev) prev.innerHTML = '<span style="color:#333">Vetorizando...</span>';
+    if (dl) dl.disabled = true;
+    try {
+      const flat = flattenToCanvas();
+      const rgbaB64 = u8ToBase64(flat.getContext('2d').getImageData(0, 0, state.w, state.h).data);
+      const d = await fetch('/api/editor/vectorize-svg', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          width: state.w,
+          height: state.h,
+          rgba_b64: rgbaB64,
+          mode: $('ed-vec-mode')?.value || 'bw',
+          threshold: parseInt($('ed-vec-thr')?.value, 10) || 140,
+          max_colors: parseInt($('ed-vec-cols')?.value, 10) || 8,
+          smoothness: parseFloat($('ed-vec-smooth')?.value) || 1.4
+        })
+      }).then(r => r.json());
+      if (!d.ok) throw new Error(d.message || 'Erro ao vetorizar');
+      _lastVecSvg = d.svg || '';
+      if (prev) {
+        prev.innerHTML = _lastVecSvg;
+        const svgEl = prev.querySelector('svg');
+        if (svgEl) { svgEl.style.maxWidth = '100%'; svgEl.style.maxHeight = '48vh'; svgEl.style.height = 'auto'; }
+      }
+      if (info) info.textContent = `Motor: ${d.engine} | Caminhos vetoriais: ${d.paths}`;
+      if (dl) dl.disabled = !_lastVecSvg;
+    } catch (e) {
+      if (prev) prev.innerHTML = `<span style="color:#c62828">Erro: ${e.message}</span>`;
+    }
+  };
+
+  window.edDownloadSvg = function () {
+    if (!_lastVecSvg) return;
+    const blob = new Blob([_lastVecSvg], { type: 'image/svg+xml;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = (state.sourceName || 'arte-final').replace(/\.[a-z0-9]+$/i, '') + '.svg';
+    a.click();
+  };
+
+  window.edToggleLayersPanel = function () {
+    const p = $('ed-layers-panel');
+    const b = $('ed-layers-collapse-btn');
+    const ws = document.querySelector('.ed-workspace');
+    if (!p) return;
+    const col = p.classList.toggle('collapsed');
+    if (ws) ws.classList.toggle('layers-collapsed', col);
+    if (b) b.textContent = col ? '«' : '»';
+    setTimeout(() => renderAll(), 20);
+  };
+
+  window.edInvertColors = function () {
+    let targets = [curLayer()].filter(Boolean);
+    if (!targets.length) return;
+    if (state.layers.length > 1) {
+      const choice = prompt(
+        `Há ${state.layers.length} camadas no editor.\nDigite:\n1 = Inverter apenas a camada atual (${targets[0].name})\n2 = Inverter TODAS as camadas`,
+        '1'
+      );
+      if (choice === null) return;
+      if (String(choice).trim() === '2') targets = state.layers.slice();
+    }
+    const sel = state.selection || { x: 0, y: 0, w: state.w, h: state.h };
+    if (sel.w <= 0 || sel.h <= 0) return;
+    pushUndo();
+    targets.forEach(l => {
+      const imgData = l.ctx.getImageData(sel.x, sel.y, sel.w, sel.h);
+      const d = imgData.data;
+      for (let i = 0; i < d.length; i += 4) {
+        if (d[i + 3] === 0) continue;
+        d[i] = 255 - d[i];
+        d[i + 1] = 255 - d[i + 1];
+        d[i + 2] = 255 - d[i + 2];
+      }
+      l.ctx.putImageData(imgData, sel.x, sel.y);
+    });
+    renderAll();
+    if (window.setStatus) setStatus(`Cores invertidas (${targets.length > 1 ? 'todas as camadas' : targets[0].name}).`);
+  };
+
+  window.edSwitchRibbon = function (tab, btn) {
+    document.querySelectorAll('.ed-rib-tab').forEach(b => b.classList.remove('active'));
+    document.querySelectorAll('.ed-ribbon-pane').forEach(p => { p.style.display = 'none'; });
+    if (btn) btn.classList.add('active');
+    const pane = $('ed-rib-' + tab);
+    if (pane) pane.style.display = 'flex';
+  };
+
+  let _kfReturnCb = null;
+  window.edOpenFromKeyframe = function (dataUrl, label, cb) {
+    _kfReturnCb = cb;
+    if ($('ed-return-kf-btn')) $('ed-return-kf-btn').style.display = '';
+    if ($('ed-return-kf-btn2')) $('ed-return-kf-btn2').style.display = '';
+    if (window.switchEditorTab) switchEditorTab('image');
+    loadImageUrlIntoEditor(dataUrl, label || 'Keyframe');
+  };
+
+  window.edReturnToKeyframe = function () {
+    const flat = flattenToCanvas();
+    const cb = _kfReturnCb;
+    _kfReturnCb = null;
+    if ($('ed-return-kf-btn')) $('ed-return-kf-btn').style.display = 'none';
+    if ($('ed-return-kf-btn2')) $('ed-return-kf-btn2').style.display = 'none';
+    if (window.switchEditorTab) switchEditorTab('video');
+    if (cb) cb(flat);
+  };
+
+  window.edFlattenCanvas = flattenToCanvas;
+  window.edLoadImageUrl = loadImageUrlIntoEditor;
+  window.edRender = renderAll;
+
+  window.edInitOnce = function () {
+    if (state.inited) { renderAll(); return; }
+    state.inited = true;
+    buildPalette();
+    bindShapeFlyout();
+    bindEvents();
+    edNewCanvas(32, 32);
+  };
+})();

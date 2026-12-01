@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-BiazziTech AI Studio — lançador stand-alone (não precisa do Antigravity).
+BiazziTech Studio — lançador stand-alone (não precisa do Antigravity).
 
 - Sobe o servidor local (painel + proxy OpenAI) em http://localhost:9090 e abre o navegador.
 - Se o servidor já estiver rodando (ex.: Sidecar do Antigravity), só abre o navegador.
@@ -26,7 +26,7 @@ sys.path.insert(0, APP_DIR)
 
 
 def server_ok(port, timeout=1.5):
-    """True se já há um BiazziTech AI Studio respondendo nessa porta."""
+    """True se já há um BiazziTech Studio respondendo nessa porta."""
     try:
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/healthz", timeout=timeout) as r:
             return json.loads(r.read().decode("utf-8")).get("status") == "ok"
@@ -50,7 +50,7 @@ def open_when_ready(port, url):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="BiazziTech AI Studio (stand-alone)")
+    ap = argparse.ArgumentParser(description="BiazziTech Studio (stand-alone)")
     ap.add_argument("--port", type=int, default=None, help="padrão: a porta escolhida na instalação (config.json)")
     ap.add_argument("--no-browser", action="store_true")
     args = ap.parse_args()
