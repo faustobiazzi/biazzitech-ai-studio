@@ -53,6 +53,17 @@ def _safe_stem(name: str) -> str:
     return cleaned[:48] or "video"
 
 
+def _find_ffmpeg() -> str | None:
+    ff = shutil.which("ffmpeg")
+    if ff:
+        return ff
+    winget_ff = os.path.join(os.environ.get("LOCALAPPDATA") or "", "Microsoft", "WinGet", "Links", "ffmpeg.exe")
+    if os.path.isfile(winget_ff):
+        return winget_ff
+    local_ff = os.path.join(router.data_dir(), "ffmpeg", "bin", "ffmpeg.exe")
+    return local_ff if os.path.isfile(local_ff) else None
+
+
 def import_video_bytes(
     raw: bytes,
     filename: str,
@@ -66,7 +77,7 @@ def import_video_bytes(
     if ext not in VIDEO_MIME_TYPES:
         raise ValueError(f"Formato não suportado: {ext}. Use .mp4, .avi, .wmv ou .webm.")
 
-    ffmpeg = shutil.which("ffmpeg")
+    ffmpeg = _find_ffmpeg()
     if ext in TRANSCODE_VIDEO_EXTS and not ffmpeg:
         raise ValueError(
             f"Para importar {ext} é necessário o FFmpeg instalado no PC "

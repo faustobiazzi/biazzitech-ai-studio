@@ -870,6 +870,7 @@
       <button class="ed-tool vid-tool" data-vtool="rect" onclick="vidSetTool('rect')" title="Retângulo">▭</button>
       <button class="ed-tool vid-tool" data-vtool="ellipse" onclick="vidSetTool('ellipse')" title="Elipse / Círculo">◯</button>
       <button class="ed-tool vid-tool" data-vtool="move" onclick="vidSetTool('move')" title="Mover posição (X/Y) do Keyframe no palco">✋</button>
+      <button class="ed-tool vid-tool" data-vtool="rotate" onclick="vidSetTool('rotate')" title="Rotacionar objeto/keyframe no palco (arraste)">🔄</button>
       <div class="ed-tool-opts">
         <label>Tam: <strong id="vid-size-lbl">4</strong>px
           <input id="vid-bsize" type="range" min="1" max="40" value="4" oninput="document.getElementById('vid-size-lbl').textContent=this.value">
@@ -930,6 +931,17 @@
             </select>
           </label>
           <label>Dur(f): <input id="vid-kf-trans-f" type="number" min="2" max="60" value="10" style="width:44px" oninput="vidUpdateKfProp('transFrames', this.value)"></label>
+          <span class="ed-sep"></span>
+          <label title="Opacidade da camada ativa (0 a 100%)">Camada Opac(%): <input id="vid-layer-op" type="number" min="0" max="100" value="100" style="width:48px" oninput="vidSetLayerProp('opacity', this.value)"></label>
+          <label title="Modo de mesclagem da camada ativa">Modo:
+            <select id="vid-layer-blend" onchange="vidSetLayerProp('blend', this.value)">
+              <option value="source-over">Normal</option>
+              <option value="multiply">Multiplicar (sombra)</option>
+              <option value="screen">Tela (luz)</option>
+              <option value="overlay">Sobrepor</option>
+              <option value="lighter">Adicionar (brilho)</option>
+            </select>
+          </label>
         </div>
         <div id="vid-clip-bar" class="vid-clip-bar">
           <strong id="vid-clip-lbl" style="color:#ffd54f">Clipe</strong>
@@ -954,6 +966,16 @@
             </select>
           </label>
           <label id="vid-clip-tr-f-wrap">Trans(f): <input id="vid-clip-tr-f" type="number" min="2" max="90" value="12" style="width:46px" onchange="vidUpdateClipProp('transFrames', this.value)"></label>
+          <label id="vid-clip-op-wrap">Opac(%): <input id="vid-clip-op" type="number" min="0" max="100" value="100" style="width:48px" oninput="vidUpdateClipTrackProp('opacity', this.value)"></label>
+          <label id="vid-clip-blend-wrap">Modo:
+            <select id="vid-clip-blend" onchange="vidUpdateClipTrackProp('blend', this.value)">
+              <option value="source-over">Normal</option>
+              <option value="multiply">Multiplicar (sombra)</option>
+              <option value="screen">Tela (luz)</option>
+              <option value="overlay">Sobrepor</option>
+              <option value="lighter">Adicionar (brilho)</option>
+            </select>
+          </label>
           <button class="mini-btn" onclick="vidSplitSelected()" title="Cortar clipe no frame atual">✂️ Split</button>
           <button class="mini-btn" id="vid-clip-link-btn" onclick="vidToggleSelectedLink()" title="Vincular ou desincronizar camada irmã (vídeo ↔ áudio)">🔗 Vinculado</button>
           <button class="mini-btn" onclick="vidDeleteSelectedClip()" title="Remover clipe selecionado">🗑️ Deletar</button>

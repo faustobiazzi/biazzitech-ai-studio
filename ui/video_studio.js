@@ -21,6 +21,8 @@
     previewData: null,
     undoStack: [],
     moveStart: null,
+    rotStart: null,
+    allSelected: false,
     audioCtx: null,
     activeAudioSrcs: [],
     layers: [],
@@ -110,9 +112,10 @@
     };
   }
 
-  function drawLayerTransformed(ctx, rs, alphaMult) {
+  function drawLayerTransformed(ctx, rs, alphaMult, blendMode) {
     if (!rs || !rs.canvas) return;
     ctx.save();
+    if (blendMode && blendMode !== 'source-over') ctx.globalCompositeOperation = blendMode;
     const p = rs.transProg != null ? rs.transProg : 1;
     let trAlpha = 1, trDx = 0, trScale = 1;
     if (p < 1) {
@@ -152,11 +155,11 @@
     return tr.clips;
   }
 
-  function drawClipWithTransitions(ctx, clip, frame, drawFn) {
+  function drawClipWithTransitions(ctx, clip, frame, drawFn, extraAlpha, blendMode) {
     const durF = clipFrameCount(clip);
     const localF = frame - clip.startFrame + 1;
     const trF = Math.max(2, Math.min(Math.floor(durF / 2) || 2, clip.transFrames || 12));
-    let alpha = 1, dx = 0, sc = 1;
+    let alpha = extraAlpha != null ? extraAlpha : 1, dx = 0, sc = 1;
     let clipRect = null;
 
     if (clip.transitionIn && clip.transitionIn !== 'none' && localF <= trF) {
@@ -176,6 +179,7 @@
     }
 
     ctx.save();
+    if (blendMode && blendMode !== 'source-over') ctx.globalCompositeOperation = blendMode;
     if (clipRect) {
       ctx.beginPath();
       ctx.rect(clipRect[0], clipRect[1], clipRect[2], clipRect[3]);
@@ -248,7 +252,7 @@
       const dx = (vidState.w - dw) / 2, dy = (vidState.h - dh) / 2;
       drawClipWithTransitions(ctx, clip, vidState.curFrame, () => {
         ctx.drawImage(vt.videoEl, dx, dy, dw, dh);
-      });
+      }, (vt.opacity != null ? vt.opacity : 100) / 100, vt.blend || 'source-over');
     });
 
     // Onion Skin (frame anterior azul, proximo verde)
@@ -269,8 +273,17 @@
     vidState.layers.forEach(l => {
       if (!l.visible) return;
       const rs = getRenderStateForFrame(l, vidState.curFrame);
-      if (rs) drawLayerTransformed(ctx, rs, 1);
+      if (rs) drawLayerTransformed(ctx, rs, (l.opacity != null ? l.opacity : 100) / 100, l.blend || 'source-over');
     });
+
+    if (vidState.allSelected) {
+      ctx.save();
+      ctx.strokeStyle = '#ffd54f';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([6, 4]);
+      ctx.strokeRect(2, 2, vidState.w - 4, vidState.h - 4);
+      ctx.restore();
+    }
 
     if ($('vid-frame-lbl')) $('vid-frame-lbl').textContent = `Frame ${vidState.curFrame} / ${vidState.totalFrames}`;
     syncKfPropsInputs();
@@ -288,7 +301,43 @@
     if ($('vid-kf-op')) $('vid-kf-op').value = kf ? Math.round(kf.opacity) : 100;
     if ($('vid-kf-trans')) $('vid-kf-trans').value = (kf && kf.transIn) || 'none';
     if ($('vid-kf-trans-f')) $('vid-kf-trans-f').value = (kf && kf.transFrames) || 10;
+    if ($('vid-layer-op')) $('vid-layer-op').value = l && l.opacity != null ? Math.round(l.opacity) : 100;
+    if ($('vid-layer-blend')) $('vid-layer-blend').value = (l && l.blend) || 'source-over';
     if ($('vid-tween-btn')) $('vid-tween-btn').classList.toggle('on', !!(kf && kf.tween));
+  }
+
+  window.vidSetLayerProp = function (prop, val) {
+    const l = vidState.layers[vidState.activeLayer];
+    if (!l) return;
+    if (prop === 'opacity') l.opacity = Math.max(0, Math.min(100, Number(val) || 0));
+    else if (prop === 'blend') l.blend = String(val || 'source-over');
+    renderStage();
+  };
+
+  function hideVidCtxMenu() {
+    const m = $('vid-ctx-menu');
+    if (m) m.style.display = 'none';
+  }
+
+  function showVidCtxMenu(x, y, items) {
+    let m = $('vid-ctx-menu');
+    if (!m) {
+      m = document.createElement('div');
+      m.id = 'vid-ctx-menu';
+      m.className = 'vid-ctx-menu';
+      document.body.appendChild(m);
+      window.addEventListener('click', hideVidCtxMenu);
+    }
+    m.innerHTML = '';
+    items.forEach(it => {
+      const b = document.createElement('button');
+      b.textContent = it.label;
+      b.onclick = e => { e.stopPropagation(); hideVidCtxMenu(); it.action(); };
+      m.appendChild(b);
+    });
+    m.style.left = Math.min(window.innerWidth - 205, x) + 'px';
+    m.style.top = Math.min(window.innerHeight - 160, y) + 'px';
+    m.style.display = 'flex';
   }
 
   function renderTimeline() {
@@ -332,6 +381,13 @@
         renderStage();
       };
       lbl.append(eye, nm, del);
+      lbl.oncontextmenu = e => {
+        if (vidState.layers.length <= 1) return;
+        e.preventDefault();
+        showVidCtxMenu(e.clientX, e.clientY, [
+          { label: `🗑️ Excluir "${l.name}"`, action: () => del.click() },
+        ]);
+      };
 
       const cells = document.createElement('div');
       cells.className = 'vid-tl-cells';
@@ -344,6 +400,25 @@
         c.className = cls;
         c.textContent = rs ? (rs.isKf ? '●' : (rs.isTween ? '→' : '')) : '';
         c.onclick = () => { vidState.activeLayer = i; window.vidGoFrame(f, true); };
+        c.oncontextmenu = e => {
+          e.preventDefault();
+          vidState.activeLayer = i;
+          vidState.curFrame = f;
+          const menuItems = [];
+          if (l.keyframes[f]) {
+            menuItems.push({ label: '🗑️ Excluir Keyframe', action: () => window.vidDeleteKeyframe() });
+            menuItems.push({
+              label: '🧹 Limpar desenho do Keyframe',
+              action: () => { pushVidUndo(l.keyframes[f]); l.keyframes[f].ctx.clearRect(0, 0, vidState.w, vidState.h); l.keyframes[f].usedAssets = []; renderStage(); }
+            });
+          } else {
+            menuItems.push({ label: '◆ Inserir Keyframe aqui', action: () => window.vidInsertKeyframe() });
+          }
+          if (vidState.layers.length > 1) {
+            menuItems.push({ label: `🗑️ Excluir "${l.name}"`, action: () => del.click() });
+          }
+          showVidCtxMenu(e.clientX, e.clientY, menuItems);
+        };
         cells.appendChild(c);
       }
       row.append(lbl, cells);
@@ -529,6 +604,20 @@
   }
 
   function attachClipInteractions(el, kind, track, clip) {
+    el.oncontextmenu = e => {
+      e.preventDefault();
+      e.stopPropagation();
+      vidState.selectedClip = { kind, trackId: track.id, clipId: clip.id };
+      syncClipPropsBar();
+      const items = [
+        { label: '🗑️ Excluir Clipe', action: () => window.vidDeleteSelectedClip() },
+        { label: '✂️ Split no frame atual', action: () => window.vidSplitSelected() },
+      ];
+      if (track.linkGroupId) {
+        items.push({ label: track.linked !== false ? '⛓️ Desincronizar áudio/vídeo' : '🔗 Re-vincular áudio/vídeo', action: () => window.vidToggleSelectedLink() });
+      }
+      showVidCtxMenu(e.clientX, e.clientY, items);
+    };
     el.onmousedown = e => {
       if (e.button !== 0) return;
       e.stopPropagation();
@@ -618,10 +707,14 @@
     if ($('vid-clip-tr-in-wrap')) $('vid-clip-tr-in-wrap').style.display = isVid ? '' : 'none';
     if ($('vid-clip-tr-out-wrap')) $('vid-clip-tr-out-wrap').style.display = isVid ? '' : 'none';
     if ($('vid-clip-tr-f-wrap')) $('vid-clip-tr-f-wrap').style.display = isVid ? '' : 'none';
+    if ($('vid-clip-op-wrap')) $('vid-clip-op-wrap').style.display = isVid ? '' : 'none';
+    if ($('vid-clip-blend-wrap')) $('vid-clip-blend-wrap').style.display = isVid ? '' : 'none';
     if (isVid) {
       if ($('vid-clip-tr-in')) $('vid-clip-tr-in').value = ref.clip.transitionIn || 'none';
       if ($('vid-clip-tr-out')) $('vid-clip-tr-out').value = ref.clip.transitionOut || 'none';
       if ($('vid-clip-tr-f')) $('vid-clip-tr-f').value = String(ref.clip.transFrames || 12);
+      if ($('vid-clip-op')) $('vid-clip-op').value = String(ref.track.opacity != null ? Math.round(ref.track.opacity) : 100);
+      if ($('vid-clip-blend')) $('vid-clip-blend').value = ref.track.blend || 'source-over';
     }
     const lb = $('vid-clip-link-btn');
     if (lb) {
@@ -648,6 +741,14 @@
     if (prop === 'transFrames') ref.clip.transFrames = Math.max(2, Math.min(90, parseInt(val, 10) || 12));
     else ref.clip[prop] = val;
     renderTimeline();
+    renderStage();
+  };
+
+  window.vidUpdateClipTrackProp = function (prop, val) {
+    const ref = getSelectedClipRef();
+    if (!ref || ref.kind !== 'video') return;
+    if (prop === 'opacity') ref.track.opacity = Math.max(0, Math.min(100, Number(val) || 0));
+    else if (prop === 'blend') ref.track.blend = String(val || 'source-over');
     renderStage();
   };
 
@@ -907,8 +1008,14 @@
         const kf = l.keyframes[vidState.curFrame];
         const sc = Math.min(vidState.w / im.naturalWidth, vidState.h / im.naturalHeight, 1);
         const dw = im.naturalWidth * sc, dh = im.naturalHeight * sc;
-        kf.ctx.drawImage(im, (vidState.w - dw) / 2, (vidState.h - dh) / 2, dw, dh);
+        const dx = (vidState.w - dw) / 2, dy = (vidState.h - dh) / 2;
+        kf.ctx.drawImage(im, dx, dy, dw, dh);
         addAssetItem(file.name, reader.result);
+        const added = vidState.assets.find(x => x.data_url === reader.result);
+        if (added) {
+          kf.usedAssets = kf.usedAssets || [];
+          kf.usedAssets.push({ assetId: added.id, dx, dy, dw, dh });
+        }
         renderStage();
       };
       im.src = reader.result;
@@ -986,10 +1093,54 @@
       const del = document.createElement('button');
       del.className = 'ed-layer-btn';
       del.textContent = '✕';
-      del.onclick = e => { e.stopPropagation(); vidState.assets.splice(idx, 1); renderAssetsList(); };
+      del.title = 'Excluir asset e remover automaticamente da canvas e timeline';
+      del.onclick = e => {
+        e.stopPropagation();
+        removeAssetAndUsages(idx);
+      };
       card.append(sp, del);
       box.appendChild(card);
     });
+  }
+
+  function removeAssetAndUsages(idx) {
+    const a = vidState.assets[idx];
+    if (!a) return;
+    vidState.assets.splice(idx, 1);
+    if (a.type === 'video') {
+      const removedGroups = new Set();
+      vidState.videoTracks = vidState.videoTracks.filter(vt => {
+        const match = vt.assetId === a.id || (a.video_url && vt.videoUrl === a.video_url);
+        if (match) {
+          if (vt.videoEl) vt.videoEl.pause();
+          if (vt.linkGroupId) removedGroups.add(vt.linkGroupId);
+        }
+        return !match;
+      });
+      if (removedGroups.size) {
+        vidState.audioTracks = vidState.audioTracks.filter(tr => !removedGroups.has(tr.linkGroupId));
+      }
+      if (vidState.selectedClip && !getSelectedClipRef()) vidState.selectedClip = null;
+    } else {
+      vidState.layers.forEach(l => {
+        Object.values(l.keyframes || {}).forEach(kf => {
+          if (!Array.isArray(kf.usedAssets) || !kf.usedAssets.length) return;
+          const remaining = [];
+          kf.usedAssets.forEach(u => {
+            if (u.assetId === a.id) {
+              kf.ctx.clearRect(Math.floor(u.dx) - 1, Math.floor(u.dy) - 1, Math.ceil(u.dw) + 2, Math.ceil(u.dh) + 2);
+            } else {
+              remaining.push(u);
+            }
+          });
+          kf.usedAssets = remaining;
+        });
+      });
+    }
+    renderAssetsList();
+    renderTimeline();
+    renderStage();
+    if (window.setStatus) setStatus(`Asset "${a.name}" removido da lista e da canvas/timeline.`);
   }
 
   function loadVideoElement(url) {
@@ -1193,7 +1344,10 @@
       pushVidUndo(kf);
       const sc = Math.min(vidState.w / im.naturalWidth, vidState.h / im.naturalHeight, 1);
       const dw = im.naturalWidth * sc, dh = im.naturalHeight * sc;
-      kf.ctx.drawImage(im, (vidState.w - dw) / 2, (vidState.h - dh) / 2, dw, dh);
+      const dx = (vidState.w - dw) / 2, dy = (vidState.h - dh) / 2;
+      kf.ctx.drawImage(im, dx, dy, dw, dh);
+      kf.usedAssets = kf.usedAssets || [];
+      kf.usedAssets.push({ assetId: a.id, dx, dy, dw, dh });
       renderStage();
     };
     im.src = a.data_url;
@@ -1211,6 +1365,8 @@
         id: l.id,
         name: l.name,
         visible: !!l.visible,
+        opacity: l.opacity != null ? l.opacity : 100,
+        blend: l.blend || 'source-over',
         keyframes: Object.fromEntries(
           Object.entries(l.keyframes).map(([f, kf]) => [f, {
             x: kf.x, y: kf.y, scale: kf.scale, rot: kf.rot, opacity: kf.opacity, tween: !!kf.tween,
@@ -1226,6 +1382,8 @@
         videoUrl: vt.videoUrl,
         visible: !!vt.visible,
         muted: !!vt.muted,
+        opacity: vt.opacity != null ? vt.opacity : 100,
+        blend: vt.blend || 'source-over',
         linkGroupId: vt.linkGroupId || '',
         linked: vt.linked !== false,
         clips: (vt.clips || []).map(c => ({ ...c })),
@@ -1268,7 +1426,7 @@
 
       const newLayers = [];
       for (const lData of (data.layers || [])) {
-        const nl = { id: lData.id || Math.random().toString(36).slice(2, 8), name: lData.name || 'Camada', visible: lData.visible !== false, keyframes: {} };
+        const nl = { id: lData.id || Math.random().toString(36).slice(2, 8), name: lData.name || 'Camada', visible: lData.visible !== false, opacity: lData.opacity != null ? lData.opacity : 100, blend: lData.blend || 'source-over', keyframes: {} };
         for (const [fKey, kfData] of Object.entries(lData.keyframes || {})) {
           const kf = makeKfCanvas();
           kf.x = kfData.x || 0; kf.y = kfData.y || 0;
@@ -1305,6 +1463,8 @@
           videoUrl: vtData.videoUrl || '',
           visible: vtData.visible !== false,
           muted: !!vtData.muted,
+          opacity: vtData.opacity != null ? vtData.opacity : 100,
+          blend: vtData.blend || 'source-over',
           linkGroupId: vtData.linkGroupId || '',
           linked: vtData.linked !== false,
           videoEl: vEl,
@@ -1821,6 +1981,9 @@
       vidState.lastPt = pt;
       if (vidState.tool === 'move') {
         vidState.moveStart = { pt, ox: kf.x || 0, oy: kf.y || 0 };
+      } else if (vidState.tool === 'rotate') {
+        const cx = vidState.w / 2 + (kf.x || 0), cy = vidState.h / 2 + (kf.y || 0);
+        vidState.rotStart = { angle: Math.atan2(pt.y - cy, pt.x - cx), origRot: kf.rot || 0 };
       } else if (vidState.tool === 'line' || vidState.tool === 'rect' || vidState.tool === 'ellipse' || vidState.tool === 'freeform') {
         pushVidUndo(kf);
         vidState.shapeStart = { x: pt.x - (kf.x || 0), y: pt.y - (kf.y || 0) };
@@ -1842,6 +2005,12 @@
         kf.x = vidState.moveStart.ox + (pt.x - vidState.moveStart.pt.x);
         kf.y = vidState.moveStart.oy + (pt.y - vidState.moveStart.pt.y);
         renderStage();
+      } else if (vidState.tool === 'rotate' && vidState.rotStart) {
+        const cx = vidState.w / 2 + (kf.x || 0), cy = vidState.h / 2 + (kf.y || 0);
+        const curA = Math.atan2(pt.y - cy, pt.x - cx);
+        const deg = ((curA - vidState.rotStart.angle) * 180) / Math.PI;
+        kf.rot = Math.round(vidState.rotStart.origRot + deg);
+        renderStage();
       } else if ((vidState.tool === 'line' || vidState.tool === 'rect' || vidState.tool === 'ellipse' || vidState.tool === 'freeform') && vidState.previewData) {
         kf.ctx.putImageData(vidState.previewData, 0, 0);
         const lp = { x: pt.x - (kf.x || 0), y: pt.y - (kf.y || 0) };
@@ -1862,6 +2031,7 @@
     window.addEventListener('pointerup', () => {
       vidState.drawing = false;
       vidState.moveStart = null;
+      vidState.rotStart = null;
       vidState.previewData = null;
       vidState.shapeStart = null;
       vidState.freePts = [];
@@ -1883,6 +2053,36 @@
       if (e.key === 'F6') { e.preventDefault(); window.vidInsertKeyframe(); }
       if (e.code === 'Space') { e.preventDefault(); window.vidTogglePlay(); }
       if (e.ctrlKey && e.key.toLowerCase() === 'z') { e.preventDefault(); window.vidUndo(); }
+      if (e.ctrlKey && e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        vidState.allSelected = true;
+        renderStage();
+        if (window.setStatus) setStatus('Tudo selecionado na canvas do Keyframe atual (Delete ou Backspace para apagar).');
+      }
+      if (e.key === 'Escape') {
+        vidState.allSelected = false;
+        hideVidCtxMenu();
+        renderStage();
+      }
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        e.preventDefault();
+        const l = vidState.layers[vidState.activeLayer];
+        const kf = l && l.keyframes[vidState.curFrame];
+        if (vidState.allSelected && kf) {
+          pushVidUndo(kf);
+          kf.ctx.clearRect(0, 0, vidState.w, vidState.h);
+          kf.usedAssets = [];
+          vidState.allSelected = false;
+          renderStage();
+        } else if (vidState.selectedClip) {
+          window.vidDeleteSelectedClip();
+        } else if (kf) {
+          pushVidUndo(kf);
+          kf.ctx.clearRect(0, 0, vidState.w, vidState.h);
+          kf.usedAssets = [];
+          renderStage();
+        }
+      }
       if (e.key === 'Enter' && vidState.tool === 'polygon' && vidState.polyPts.length >= 3) {
         e.preventDefault();
         stage.dispatchEvent(new Event('dblclick'));

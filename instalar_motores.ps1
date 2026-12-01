@@ -35,6 +35,9 @@ param (
     # Imagens offline com LoRAs (Stable Diffusion local): perguntar | sim | nao
     [ValidateSet("perguntar", "sim", "nao")]
     [string]$SDLocal = "perguntar",
+    # FFmpeg (importar .avi/.wmv, separar audio e exportar .MP4): perguntar | sim | nao
+    [ValidateSet("perguntar", "sim", "nao")]
+    [string]$Ffmpeg = "perguntar",
     # Porta do servidor (0 = perguntar / manter a atual; padrao 9090)
     [int]$Porta = 0,
     # Acesso por outras maquinas da rede local: perguntar | sim | nao
@@ -426,6 +429,39 @@ if (Test-Path $sdScript) {
     $sdModo = $SDLocal
     if ($SemPerguntas -and $sdModo -eq "perguntar") { $sdModo = "nao" }
     try { & $sdScript -Instalar $sdModo } catch { Write-Host "  [SD local] Erro: $_" -ForegroundColor Red }
+}
+# FFmpeg (para importar .avi/.wmv, separar audio e exportar .MP4 no Estudio 2D)
+$ffCmd = Get-Command ffmpeg -ErrorAction SilentlyContinue
+if ($ffCmd) {
+    Write-Host "  [FFmpeg] OK ($($ffCmd.Source))" -ForegroundColor Green
+} else {
+    $ffModo = $Ffmpeg
+    if ($SemPerguntas -and $ffModo -eq "perguntar") { $ffModo = "nao" }
+    if ($ffModo -eq "perguntar") {
+        $respFf = Read-Host "Instalar FFmpeg (importar .avi/.wmv, separar audio e exportar .MP4)? [s/N]"
+        $ffModo = if ($respFf -match "^(s|sim|y|yes)$") { "sim" } else { "nao" }
+    }
+    if ($ffModo -eq "sim") {
+        if (Get-Command winget -ErrorAction SilentlyContinue) {
+            Write-Host "  [FFmpeg] Instalando via winget (Gyan.FFmpeg)..." -ForegroundColor Cyan
+            try {
+                & winget install --id Gyan.FFmpeg --exact --accept-source-agreements --accept-package-agreements | Out-Host
+                if ($LASTEXITCODE -ne 0) {
+                    Write-Host "  [FFmpeg] Tentando espelho GitHub (BtbN.FFmpeg.GPL)..." -ForegroundColor Cyan
+                    & winget install --id BtbN.FFmpeg.GPL --exact --accept-source-agreements --accept-package-agreements | Out-Host
+                }
+                if ($LASTEXITCODE -eq 0) {
+                    Write-Host "  [FFmpeg] Instalado! Reabra o terminal/painel se necessario para atualizar o PATH." -ForegroundColor Green
+                } else {
+                    Write-Host "  [FFmpeg] Nao foi possivel concluir via winget (codigo $LASTEXITCODE). Baixe em https://github.com/BtbN/FFmpeg-Builds/releases" -ForegroundColor Yellow
+                }
+            } catch {
+                Write-Host "  [FFmpeg] Erro ao instalar: $_" -ForegroundColor Yellow
+            }
+        } else {
+            Write-Host "  [FFmpeg] winget nao encontrado. Baixe em https://www.gyan.dev/ffmpeg/builds/ se precisar de .avi/.wmv/.mp4." -ForegroundColor Yellow
+        }
+    }
 }
 
 

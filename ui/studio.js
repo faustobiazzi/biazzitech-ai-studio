@@ -3045,6 +3045,85 @@ async function loadAccess() {
     us.appendChild(al);
   }
   box.appendChild(us);
+
+  // ---- Motores Locais & Utilitários (FFmpeg, Ollama, Stable Diffusion)
+  const toolsS = section('Motores Locais & Utilitários (FFmpeg, Ollama, Stable Diffusion)');
+  const toolsList = el('div', 'prov-row', 'Verificando ferramentas instaladas...');
+  const toolsMsg = el('div', 'key-msg');
+  toolsS.appendChild(toolsList);
+  toolsS.appendChild(toolsMsg);
+  box.appendChild(toolsS);
+
+  async function refreshLocalTools() {
+    try {
+      const st = await api('/api/tools/status');
+      toolsList.innerHTML = '';
+      const defs = [
+        { key: 'ffmpeg', label: 'FFmpeg', desc: 'Importar .avi/.wmv, separar áudio e exportar .MP4 no Estúdio 2D', ok: st.ffmpeg },
+        { key: 'ollama', label: 'Ollama (IA local)', desc: 'Modelos de texto/código offline no seu PC', ok: st.ollama },
+        { key: 'sd_local', label: 'Stable Diffusion local', desc: 'Geração de imagens offline com LoRAs', ok: st.sd_local },
+      ];
+      defs.forEach(item => {
+        const row = el('div', 'user-line');
+        row.style.justifyContent = 'space-between';
+        const left = document.createElement('span');
+        left.innerHTML = `<strong>${item.label}</strong> <span class="ref-name">— ${item.desc}</span>`;
+        row.appendChild(left);
+        if (item.ok) {
+          const badge = el('span', 'key-msg ok', '✓ Instalado');
+          badge.style.margin = '0';
+          row.appendChild(badge);
+        } else {
+          const btn = el('button', 'mini-btn key-save', st.installing === item.key ? 'Instalando...' : '⬇ Instalar agora');
+          btn.disabled = !!st.installing;
+          btn.onclick = async () => {
+            btn.disabled = true;
+            toolsMsg.className = 'key-msg';
+            toolsMsg.textContent = `Iniciando instalação de ${item.label}...`;
+            try {
+              const r = await fetch('/api/tools/install', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ tool: item.key })
+              }).then(x => x.json());
+              if (!r.ok) throw new Error(r.message || 'Falha');
+              toolsMsg.className = 'key-msg ok';
+              toolsMsg.textContent = r.message;
+              const timer = setInterval(async () => {
+                const s2 = await api('/api/tools/status').catch(() => null);
+                if (s2 && !s2.installing) {
+                  clearInterval(timer);
+                  refreshLocalTools();
+                }
+              }, 3000);
+            } catch (e) {
+              toolsMsg.className = 'key-msg err';
+              toolsMsg.textContent = e.message;
+              btn.disabled = false;
+            }
+          };
+          row.appendChild(btn);
+        }
+        toolsList.appendChild(row);
+      });
+      if (st.last_msg && !toolsMsg.textContent) {
+        toolsMsg.className = 'key-msg';
+        toolsMsg.textContent = st.last_msg;
+      }
+    } catch (e) {
+      toolsList.innerHTML =
+        '<div style="display:flex;flex-direction:column;gap:6px;width:100%">' +
+        '<span>Não foi possível verificar automaticamente. <strong>Quer tentar instalar um dos motores opcionais?</strong></span>' +
+        '<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">' +
+        '<a class="mini-btn" href="https://github.com/BtbN/FFmpeg-Builds/releases" target="_blank" rel="noopener">⬇ Baixar FFmpeg</a>' +
+        '<a class="mini-btn" href="https://ollama.com/download" target="_blank" rel="noopener">⬇ Baixar Ollama</a>' +
+        '<a class="mini-btn" href="https://github.com/leejet/stable-diffusion.cpp/releases" target="_blank" rel="noopener">⬇ Baixar SD Local</a>' +
+        '<a class="mini-btn" href="https://github.com/faustobiazzi/biazzitech-ai-studio" target="_blank" rel="noopener">📦 Scripts no GitHub</a>' +
+        '</div>' +
+        '<span class="ref-name">Ou execute na pasta do projeto: <code>powershell -ExecutionPolicy Bypass -File instalar_motores.ps1</code> (e reinicie o servidor se acabou de atualizar).</span>' +
+        '</div>';
+    }
+  }
+  refreshLocalTools();
 }
 
 loadMe();

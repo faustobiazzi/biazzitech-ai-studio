@@ -207,6 +207,7 @@ Timeline com camadas de desenho (keyframes, **Onion Skin**, **Tween** de X/Y/esc
 - **`.SWF` (Flash 4 / MX)**: extrai bitmaps, sons e formas vetoriais direto para os Assets e trilhas de áudio.
 - **Vídeos (`.mp4`, `.avi`, `.wmv`, `.webm`)**: importa como **camada de vídeo + trilha de áudio irmãs vinculadas (`🔗`)**, com **Mudo (`🔇`)**, **desincronização opcional**, **Split (`✂️`)**, deleção sincronizada e arrastar na timeline. *(Conversão de `.avi`/`.wmv` e extração separada de áudio usam `ffmpeg` quando instalado no PC.)*
 - **Transições & Projeto**: efeitos **Fade**, **Wipe**, **Slide** e **Zoom**, salvamento leve em **`.btvideo`** (referenciando os assets do projeto) e exportação **`.WEBM`** / **`.MP4`**.
+- **Projeto de demonstração pronto**: abra [docs/exemplos/kael_teste.btvideo](docs/exemplos/kael_teste.btvideo) pelo botão **📂 Abrir .btvideo** para testar camadas, transições, tween e áudio em ação.
 
 ---
 

@@ -42,6 +42,107 @@ import vectorize_svg
 import swf_importer
 import video_assets
 import lore_universe
+
+_TOOLS_INSTALL_STATE = {"running": None, "last_msg": ""}
+
+
+def _find_local_tool(name: str) -> str | None:
+    import shutil
+    found = shutil.which(name)
+    if found:
+        return found
+    local_app = os.environ.get("LOCALAPPDATA") or ""
+    candidates = []
+    if name == "ffmpeg":
+        candidates.append(os.path.join(local_app, "Microsoft", "WinGet", "Links", "ffmpeg.exe"))
+        candidates.append(os.path.join(router.data_dir(), "ffmpeg", "bin", "ffmpeg.exe"))
+    elif name == "ollama":
+        candidates.append(os.path.join(local_app, "Programs", "Ollama", "ollama.exe"))
+    elif name == "sd-server":
+        candidates.append(os.path.join(router.data_dir(), "sdlocal", "bin", "sd-server.exe"))
+        candidates.append(os.path.join(router.data_dir(), "sdlocal", "bin", "sd-server"))
+    for c in candidates:
+        if c and os.path.isfile(c):
+            return c
+    return None
+
+
+def _local_tools_status() -> dict:
+    return {
+        "ok": True,
+        "ffmpeg": bool(_find_local_tool("ffmpeg")),
+        "ollama": bool(_find_local_tool("ollama")),
+        "sd_local": bool(_find_local_tool("sd-server")),
+        "installing": _TOOLS_INSTALL_STATE.get("running"),
+        "last_msg": _TOOLS_INSTALL_STATE.get("last_msg") or "",
+    }
+
+
+def _start_local_tool_install(tool: str) -> tuple[bool, str]:
+    import shutil
+    import subprocess
+    if tool not in ("ffmpeg", "ollama", "sd_local"):
+        return False, "Ferramenta desconhecida."
+    if _TOOLS_INSTALL_STATE.get("running"):
+        return False, f"Já existe uma instalação em andamento: {_TOOLS_INSTALL_STATE['running']}."
+
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    if os.name != "nt":
+        cmds = {
+            "ffmpeg": "sudo apt install -y ffmpeg",
+            "ollama": "curl -fsSL https://ollama.com/install.sh | sh",
+            "sd_local": "Compile/copie o sd-server para ~/.biazzitech/sdlocal/bin",
+        }
+        return False, f"No Linux, instale pelo terminal: {cmds[tool]}"
+
+    if tool == "ffmpeg":
+        ff_dest = os.path.join(router.data_dir(), "ffmpeg")
+        ps_ff = (
+            "winget install --id Gyan.FFmpeg --exact --accept-source-agreements --accept-package-agreements; "
+            "if ($LASTEXITCODE -ne 0) { winget install --id BtbN.FFmpeg.GPL --exact --accept-source-agreements --accept-package-agreements }; "
+            f"if ($LASTEXITCODE -ne 0) {{ "
+            f"$z = Join-Path $env:TEMP 'ffmpeg_btbn.zip'; "
+            f"$ex = Join-Path $env:TEMP 'ffmpeg_btbn_ex'; "
+            f"Invoke-WebRequest -Uri 'https://github.com/BtbN/FFmpeg-Builds/releases/latest/download/ffmpeg-master-latest-win64-gpl.zip' -OutFile $z -UseBasicParsing; "
+            f"Remove-Item $ex -Recurse -Force -ErrorAction SilentlyContinue; "
+            f"Expand-Archive -Path $z -DestinationPath $ex -Force; "
+            f"$sub = Get-ChildItem $ex -Directory | Select-Object -First 1; "
+            f"New-Item -ItemType Directory -Force -Path '{ff_dest}' | Out-Null; "
+            f"Copy-Item (Join-Path $sub.FullName 'bin') '{ff_dest}' -Recurse -Force; "
+            f"Remove-Item $z,$ex -Recurse -Force -ErrorAction SilentlyContinue }}"
+        )
+        cmd = ["powershell", "-ExecutionPolicy", "Bypass", "-Command", ps_ff]
+    elif tool == "ollama":
+        script = os.path.join(base_dir, "instalar_ollama.ps1")
+        if os.path.isfile(script):
+            cmd = ["powershell", "-ExecutionPolicy", "Bypass", "-File", script, "-Instalar", "sim"]
+        elif shutil.which("winget"):
+            cmd = ["winget", "install", "--id", "Ollama.Ollama", "--exact", "--accept-source-agreements", "--accept-package-agreements"]
+        else:
+            return False, "Instale o Ollama em https://ollama.com/download."
+    else:
+        script = os.path.join(base_dir, "instalar_sd_local.ps1")
+        if not os.path.isfile(script):
+            return False, "Script instalar_sd_local.ps1 não encontrado nesta instalação."
+        cmd = ["powershell", "-ExecutionPolicy", "Bypass", "-File", script, "-Instalar", "sim"]
+
+    def _run():
+        _TOOLS_INSTALL_STATE["running"] = tool
+        _TOOLS_INSTALL_STATE["last_msg"] = f"Instalando {tool}..."
+        try:
+            res = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+            if res.returncode == 0:
+                _TOOLS_INSTALL_STATE["last_msg"] = f"{tool} instalado com sucesso!"
+            else:
+                err = (res.stderr or res.stdout or "").strip()[-180:]
+                _TOOLS_INSTALL_STATE["last_msg"] = f"Falha ao instalar {tool} (código {res.returncode}): {err}"
+        except Exception as exc:
+            _TOOLS_INSTALL_STATE["last_msg"] = f"Erro ao instalar {tool}: {exc}"
+        finally:
+            _TOOLS_INSTALL_STATE["running"] = None
+
+    threading.Thread(target=_run, daemon=True).start()
+    return True, f"Instalação de {tool} iniciada em segundo plano. Aguarde..."
 import doc_editor
 import conversations
 import web_search
@@ -1070,6 +1171,12 @@ class StudioHandler(BaseHTTPRequestHandler):
             })
             return
 
+        if parsed_path == "/api/tools/status":
+            if not self._guard("admin"):
+                return
+            self._send_json(200, _local_tools_status())
+            return
+
         if parsed_path.startswith("/imagens/"):
             if not self._guard("imagens"):
                 return
@@ -1663,6 +1770,18 @@ class StudioHandler(BaseHTTPRequestHandler):
                 self._send_json(200, result)
             except Exception as e:
                 self._send_json(400, {"ok": False, "message": f"Falha ao importar vídeo: {e}"})
+            return
+
+        if parsed_path == "/api/tools/install":
+            if not self._guard("admin", check_origin=True):
+                return
+            if not self._is_local():
+                self._send_json(403, {"ok": False, "message": "Instalação de motores locais só pode ser disparada no próprio PC."})
+                return
+            req = self._read_json(body)
+            tool = (req.get("tool") or "").strip().lower()
+            ok, msg = _start_local_tool_install(tool)
+            self._send_json(200 if ok else 400, {"ok": ok, "message": msg})
             return
 
         if parsed_path == "/api/spritesheet/ai-suggest":
