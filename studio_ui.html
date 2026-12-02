@@ -23,6 +23,7 @@
     <button class="mini-btn" onclick="openGuideModal()" title="Manual rápido ilustrado do BiazziTech Studio">📖 Guia</button>
     <span id="user-chip" class="user-chip" style="display:none"></span>
     <button class="coffee-btn" onclick="openCoffee()" title="Apoie o desenvolvimento">☕ Pague um cafézinho</button>
+    <button id="mob-nav-btn" class="mini-btn mob-only-btn" onclick="btToggleMobNav()" title="Abrir/fechar menu de navegação">☰ Menu</button>
   </div>
   <div class="tabs">
     <button class="tab-btn active" data-tab="projects" onclick="switchTab('projects', this)">📁 Projetos</button>
@@ -403,21 +404,18 @@
             <button class="mini-btn" id="ed-undo" onclick="edUndo()" title="Desfazer (Ctrl+Z)">↶</button>
             <button class="mini-btn" id="ed-redo" onclick="edRedo()" title="Refazer (Ctrl+Y)">↷</button>
             <button class="mini-btn key-save" onclick="edSaveToGallery()" title="Salva a imagem achatada na Galeria do Studio">💾 Salvar na Galeria</button>
-            <button class="mini-btn" onclick="edDownloadPng()" title="Baixar PNG com transparência">⬇ PNG</button>
-            <button class="mini-btn" onclick="edExportPsd()" title="Exportar como .PSD com camadas (aplica crop nos quadros não vazáveis)">🎨 PSD</button>
+            <button class="mini-btn" onclick="edOpenExportModal()" title="Salvar/Exportar em PNG, JPG, BTPIC (sem crop), PSD, Vetor (SVG/CorelDRAW) ou PDF">📦 Exportar / Salvar...</button>
           </div>
         </div>
         <div class="doc-ribbon-body">
           <div id="ed-rib-file" class="toolbar ed-toolbar doc-ribbon-pane ed-ribbon-pane" style="display:none">
             <label class="mini-btn" style="cursor:pointer" title="Abrir imagem do computador">📂 Abrir<input id="ed-file" type="file" accept="image/*" style="display:none" onchange="edOpenFile(this)"></label>
+            <label class="mini-btn" style="cursor:pointer" title="Abrir projeto editável completo (.btpic)">📂 Abrir .btpic<input type="file" accept=".btpic,.json" style="display:none" onchange="edOpenBtpicFile(this)"></label>
             <button class="mini-btn" onclick="edNewCanvas()" title="Cria uma nova tela em branco com as dimensões atuais">📄 Novo</button>
             <button class="mini-btn" onclick="edCloseImage()" title="Fecha a imagem atual e volta para uma tela limpa">✖ Fechar</button>
             <span class="ed-sep"></span>
             <button class="mini-btn key-save" onclick="edSaveToGallery()" title="Salva a imagem achatada na Galeria do Studio">💾 Salvar na Galeria</button>
-            <button class="mini-btn" onclick="edDownloadPng()" title="Baixar PNG com transparência">⬇ PNG</button>
-            <button class="mini-btn" onclick="edExportPsd()" title="Exportar como .PSD com camadas (aplica crop nos quadros não vazáveis)">🎨 PSD</button>
-            <button class="mini-btn" onclick="edExportPdf()" title="Exportar página como .PDF">📄 PDF</button>
-            <button class="mini-btn" onclick="edOpenVectorizeModal()" title="Vetorizar / Arte-Final em .SVG (P&amp;B ou Blocos de Cores)">✒️ Vetorizar (.SVG)</button>
+            <button class="mini-btn" onclick="edOpenExportModal()" title="Salvar/Exportar em PNG, JPG, BTPIC (sem crop), PSD, Vetor (SVG/CorelDRAW) ou PDF">📦 Exportar / Salvar...</button>
             <button class="mini-btn key-save" id="ed-return-kf-btn" style="display:none" onclick="edReturnToKeyframe()" title="Devolver este desenho para o Keyframe do Estúdio 2D">↩ Aplicar no Keyframe</button>
           </div>
           <div id="ed-rib-canvas" class="toolbar ed-toolbar doc-ribbon-pane ed-ribbon-pane">
@@ -477,6 +475,10 @@
   <div class="ed-workspace">
     <!-- Ferramentas à esquerda -->
     <div class="ed-tools">
+      <div class="ed-tools-head">
+        <strong class="ed-tools-title">Ferramentas</strong>
+        <button type="button" class="mini-btn ed-tools-collapse-btn" onclick="btToggleToolsPanel(this)" title="Recolher/expandir barra de ferramentas e paleta">«</button>
+      </div>
       <button class="ed-tool active" data-tool="pencil" onclick="edSetTool('pencil')" title="Lápis pixel (1:1)">✏️</button>
       <button class="ed-tool" data-tool="brush" onclick="edSetTool('brush')" title="Pincel macio">🖌️</button>
       <button class="ed-tool" data-tool="eraser" onclick="edSetTool('eraser')" title="Borracha">🧽</button>
@@ -585,6 +587,45 @@
         <button class="mini-btn key-save" onclick="edAnchorShape()">⚓ Ancorar (Enter)</button>
         <button class="mini-btn danger" onclick="edCancelShape()">✕ Descartar</button>
       </div>
+      <div class="ed-anchor-bar" id="ed-guide3d-bar" style="display:none;top:auto;bottom:8px;left:28px;right:8px;flex-direction:column;gap:5px;padding:6px 10px;font-size:11px;z-index:25">
+        <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
+          <strong style="color:#38bdf8">💡 Guia 3D</strong>
+          <button type="button" class="mini-btn" id="g3d-tab-object" onclick="edG3dSetFocus('object')">📦 Objeto</button>
+          <button type="button" class="mini-btn" id="g3d-tab-light" onclick="edG3dSetFocus('light')">💡 Luzes</button>
+          <button type="button" class="mini-btn" id="g3d-tab-camera" onclick="edG3dSetFocus('camera')">📷 Câmera</button>
+          <button type="button" class="mini-btn key-save" style="margin-left:auto" onclick="edCloseGuide3D()" title="Fechar opções 3D e voltar para a última camada de desenho">✕ Fechar (Desenhar)</button>
+        </div>
+        <div id="g3d-pane-object" style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
+          <select id="g3d-obj-sel" style="width:auto;max-width:120px" onchange="edG3dSelectObj(this.value)"></select>
+          <button type="button" class="mini-btn danger" onclick="edG3dRemoveObj()" title="Remover objeto 3D selecionado">✕</button>
+          <span id="g3d-obj-props" style="display:inline-flex;flex-wrap:wrap;gap:6px;align-items:center"></span>
+        </div>
+        <div id="g3d-pane-light" style="display:none;flex-wrap:wrap;gap:6px;align-items:center">
+          <select id="g3d-light-sel" style="width:auto;max-width:120px" onchange="edG3dSelectLight(this.value)"></select>
+          <button type="button" class="mini-btn" onclick="edG3dAddLight()" title="Adicionar nova fonte de luz (ex: Lanterna + Lua)">+Luz</button>
+          <button type="button" class="mini-btn danger" onclick="edG3dRemoveLight()" title="Remover luz selecionada">✕</button>
+          <input id="g3d-light-col" type="color" value="#ffffff" title="Cor da luz" style="width:26px;height:22px;padding:0;border:none" oninput="edG3dSetLight('color', this.value)">
+          <label title="Direção horizontal da luz">Az: <input id="g3d-light-az" type="range" min="-180" max="180" value="42" style="width:52px" oninput="edG3dSetLight('az', this.value)"></label>
+          <label title="Altura da luz">El: <input id="g3d-light-el" type="range" min="5" max="88" value="52" style="width:46px" oninput="edG3dSetLight('el', this.value)"></label>
+          <label title="Distância da luz (atenuação)">Dist: <input id="g3d-light-dist" type="range" min="1.5" max="12" step="0.2" value="5" style="width:46px" oninput="edG3dSetLight('dist', this.value)"></label>
+          <label title="Brilho da luz">Brilho: <input id="g3d-light-int" type="range" min="0.2" max="2.4" step="0.05" value="1.15" style="width:48px" oninput="edG3dSetLight('intensity', this.value)"></label>
+          <label style="display:inline-flex;align-items:center;gap:3px"><input id="g3d-light-sh" type="checkbox" checked onchange="edG3dSetLight('castShadow', this.checked)"> Sombra</label>
+          <label title="Luz ambiente global">Amb: <input id="g3d-ambient" type="range" min="0.05" max="0.7" step="0.02" value="0.24" style="width:42px" oninput="edG3dSetAmbient(this.value)"></label>
+        </div>
+        <div id="g3d-pane-camera" style="display:none;flex-wrap:wrap;gap:6px;align-items:center">
+          <label title="Ângulo horizontal da câmera">Yaw: <input id="g3d-cam-yaw" type="range" min="-180" max="180" value="32" style="width:58px" oninput="edG3dSetCam('yaw', this.value)"></label>
+          <label title="Altura da câmera">Pitch: <input id="g3d-cam-pitch" type="range" min="-45" max="85" value="20" style="width:52px" oninput="edG3dSetCam('pitch', this.value)"></label>
+          <label title="Distância da câmera">Dist: <input id="g3d-cam-dist" type="range" min="2.2" max="14" step="0.2" value="6.2" style="width:52px" oninput="edG3dSetCam('dist', this.value)"></label>
+          <label title="Lente / Perspectiva">FOV: <input id="g3d-cam-fov" type="range" min="15" max="95" value="45" style="width:50px" oninput="edG3dSetCam('fov', this.value)"></label>
+          <select id="g3d-cam-preset" style="width:auto" onchange="edG3dCamPreset(this.value); this.value=''">
+            <option value="">📷 Ângulo...</option>
+            <option value="34">3/4 Padrão</option>
+            <option value="front">Frente</option>
+            <option value="top">Topo</option>
+            <option value="low">Contra-plongée</option>
+          </select>
+        </div>
+      </div>
     </div>
 
     <!-- Camadas (Layers) à direita -->
@@ -602,6 +643,17 @@
           <button class="mini-btn" onclick="edMergeDown()" title="Mesclar com a camada de baixo">⤓</button>
           <button class="mini-btn" onclick="edMergeVisible()" title="Mesclar todas as camadas visíveis">⤓👁</button>
           <button class="mini-btn" onclick="edMergeLinked()" title="Mesclar apenas as camadas vinculadas (🔗)">⤓🔗</button>
+        </div>
+        <div class="ed-layers-title-row" style="margin-top:6px;padding-top:5px;border-top:1px dashed var(--border)">
+          <strong style="font-size:12px">Referência 3D</strong>
+          <button class="mini-btn" id="ed-g3d-sec-btn" onclick="edToggleG3dSection()" title="Recolher/expandir Referência 3D">▾</button>
+        </div>
+        <div id="ed-g3d-sec-body" class="ed-layers-btns" style="margin-top:4px" title="Adiciona camada auxiliar 3D no fundo (NUNCA exportada) para estudar perspectiva, pose e luz/sombra">
+          <button class="mini-btn" onclick="edAddGuide3D('cube')" title="Adicionar Cubo 3D dimensionável/deformável na camada auxiliar">+Cubo 3D</button>
+          <button class="mini-btn" onclick="edAddGuide3D('sphere')" title="Adicionar Esfera 3D para estudo de luz/sombra">+Esfera</button>
+          <button class="mini-btn" onclick="edAddGuide3D('mannequin')" title="Adicionar Boneco 3D articulado manipulável">+Boneco</button>
+          <button class="mini-btn" onclick="edAddGuide3D('hand')" title="Adicionar Mão 3D articulada (Esquerda ou Direita)">+Mão</button>
+          <button class="mini-btn" onclick="edAddGuide3D('bust')" title="Adicionar Dorso + Cabeça com posição de olhos, nariz, orelha e boca">+Dorso</button>
         </div>
       </div>
       <div id="ed-layers-list" class="ed-layers-list"></div>
@@ -885,6 +937,11 @@
         <label class="mini-btn" style="cursor:pointer" title="Importar vídeo (.mp4, .avi, .wmv, .webm) como camada de vídeo + trilha de áudio vinculada">🎬 +Vídeo<input type="file" accept=".mp4,.avi,.wmv,.webm,.mov,video/*" style="display:none" onchange="vidImportVideoFile(this)"></label>
         <label class="mini-btn" style="cursor:pointer" title="Adicionar trilha de áudio (.mp3, .wav, .ogg)">🔊 +Áudio<input type="file" accept="audio/*" style="display:none" onchange="vidAddAudioTrack(this)"></label>
         <button class="mini-btn" onclick="vidAddLayer()" title="Nova camada visual na timeline">➕ Camada</button>
+        <button class="mini-btn" onclick="vidAddGuide3D('cube')" title="Adicionar Cubo 3D na camada auxiliar (nunca exportada)">+Cubo 3D</button>
+        <button class="mini-btn" onclick="vidAddGuide3D('sphere')" title="Adicionar Esfera 3D na camada auxiliar (nunca exportada)">+Esfera</button>
+        <button class="mini-btn" onclick="vidAddGuide3D('mannequin')" title="Adicionar Boneco 3D articulado na camada auxiliar (nunca exportada)">+Boneco</button>
+        <button class="mini-btn" onclick="vidAddGuide3D('hand')" title="Adicionar Mão 3D articulada (Esquerda/Direita) na camada auxiliar">+Mão</button>
+        <button class="mini-btn" onclick="vidAddGuide3D('bust')" title="Adicionar Dorso + Cabeça (olhos, nariz, orelha, boca) na camada auxiliar">+Dorso</button>
         <span class="ed-sep"></span>
         <button class="mini-btn" onclick="vidSplitSelected()" title="Cortar (Split) o clipe de vídeo/áudio selecionado no frame atual">✂️ Split</button>
         <button class="mini-btn" onclick="vidDeleteSelectedClip()" title="Remover clipe selecionado (e camada irmã se vinculada)">🗑️ Clipe</button>
@@ -894,6 +951,10 @@
   <div class="vid-workspace" id="vid-workspace">
     <!-- Ferramentas à esquerda (mesmo padrão do Editor de Imagens) -->
     <div class="ed-tools" id="vid-tools">
+      <div class="ed-tools-head">
+        <strong class="ed-tools-title">Ferramentas</strong>
+        <button type="button" class="mini-btn ed-tools-collapse-btn" onclick="btToggleToolsPanel(this)" title="Recolher/expandir barra de ferramentas e paleta">«</button>
+      </div>
       <button class="ed-tool active vid-tool" data-vtool="pencil" onclick="vidSetTool('pencil')" title="Lápis pixel (1:1)">✏️</button>
       <button class="ed-tool vid-tool" data-vtool="brush" onclick="vidSetTool('brush')" title="Pincel macio">🖌️</button>
       <button class="ed-tool vid-tool" data-vtool="eraser" onclick="vidSetTool('eraser')" title="Borracha">🧽</button>
@@ -965,6 +1026,36 @@
       <div class="vid-stage-area">
         <div class="vid-stage-wrap">
           <canvas id="vid-stage" width="800" height="600"></canvas>
+        </div>
+        <div id="vid-guide3d-bar" class="vid-kf-props" style="display:none;border-color:var(--accent);gap:6px">
+          <strong style="color:#38bdf8">💡 Guia 3D</strong>
+          <button type="button" class="mini-btn" id="vg3d-tab-object" onclick="vidG3dSetFocus('object')">📦 Objeto</button>
+          <button type="button" class="mini-btn" id="vg3d-tab-light" onclick="vidG3dSetFocus('light')">💡 Luzes</button>
+          <button type="button" class="mini-btn" id="vg3d-tab-camera" onclick="vidG3dSetFocus('camera')">📷 Câmera</button>
+          <span id="vg3d-pane-object" style="display:inline-flex;flex-wrap:wrap;gap:5px;align-items:center">
+            <select id="vg3d-obj-sel" style="width:auto;max-width:110px" onchange="vidG3dSelectObj(this.value)"></select>
+            <button type="button" class="mini-btn danger" onclick="vidG3dRemoveObj()" title="Remover objeto 3D">✕</button>
+            <span id="vg3d-obj-props" style="display:inline-flex;flex-wrap:wrap;gap:5px;align-items:center"></span>
+          </span>
+          <span id="vg3d-pane-light" style="display:none;flex-wrap:wrap;gap:5px;align-items:center">
+            <select id="vg3d-light-sel" style="width:auto;max-width:105px" onchange="vidG3dSelectLight(this.value)"></select>
+            <button type="button" class="mini-btn" onclick="vidG3dAddLight()">+Luz</button>
+            <button type="button" class="mini-btn danger" onclick="vidG3dRemoveLight()">✕</button>
+            <input id="vg3d-light-col" type="color" value="#ffffff" style="width:24px;height:20px;padding:0;border:none" oninput="vidG3dSetLight('color', this.value)">
+            <label>Az:<input id="vg3d-light-az" type="range" min="-180" max="180" value="42" style="width:46px" oninput="vidG3dSetLight('az', this.value)"></label>
+            <label>El:<input id="vg3d-light-el" type="range" min="5" max="88" value="52" style="width:42px" oninput="vidG3dSetLight('el', this.value)"></label>
+            <label>Dist:<input id="vg3d-light-dist" type="range" min="1.5" max="12" step="0.2" value="5" style="width:42px" oninput="vidG3dSetLight('dist', this.value)"></label>
+            <label>Brilho:<input id="vg3d-light-int" type="range" min="0.2" max="2.4" step="0.05" value="1.15" style="width:44px" oninput="vidG3dSetLight('intensity', this.value)"></label>
+            <label style="display:inline-flex;align-items:center;gap:2px"><input id="vg3d-light-sh" type="checkbox" checked onchange="vidG3dSetLight('castShadow', this.checked)">Sombra</label>
+            <label>Amb:<input id="vg3d-ambient" type="range" min="0.05" max="0.7" step="0.02" value="0.24" style="width:40px" oninput="vidG3dSetAmbient(this.value)"></label>
+          </span>
+          <span id="vg3d-pane-camera" style="display:none;flex-wrap:wrap;gap:5px;align-items:center">
+            <label>Yaw:<input id="vg3d-cam-yaw" type="range" min="-180" max="180" value="32" style="width:52px" oninput="vidG3dSetCam('yaw', this.value)"></label>
+            <label>Pitch:<input id="vg3d-cam-pitch" type="range" min="-45" max="85" value="20" style="width:48px" oninput="vidG3dSetCam('pitch', this.value)"></label>
+            <label>Dist:<input id="vg3d-cam-dist" type="range" min="2.2" max="14" step="0.2" value="6.2" style="width:48px" oninput="vidG3dSetCam('dist', this.value)"></label>
+            <label>FOV:<input id="vg3d-cam-fov" type="range" min="15" max="95" value="45" style="width:46px" oninput="vidG3dSetCam('fov', this.value)"></label>
+          </span>
+          <button type="button" class="mini-btn key-save" style="margin-left:auto" onclick="vidCloseGuide3D()" title="Voltar para a última camada de desenho">✕ Fechar (Desenhar)</button>
         </div>
         <div id="vid-kf-props" class="vid-kf-props">
           <label title="Selecione um objeto independente desta camada para editar X, Y, Escala, Rotação e Pivô sem afetar outros itens">Alvo:
@@ -1238,7 +1329,13 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
         <h3 style="margin:0 0 10px 0;font-size:14px;color:var(--accent)">🗂 Datalog de Alterações (Majors &amp; Minors)</h3>
         <div style="display:flex;flex-direction:column;gap:8px;font-size:12.5px;line-height:1.5">
           <div>
-            <strong>v1.5 (Atual)</strong> — Objetos independentes com pivô próprio por camada no Vídeo 2D; Rig 2D (wizard, mola/sanfona e acoplamento); Morph simples e vetorial com hintbox; pressão/opacidade do pincel e formas geométricas unificadas; modo Sem IA completo; Modo Claro opcional; tela inicial configurável por perfil e proteção de menus contextuais.
+            <strong>v1.6.0 (Atual)</strong> — <b>Novos recursos:</b> Camada auxiliar <b>Guia 3D</b> (nunca exportada, sempre no fundo, salva em <code>.btvideo</code> e com interpolação via Tween no Vídeo 2D) com <b>Câmera</b> (Yaw/Pitch/Dist/FOV e presets), <b>Múltiplas Luzes coloridas</b> com sombra projetada, <b>Cubo deformável</b>, <b>Esfera</b>, <b>Boneco 3D articulado</b>, <b>Mão 3D</b> (Esquerda/Direita + poses) e <b>Busto/Dorso esculpido</b>, além de rotação numérica 3 eixos (<code>-180°</code> a <code>+180°</code> com <code>−</code>/<code>+</code>); marcador de <b>Camada de Referência (📌)</b> nas camadas normais; botão unificado <b>📦 Exportar / Salvar...</b> (PNG transparente/escala, JPG qualidade, <b>.BTPIC</b> sem crop automático de quadros, PSD, Vetor SVG/CorelDRAW e PDF); colapso da barra de ferramentas e paleta; modo compacto com gavetas flutuantes para <b>mobile/telas pequenas</b>. <b>Correções:</b> ajuste do rodapé da Guia 3D, quebra automática dos menus Ribbon e barra 3D em telas estreitas, e foco preservado ao digitar ângulos.
+          </div>
+          <div>
+            <strong>v1.5.1</strong> — Ferramenta <b>Seleção mão livre (➰)</b> ao lado do Laço Magnético; maior precisão no Laço Magnético para pixel art e zoom alto (com gradiente alfa); ocultação do botão <code>Limpar Trecho (IA)</code> quando a IA estiver desativada.
+          </div>
+          <div>
+            <strong>v1.5.0</strong> — Objetos independentes com pivô próprio por camada no Vídeo 2D; Rig 2D (wizard, mola/sanfona e acoplamento); Morph simples e vetorial com hintbox; pressão/opacidade do pincel e formas geométricas unificadas; modo Sem IA completo; Modo Claro opcional; tela inicial configurável por perfil; aba Sobre e proteção de menus contextuais.
           </div>
           <div>
             <strong>v1.4.1</strong> — Opacidade e modos de mesclagem por camada no vídeo, menu de contexto na timeline, projeto de exemplo <code>kael_teste.btvideo</code> e instalador integrado de FFmpeg / Ollama / SD Local.
@@ -1267,12 +1364,67 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
   </div>
 </div>
 
+<div id="mob-ed-dock" class="mob-ed-dock">
+  <button type="button" class="mini-btn" id="mob-btn-ribbon" onclick="btToggleMobPane('ribbon')">⚙ Ações</button>
+  <button type="button" class="mini-btn" id="mob-btn-tools" onclick="btToggleMobPane('tools')">🖌 Ferramentas</button>
+  <button type="button" class="mini-btn" id="mob-btn-layers" onclick="btToggleMobPane('layers')">📚 Camadas</button>
+  <button type="button" class="mini-btn" onclick="btMobUndo()" title="Desfazer">↩</button>
+  <button type="button" class="mini-btn" onclick="btMobRedo()" title="Refazer">↪</button>
+</div>
+
 <div class="status-line">
   <span>
     <span id="status-txt">Pronto — Endpoint OpenAI ativo em http://localhost:9090/v1</span>
     <button id="status-cancel" class="mini-btn danger" style="display:none;margin-left:8px" onclick="cancelActiveTask(null)" title="Interromper ação em andamento">⏹ Cancelar</button>
   </span>
   <span id="keys-txt">Verificando chaves...</span>
+</div>
+
+<!-- MODAL: EXPORTAÇÃO UNIFICADA DO EDITOR DE IMAGENS -->
+<div id="ed-export-modal" class="overlay" style="display:none;z-index:120" onclick="if (event.target === this) this.style.display='none'">
+  <div class="login-box" role="dialog" style="width:min(440px, 94vw);gap:10px">
+    <div style="display:flex;justify-content:space-between;align-items:center">
+      <h3 style="margin:0;font-size:14px">📦 Exportar / Salvar Imagem</h3>
+      <button type="button" class="mini-btn" onclick="document.getElementById('ed-export-modal').style.display='none'">✕</button>
+    </div>
+    <label style="font-size:12px;display:flex;flex-direction:column;gap:4px">Nome do arquivo:
+      <input id="ed-exp-name" value="arte" placeholder="arte">
+    </label>
+    <label style="font-size:12px;display:flex;flex-direction:column;gap:4px">Formato:
+      <select id="ed-exp-fmt" onchange="edExportFmtChanged()">
+        <option value="png">PNG (Imagem com transparência / sem perda)</option>
+        <option value="jpg">JPG (Compactado / foto)</option>
+        <option value="btpic">BTPIC (Projeto completo — camadas e quadros sem crop)</option>
+        <option value="psd">PSD (Photoshop — camadas com crop de quadros)</option>
+        <option value="svg">SVG / CDR (Vetorizado — compatível com CorelDRAW / Illustrator)</option>
+        <option value="pdf">PDF (Documento / Impressão)</option>
+      </select>
+    </label>
+    <div id="ed-exp-opts" style="display:flex;flex-direction:column;gap:8px;padding:8px 10px;border:1px solid var(--border);border-radius:7px;background:var(--panel-alt);font-size:12px">
+      <div id="ed-exp-png-opts" style="display:flex;flex-direction:column;gap:6px">
+        <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="ed-exp-transp" checked onchange="document.getElementById('ed-exp-bg-wrap').style.display=this.checked?'none':'flex'"> Fundo transparente</label>
+        <label id="ed-exp-bg-wrap" style="display:none;align-items:center;gap:6px">Cor do fundo: <input type="color" id="ed-exp-bg" value="#ffffff"></label>
+        <label style="display:flex;align-items:center;gap:6px">Escala:
+          <select id="ed-exp-scale" style="width:auto">
+            <option value="1" selected>1× (Original)</option>
+            <option value="2">2× (Pixel / HD)</option>
+            <option value="4">4× (Pixel / 4K)</option>
+          </select>
+        </label>
+      </div>
+      <div id="ed-exp-jpg-opts" style="display:none;flex-direction:column;gap:6px">
+        <label style="display:flex;align-items:center;gap:6px">Qualidade / Compactação: <strong id="ed-exp-q-lbl">92</strong>%
+          <input type="range" id="ed-exp-q" min="10" max="100" value="92" oninput="document.getElementById('ed-exp-q-lbl').textContent=this.value">
+        </label>
+        <label style="display:flex;align-items:center;gap:6px">Cor de fundo: <input type="color" id="ed-exp-jpg-bg" value="#ffffff"></label>
+      </div>
+      <div id="ed-exp-hint" class="ref-name" style="font-size:11.5px;line-height:1.45"></div>
+    </div>
+    <div style="display:flex;gap:8px;justify-content:flex-end">
+      <button type="button" class="mini-btn" onclick="document.getElementById('ed-export-modal').style.display='none'">Cancelar</button>
+      <button type="button" class="mini-btn key-save" onclick="edRunUnifiedExport()">⬇ Exportar / Salvar</button>
+    </div>
+  </div>
 </div>
 
 <!-- MODAL: SALVAR NA GALERIA (nome, universo/história e sobrescrever/cópia) -->
@@ -1538,6 +1690,7 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
   </div>
 </div>
 
+<script src="/ui/guide_3d.js"></script>
 <script src="/ui/pixel_editor.js"></script>
 <script src="/ui/spritesheet_studio.js"></script>
 <script src="/ui/lore_studio.js"></script>

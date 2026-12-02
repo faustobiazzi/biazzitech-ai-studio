@@ -56,6 +56,9 @@ function switchTab(name, btn) {
   document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
   document.getElementById('view-' + name).classList.add('active');
   if (btn) btn.classList.add('active');
+  document.body.classList.toggle('in-editors-tab', name === 'editors');
+  btCloseMobPanes();
+  document.body.classList.remove('mob-nav-open');
   if (window.projOnTabChange) window.projOnTabChange(name);
   if (name === 'image') loadGallery();
   if (name === 'editors') {
@@ -78,9 +81,14 @@ function switchEditorTab(sub) {
   const pImg = document.getElementById('ed-pane-image');
   const pDoc = document.getElementById('ed-pane-doc');
   const pVid = document.getElementById('ed-pane-video');
-  if (pImg) pImg.style.display = isImg ? '' : 'none';
-  if (pDoc) pDoc.style.display = isDoc ? '' : 'none';
-  if (pVid) pVid.style.display = isVid ? '' : 'none';
+  if (pImg) { pImg.style.display = isImg ? '' : 'none'; pImg.classList.toggle('active', isImg); }
+  if (pDoc) { pDoc.style.display = isDoc ? '' : 'none'; pDoc.classList.toggle('active', isDoc); }
+  if (pVid) { pVid.style.display = isVid ? '' : 'none'; pVid.classList.toggle('active', isVid); }
+  const mobToolsBtn = document.getElementById('mob-btn-tools');
+  if (mobToolsBtn) mobToolsBtn.style.display = isDoc ? 'none' : '';
+  const mobLayersBtn = document.getElementById('mob-btn-layers');
+  if (mobLayersBtn) mobLayersBtn.textContent = isDoc ? '📚 Painel' : (isVid ? '📦 Assets' : '📚 Camadas');
+  if (window.btCloseMobPanes) btCloseMobPanes();
   document.getElementById('ed-tab-image')?.classList.toggle('on', isImg);
   document.getElementById('ed-tab-doc')?.classList.toggle('on', isDoc);
   document.getElementById('ed-tab-video')?.classList.toggle('on', isVid);
@@ -3280,6 +3288,59 @@ window.btToggleLightMode = function () {
   localStorage.setItem('bt_light_mode', window.btIsLightMode() ? '0' : '1');
   window.btApplyThemeMode();
 };
+
+window.btToggleMobNav = function () {
+  document.body.classList.toggle('mob-nav-open');
+};
+
+window.btToggleToolsPanel = function (btn) {
+  const panel = btn && btn.closest('.ed-tools');
+  const ws = btn && btn.closest('.ed-workspace, .vid-workspace');
+  if (!panel) return;
+  const col = panel.classList.toggle('collapsed');
+  if (ws) ws.classList.toggle('tools-collapsed', col);
+  btn.textContent = col ? '»' : '«';
+  setTimeout(() => {
+    if (ws && ws.classList.contains('ed-workspace') && window.edRender) window.edRender();
+  }, 20);
+};
+
+window.btCloseMobPanes = function () {
+  ['ribbon', 'tools', 'layers'].forEach(k => {
+    document.body.classList.remove('mob-pane-' + k);
+    document.getElementById('mob-btn-' + k)?.classList.remove('on');
+  });
+};
+
+window.btToggleMobPane = function (which) {
+  const cls = 'mob-pane-' + which;
+  const wasOn = document.body.classList.contains(cls);
+  window.btCloseMobPanes();
+  if (!wasOn) {
+    document.body.classList.add(cls);
+    document.getElementById('mob-btn-' + which)?.classList.add('on');
+  }
+};
+
+window.btMobUndo = function () {
+  if (document.getElementById('ed-tab-video')?.classList.contains('on') && window.vidUndo) window.vidUndo();
+  else if (document.getElementById('ed-tab-doc')?.classList.contains('on') && window.docUndo) window.docUndo();
+  else if (window.edUndo) window.edUndo();
+};
+
+window.btMobRedo = function () {
+  if (document.getElementById('ed-tab-video')?.classList.contains('on') && window.vidRedo) window.vidRedo();
+  else if (document.getElementById('ed-tab-doc')?.classList.contains('on') && window.docRedo) window.docRedo();
+  else if (window.edRedo) window.edRedo();
+};
+
+document.addEventListener('pointerdown', e => {
+  if (window.innerWidth > 768) return;
+  if (e.target && e.target.closest && (e.target.closest('#ed-viewport') || e.target.closest('#vid-stage') || e.target.closest('.doc-pages'))) {
+    window.btCloseMobPanes();
+    document.body.classList.remove('mob-nav-open');
+  }
+});
 
 loadMe();
 window.btApplyAiMode();

@@ -338,7 +338,7 @@
     const c = document.createElement('canvas');
     c.width = vidState.w;
     c.height = vidState.h;
-    return { canvas: c, ctx: c.getContext('2d'), x: 0, y: 0, scale: 100, rot: 0, opacity: 100, tween: false, transIn: 'none', transFrames: 10, morph: 'none', morphData: null, rigPose: null, objects: [] };
+    return { canvas: c, ctx: c.getContext('2d'), x: 0, y: 0, scale: 100, rot: 0, opacity: 100, tween: false, transIn: 'none', transFrames: 10, morph: 'none', morphData: null, rigPose: null, objects: [], guide3d: null };
   }
 
   function cloneKf(kf) {
@@ -356,6 +356,7 @@
     n.morphData = kf.morphData || null;
     n.rigPose = kf.rigPose ? JSON.parse(JSON.stringify(kf.rigPose)) : null;
     n.objects = Array.isArray(kf.objects) ? kf.objects.map(cloneKfObject) : [];
+    n.guide3d = kf.guide3d ? JSON.parse(JSON.stringify(kf.guide3d)) : null;
     return n;
   }
 
@@ -382,11 +383,11 @@
     const transFrames = Math.max(2, kf1.transFrames || 10);
     const transProg = transIn !== 'none' ? Math.min(1, (frame - k1Num + 1) / transFrames) : 1;
     if (k1Num === frame || (!kf1.tween && (!kf1.morph || kf1.morph === 'none'))) {
-      return { layer, kf1, kf2: null, t: 0, canvas: kf1.canvas, x: kf1.x, y: kf1.y, scale: kf1.scale, rot: kf1.rot, opacity: kf1.opacity, rigPose: kf1.rigPose || null, objects: kf1.objects || [], isKf: k1Num === frame, transIn, transProg };
+      return { layer, kf1, kf2: null, t: 0, canvas: kf1.canvas, x: kf1.x, y: kf1.y, scale: kf1.scale, rot: kf1.rot, opacity: kf1.opacity, rigPose: kf1.rigPose || null, objects: kf1.objects || [], guide3d: kf1.guide3d || null, isKf: k1Num === frame, transIn, transProg };
     }
     const k2Num = getNextKfNum(layer, k1Num);
     if (k2Num == null) {
-      return { layer, kf1, kf2: null, t: 0, canvas: kf1.canvas, x: kf1.x, y: kf1.y, scale: kf1.scale, rot: kf1.rot, opacity: kf1.opacity, rigPose: kf1.rigPose || null, objects: kf1.objects || [], isKf: false, transIn, transProg };
+      return { layer, kf1, kf2: null, t: 0, canvas: kf1.canvas, x: kf1.x, y: kf1.y, scale: kf1.scale, rot: kf1.rot, opacity: kf1.opacity, rigPose: kf1.rigPose || null, objects: kf1.objects || [], guide3d: kf1.guide3d || null, isKf: false, transIn, transProg };
     }
     const kf2 = layer.keyframes[k2Num];
     const t = Math.max(0, Math.min(1, (frame - k1Num) / Math.max(1, k2Num - k1Num)));
@@ -421,6 +422,7 @@
       opacity: lerp(kf1.opacity, kf2.opacity),
       rigPose: interpRigPose,
       objects: interpObjects,
+      guide3d: (kf1.guide3d && window.EdGuide3D) ? window.EdGuide3D.interpolateScene(kf1.guide3d, kf2.guide3d, t) : (kf1.guide3d || null),
       isKf: false,
       isTween: true,
       transIn,
@@ -456,6 +458,13 @@
       : false;
     if (!didMorph) {
       ctx.drawImage(rs.canvas, -vidState.w / 2, -vidState.h / 2);
+      if (rs.layer && rs.layer.isGuide3D && rs.guide3d && window.EdGuide3D) {
+        ctx.save();
+        ctx.translate(-vidState.w / 2, -vidState.h / 2);
+        const hideH = vidState.playing || vidState.exporting || vidState.layers[vidState.activeLayer] !== rs.layer;
+        window.EdGuide3D.render(ctx, rs.guide3d, vidState.w, vidState.h, { hideHandles: hideH });
+        ctx.restore();
+      }
       if (Array.isArray(rs.objects) && rs.objects.length) {
         ctx.save();
         ctx.translate(-vidState.w / 2, -vidState.h / 2);
@@ -624,7 +633,7 @@
     }
 
     vidState.layers.forEach(l => {
-      if (!l.visible) return;
+      if (!l.visible || (l.isGuide3D && vidState.exporting)) return;
       const rs = getRenderStateForFrame(l, vidState.curFrame);
       if (rs) drawLayerTransformed(ctx, rs, (l.opacity != null ? l.opacity : 100) / 100, l.blend || 'source-over');
     });
@@ -680,7 +689,209 @@
     if ($('vid-morph-btn')) $('vid-morph-btn').classList.toggle('on', !!(kf && kf.morph && kf.morph !== 'none'));
     if ($('vid-morph-mode') && kf && kf.morph && kf.morph !== 'none') $('vid-morph-mode').value = kf.morph;
     if ($('vid-rig-btn')) $('vid-rig-btn').classList.toggle('on', !!(l && l.rig && l.rig.enabled));
+    syncVidGuide3DBar();
   }
+
+  function getVidGuide3DKf() {
+    const l = vidState.layers.find(x => x.isGuide3D);
+    if (!l) return null;
+    const kNum = getActiveKfNum(l, vidState.curFrame);
+    return kNum != null ? l.keyframes[kNum] : null;
+  }
+
+  function syncVidGuide3DBar() {
+    const bar = $('vid-guide3d-bar');
+    if (!bar) return;
+    const l = vidState.layers[vidState.activeLayer];
+    const kNum = l ? getActiveKfNum(l, vidState.curFrame) : null;
+    const kf = (l && kNum != null) ? l.keyframes[kNum] : null;
+    if (!l || !l.isGuide3D || !kf || !kf.guide3d || !window.EdGuide3D || vidState.playing || vidState.exporting) {
+      bar.style.display = 'none';
+      return;
+    }
+    bar.style.display = 'flex';
+    const sc = kf.guide3d;
+    const focus = sc.editFocus || 'object';
+    ['object', 'light', 'camera'].forEach(k => {
+      const p = $('vg3d-pane-' + k);
+      if (p) p.style.display = (k === focus) ? 'inline-flex' : 'none';
+      const b = $('vg3d-tab-' + k);
+      if (b) b.classList.toggle('on', k === focus);
+    });
+    if ($('vg3d-cam-yaw')) $('vg3d-cam-yaw').value = sc.camera.yaw;
+    if ($('vg3d-cam-pitch')) $('vg3d-cam-pitch').value = sc.camera.pitch;
+    if ($('vg3d-cam-dist')) $('vg3d-cam-dist').value = sc.camera.dist;
+    if ($('vg3d-cam-fov')) $('vg3d-cam-fov').value = sc.camera.fov;
+    const lights = window.EdGuide3D.ensureLights(sc);
+    const lSel = $('vg3d-light-sel');
+    if (lSel) {
+      lSel.innerHTML = lights.map(lt => `<option value="${lt.id}">${lt.name}</option>`).join('');
+      lSel.value = sc.selectedLightId;
+    }
+    const curL = lights.find(x => x.id === sc.selectedLightId) || lights[0];
+    if (curL) {
+      if ($('vg3d-light-col')) $('vg3d-light-col').value = curL.color || '#ffffff';
+      if ($('vg3d-light-az')) $('vg3d-light-az').value = curL.az;
+      if ($('vg3d-light-el')) $('vg3d-light-el').value = curL.el;
+      if ($('vg3d-light-dist')) $('vg3d-light-dist').value = curL.dist;
+      if ($('vg3d-light-int')) $('vg3d-light-int').value = curL.intensity;
+      if ($('vg3d-light-sh')) $('vg3d-light-sh').checked = !!curL.castShadow;
+    }
+    if ($('vg3d-ambient')) $('vg3d-ambient').value = sc.ambient != null ? sc.ambient : 0.24;
+    const sel = $('vg3d-obj-sel');
+    if (sel) {
+      sel.innerHTML = (sc.objects || []).map(o => `<option value="${o.id}">${o.name}</option>`).join('');
+      if (sc.selectedObjId) sel.value = sc.selectedObjId;
+    }
+    const obj = (sc.objects || []).find(o => o.id === sc.selectedObjId) || sc.objects[0] || null;
+    if (obj && !sc.selectedObjId) sc.selectedObjId = obj.id;
+    const box = $('vg3d-obj-props');
+    if (!box) return;
+    if (!obj) { box.innerHTML = ''; box.dataset.objId = ''; return; }
+    if (box.dataset.objId === obj.id && box.contains(document.activeElement)) return;
+    box.dataset.objId = obj.id;
+    if (obj.type === 'cube') {
+      box.innerHTML = `<label>L:<input type="range" min="0.4" max="3.5" step="0.1" value="${obj.w}" style="width:40px" oninput="vidG3dSetObjProp('w',this.value)"></label>
+        <label>A:<input type="range" min="0.4" max="3.5" step="0.1" value="${obj.h}" style="width:40px" oninput="vidG3dSetObjProp('h',this.value)"></label>
+        <label>P:<input type="range" min="0.4" max="3.5" step="0.1" value="${obj.d}" style="width:40px" oninput="vidG3dSetObjProp('d',this.value)"></label>
+        <label>Afun:<input type="range" min="-0.5" max="0.7" step="0.05" value="${obj.taperX||0}" style="width:40px" oninput="vidG3dSetObjProp('taperX',this.value);vidG3dSetObjProp('taperZ',this.value)"></label>
+        <label>Incl:<input type="range" min="-1" max="1" step="0.05" value="${obj.skewX||0}" style="width:40px" oninput="vidG3dSetObjProp('skewX',this.value)"></label>
+        ${window.EdGuide3D.buildRotHtml(obj, 'vidG3dSetObjProp')}`;
+    } else if (obj.type === 'sphere') {
+      box.innerHTML = `<label>Raio:<input type="range" min="0.25" max="2.2" step="0.05" value="${obj.r}" style="width:50px" oninput="vidG3dSetObjProp('r',this.value)"></label>`;
+    } else if (obj.type === 'mannequin') {
+      box.innerHTML = `<select style="width:auto" onchange="vidG3dSetPose(this.value)">
+          <option value="stand" ${obj.poseName==='stand'?'selected':''}>🧍 Em pé</option>
+          <option value="walk" ${obj.poseName==='walk'?'selected':''}>🚶 Andando</option>
+          <option value="run" ${obj.poseName==='run'?'selected':''}>🏃 Correndo</option>
+          <option value="sit" ${obj.poseName==='sit'?'selected':''}>🪑 Sentado</option>
+          <option value="action" ${obj.poseName==='action'?'selected':''}>🥊 Ação</option>
+        </select>
+        ${window.EdGuide3D.buildRotHtml(obj, 'vidG3dSetObjProp')}`;
+    } else if (obj.type === 'hand') {
+      box.innerHTML = `<select style="width:auto" onchange="vidG3dSetObjStr('side',this.value)">
+          <option value="right" ${obj.side!=='left'?'selected':''}>🤚 Direita</option>
+          <option value="left" ${obj.side==='left'?'selected':''}>✋ Esquerda</option>
+        </select>
+        <select style="width:auto" onchange="vidG3dSetHandPose(this.value)">
+          <option value="open" ${obj.poseName==='open'?'selected':''}>🖐 Aberta</option>
+          <option value="fist" ${obj.poseName==='fist'?'selected':''}>✊ Punho</option>
+          <option value="point" ${obj.poseName==='point'?'selected':''}>☝ Apontar</option>
+          <option value="peace" ${obj.poseName==='peace'?'selected':''}>✌ Paz</option>
+          <option value="grab" ${obj.poseName==='grab'?'selected':''}>🤏 Segurar</option>
+        </select>
+        ${window.EdGuide3D.buildRotHtml(obj, 'vidG3dSetObjProp')}`;
+    } else if (obj.type === 'bust') {
+      box.innerHTML = `${window.EdGuide3D.buildRotHtml(obj, 'vidG3dSetObjProp')}
+        <label>Esc:<input type="range" min="0.6" max="2.2" step="0.1" value="${obj.scale||1.25}" style="width:42px" oninput="vidG3dSetObjProp('scale',this.value)"></label>`;
+    }
+  }
+
+  window.vidAddGuide3D = function (kind) {
+    if (!window.EdGuide3D) return;
+    const curL = vidState.layers[vidState.activeLayer];
+    if (curL && !curL.isGuide3D) vidState.lastNormalLayer = vidState.activeLayer;
+    let idx = vidState.layers.findIndex(x => x.isGuide3D);
+    if (idx < 0) {
+      const nl = { id: 'g3d_' + Math.random().toString(36).slice(2, 7), name: '💡🦴 Guia 3D', visible: true, opacity: 85, blend: 'source-over', isGuide3D: true, keyframes: {} };
+      const kf1 = makeKfCanvas();
+      kf1.guide3d = window.EdGuide3D.createDefaultScene();
+      nl.keyframes[1] = kf1;
+      vidState.layers.unshift(nl);
+      if (vidState.lastNormalLayer != null) vidState.lastNormalLayer += 1;
+      idx = 0;
+    }
+    const gl = vidState.layers[idx];
+    if (!gl.keyframes[vidState.curFrame]) {
+      const pk = getActiveKfNum(gl, vidState.curFrame);
+      gl.keyframes[vidState.curFrame] = pk != null ? cloneKf(gl.keyframes[pk]) : makeKfCanvas();
+    }
+    const kf = gl.keyframes[vidState.curFrame];
+    if (!kf.guide3d) kf.guide3d = window.EdGuide3D.createDefaultScene();
+    pushVidUndo(kf);
+    const count = (kf.guide3d.objects || []).filter(o => o.type === kind).length + 1;
+    let obj = null;
+    if (kind === 'cube') obj = window.EdGuide3D.makeCubeObj(count);
+    else if (kind === 'sphere') obj = window.EdGuide3D.makeSphereObj(count);
+    else if (kind === 'mannequin') obj = window.EdGuide3D.makeMannequinObj(count);
+    else if (kind === 'hand') obj = window.EdGuide3D.makeHandObj(count);
+    else if (kind === 'bust') obj = window.EdGuide3D.makeBustObj(count);
+    if (obj) {
+      kf.guide3d.objects.push(obj);
+      kf.guide3d.selectedObjId = obj.id;
+      kf.guide3d.editFocus = 'object';
+    }
+    vidState.activeLayer = idx;
+    renderTimeline();
+    renderStage();
+    if (window.setStatus) setStatus('💡 Camada Guia 3D selecionada (nunca exportada). Clique em "✕ Fechar (Desenhar)" para voltar à última camada.');
+  };
+
+  window.vidCloseGuide3D = function () {
+    let target = vidState.lastNormalLayer;
+    if (target == null || !vidState.layers[target] || vidState.layers[target].isGuide3D) {
+      target = vidState.layers.findIndex(x => !x.isGuide3D);
+    }
+    if (target >= 0) {
+      vidState.activeLayer = target;
+      renderTimeline();
+      renderStage();
+    }
+  };
+  window.vidG3dSetFocus = function (f) { const kf = getVidGuide3DKf(); if (kf && kf.guide3d) { kf.guide3d.editFocus = f; syncVidGuide3DBar(); } };
+  window.vidG3dSelectObj = function (id) { const kf = getVidGuide3DKf(); if (kf && kf.guide3d) { kf.guide3d.selectedObjId = id; kf.guide3d.selectedJoint = null; renderStage(); } };
+  window.vidG3dRemoveObj = function () {
+    const kf = getVidGuide3DKf(); if (!kf || !kf.guide3d) return;
+    kf.guide3d.objects = (kf.guide3d.objects || []).filter(o => o.id !== kf.guide3d.selectedObjId);
+    kf.guide3d.selectedObjId = (kf.guide3d.objects[0] && kf.guide3d.objects[0].id) || null;
+    renderStage();
+  };
+  window.vidG3dSelectLight = function (id) { const kf = getVidGuide3DKf(); if (kf && kf.guide3d) { kf.guide3d.selectedLightId = id; renderStage(); } };
+  window.vidG3dAddLight = function () {
+    const kf = getVidGuide3DKf(); if (!kf || !kf.guide3d || !window.EdGuide3D) return;
+    const ls = window.EdGuide3D.ensureLights(kf.guide3d);
+    const nl = window.EdGuide3D.makeLightObj(ls.length + 1);
+    ls.push(nl); kf.guide3d.selectedLightId = nl.id; kf.guide3d.editFocus = 'light'; renderStage();
+  };
+  window.vidG3dRemoveLight = function () {
+    const kf = getVidGuide3DKf(); if (!kf || !kf.guide3d || !window.EdGuide3D) return;
+    const ls = window.EdGuide3D.ensureLights(kf.guide3d);
+    if (ls.length <= 1) return;
+    kf.guide3d.lights = ls.filter(x => x.id !== kf.guide3d.selectedLightId);
+    kf.guide3d.selectedLightId = kf.guide3d.lights[0].id; renderStage();
+  };
+  window.vidG3dSetLight = function (k, v) {
+    const kf = getVidGuide3DKf(); if (!kf || !kf.guide3d || !window.EdGuide3D) return;
+    const ls = window.EdGuide3D.ensureLights(kf.guide3d);
+    const cur = ls.find(x => x.id === kf.guide3d.selectedLightId) || ls[0];
+    if (!cur) return;
+    cur[k] = k === 'castShadow' ? !!v : (k === 'color' ? String(v || '#ffffff') : (Number(v) || 0));
+    renderStage();
+  };
+  window.vidG3dSetAmbient = function (v) { const kf = getVidGuide3DKf(); if (kf && kf.guide3d) { kf.guide3d.ambient = Number(v) || 0.24; renderStage(); } };
+  window.vidG3dSetCam = function (k, v) { const kf = getVidGuide3DKf(); if (kf && kf.guide3d) { kf.guide3d.camera[k] = Number(v) || 0; renderStage(); } };
+  window.vidG3dSetObjProp = function (k, v) {
+    const kf = getVidGuide3DKf(); if (!kf || !kf.guide3d) return;
+    const obj = (kf.guide3d.objects || []).find(o => o.id === kf.guide3d.selectedObjId);
+    if (obj) { obj[k] = Number(v) || 0; renderStage(); }
+  };
+  window.vidG3dSetObjStr = function (k, v) {
+    const kf = getVidGuide3DKf(); if (!kf || !kf.guide3d) return;
+    const obj = (kf.guide3d.objects || []).find(o => o.id === kf.guide3d.selectedObjId);
+    if (obj) { obj[k] = String(v || ''); renderStage(); }
+  };
+  window.vidG3dSetHandPose = function (name) {
+    const kf = getVidGuide3DKf(); if (!kf || !kf.guide3d || !window.EdGuide3D) return;
+    const obj = (kf.guide3d.objects || []).find(o => o.id === kf.guide3d.selectedObjId);
+    const pr = window.EdGuide3D.HAND_PRESETS && window.EdGuide3D.HAND_PRESETS[name];
+    if (obj && obj.type === 'hand' && pr) { obj.poseName = name; obj.pose = window.EdGuide3D.clonePose(pr); renderStage(); }
+  };
+  window.vidG3dSetPose = function (name) {
+    const kf = getVidGuide3DKf(); if (!kf || !kf.guide3d || !window.EdGuide3D) return;
+    const obj = (kf.guide3d.objects || []).find(o => o.id === kf.guide3d.selectedObjId);
+    const pr = window.EdGuide3D.POSE_PRESETS[name];
+    if (obj && obj.type === 'mannequin' && pr) { obj.poseName = name; obj.pose = window.EdGuide3D.clonePose(pr); renderStage(); }
+  };
 
   window.vidSetLayerProp = function (prop, val) {
     const l = vidState.layers[vidState.activeLayer];
@@ -1905,12 +2116,14 @@
         blend: l.blend || 'source-over',
         rig: l.rig || null,
         parentLink: l.parentLink || null,
+        isGuide3D: !!l.isGuide3D,
         keyframes: Object.fromEntries(
           Object.entries(l.keyframes).map(([f, kf]) => [f, {
             x: kf.x, y: kf.y, scale: kf.scale, rot: kf.rot, opacity: kf.opacity, tween: !!kf.tween,
             transIn: kf.transIn || 'none', transFrames: kf.transFrames || 10,
             morph: kf.morph || 'none', morphData: kf.morphData || null,
             rigPose: kf.rigPose || null,
+            guide3d: kf.guide3d || null,
             objects: Array.isArray(kf.objects) ? kf.objects.map(o => ({
               id: o.id, name: o.name, w: o.w, h: o.h,
               x: o.x, y: o.y, px: o.px, py: o.py,
@@ -1974,7 +2187,7 @@
 
       const newLayers = [];
       for (const lData of (data.layers || [])) {
-        const nl = { id: lData.id || Math.random().toString(36).slice(2, 8), name: lData.name || 'Camada', visible: lData.visible !== false, locked: !!lData.locked, opacity: lData.opacity != null ? lData.opacity : 100, blend: lData.blend || 'source-over', rig: lData.rig || null, parentLink: lData.parentLink || null, keyframes: {} };
+        const nl = { id: lData.id || Math.random().toString(36).slice(2, 8), name: lData.name || 'Camada', visible: lData.visible !== false, locked: !!lData.locked, opacity: lData.opacity != null ? lData.opacity : 100, blend: lData.blend || 'source-over', rig: lData.rig || null, parentLink: lData.parentLink || null, isGuide3D: !!lData.isGuide3D, keyframes: {} };
         for (const [fKey, kfData] of Object.entries(lData.keyframes || {})) {
           const kf = makeKfCanvas();
           kf.x = kfData.x || 0; kf.y = kfData.y || 0;
@@ -1986,6 +2199,7 @@
           kf.morph = kfData.morph || 'none';
           kf.morphData = kfData.morphData || null;
           kf.rigPose = kfData.rigPose || null;
+          kf.guide3d = kfData.guide3d || null;
           kf.objects = [];
           if (Array.isArray(kfData.objects)) {
             for (const oData of kfData.objects) {
@@ -2394,6 +2608,7 @@
       transIn: kf.transIn || 'none',
       transFrames: kf.transFrames != null ? kf.transFrames : 10,
       rigPose: kf.rigPose ? JSON.parse(JSON.stringify(kf.rigPose)) : null,
+      guide3d: kf.guide3d ? JSON.parse(JSON.stringify(kf.guide3d)) : null,
       objects: Array.isArray(kf.objects) ? kf.objects.map(cloneKfObject) : [],
     };
   }
@@ -2410,6 +2625,7 @@
     kf.transIn = item.transIn;
     kf.transFrames = item.transFrames;
     kf.rigPose = item.rigPose ? JSON.parse(JSON.stringify(item.rigPose)) : null;
+    kf.guide3d = item.guide3d ? JSON.parse(JSON.stringify(item.guide3d)) : null;
     kf.objects = Array.isArray(item.objects) ? item.objects.map(cloneKfObject) : [];
   }
 
@@ -2723,6 +2939,38 @@
       if (isTrackLocked(l)) return;
       if (!l.keyframes[vidState.curFrame]) window.vidInsertKeyframe();
       const kf = l.keyframes[vidState.curFrame];
+      if (l.isGuide3D && kf && kf.guide3d && window.EdGuide3D) {
+        vidState.drawing = true;
+        const lHit = window.EdGuide3D.hitTestLight(kf.guide3d, pt.x, pt.y, 13);
+        if (lHit) {
+          kf.guide3d.selectedLightId = lHit.lightId;
+          kf.guide3d.editFocus = 'light';
+          const ls = window.EdGuide3D.ensureLights(kf.guide3d);
+          const lt = ls.find(x => x.id === lHit.lightId);
+          vidState.g3dDrag = { mode: 'light', lightId: lHit.lightId, startX: e.clientX, startY: e.clientY, origAz: lt ? lt.az : 0, origEl: lt ? lt.el : 45 };
+          renderStage();
+          return;
+        }
+        const jHit = window.EdGuide3D.hitTestJoint(kf.guide3d, pt.x, pt.y, 14);
+        if (jHit) {
+          kf.guide3d.selectedJoint = jHit;
+          kf.guide3d.selectedObjId = jHit.objId;
+          kf.guide3d.editFocus = 'object';
+          const obj = (kf.guide3d.objects || []).find(o => o.id === jHit.objId);
+          vidState.g3dDrag = { mode: jHit.isRoot ? 'root' : 'joint', hit: jHit, startX: e.clientX, startY: e.clientY, origPose: obj && obj.pose ? JSON.parse(JSON.stringify(obj.pose)) : null, origObj: obj ? { x: obj.x || 0, z: obj.z || 0, rotY: obj.rotY || 0 } : null };
+          renderStage();
+          return;
+        }
+        const oHitId = window.EdGuide3D.hitTestObject(kf.guide3d, pt.x, pt.y);
+        if (oHitId && !e.shiftKey) {
+          kf.guide3d.selectedObjId = oHitId;
+          kf.guide3d.selectedJoint = null;
+          kf.guide3d.editFocus = 'object';
+        }
+        vidState.g3dDrag = { mode: e.shiftKey ? 'pan' : 'orbit', startX: e.clientX, startY: e.clientY, origCam: { ...kf.guide3d.camera } };
+        renderStage();
+        return;
+      }
       if (vidState.tool === 'fill' || vidState.tool === 'wand') {
         pushVidUndo(kf);
         const lp = toKfLocalPt(kf, pt);
@@ -2815,6 +3063,39 @@
       const kf = l && l.keyframes[vidState.curFrame];
       if (!kf) return;
       const pt = toStagePt(e);
+      if (vidState.g3dDrag && kf.guide3d && window.EdGuide3D) {
+        const sc = kf.guide3d;
+        const dx = e.clientX - vidState.g3dDrag.startX;
+        const dy = e.clientY - vidState.g3dDrag.startY;
+        if (vidState.g3dDrag.mode === 'orbit') {
+          sc.camera.yaw = Math.max(-180, Math.min(180, Math.round(vidState.g3dDrag.origCam.yaw - dx * 0.45)));
+          sc.camera.pitch = Math.max(-45, Math.min(85, Math.round(vidState.g3dDrag.origCam.pitch + dy * 0.35)));
+        } else if (vidState.g3dDrag.mode === 'pan') {
+          sc.camera.panX = Math.round((vidState.g3dDrag.origCam.panX || 0) + dx);
+          sc.camera.panY = Math.round((vidState.g3dDrag.origCam.panY || 0) + dy);
+        } else if (vidState.g3dDrag.mode === 'light') {
+          const lt = window.EdGuide3D.ensureLights(sc).find(x => x.id === vidState.g3dDrag.lightId);
+          if (lt) {
+            lt.az = Math.max(-180, Math.min(180, Math.round(vidState.g3dDrag.origAz + dx * 0.6)));
+            lt.el = Math.max(5, Math.min(88, Math.round(vidState.g3dDrag.origEl - dy * 0.5)));
+          }
+        } else if (vidState.g3dDrag.mode === 'root') {
+          const obj = (sc.objects || []).find(o => o.id === vidState.g3dDrag.hit.objId);
+          if (obj && vidState.g3dDrag.origObj) {
+            if (e.shiftKey) obj.rotY = Math.round(vidState.g3dDrag.origObj.rotY + dx * 0.7);
+            else { obj.x = +(vidState.g3dDrag.origObj.x + dx * 0.015).toFixed(2); obj.z = +(vidState.g3dDrag.origObj.z + dy * 0.015).toFixed(2); }
+          }
+        } else if (vidState.g3dDrag.mode === 'joint') {
+          const obj = (sc.objects || []).find(o => o.id === vidState.g3dDrag.hit.objId);
+          const pk = vidState.g3dDrag.hit.poseKey;
+          const orig = vidState.g3dDrag.origPose && vidState.g3dDrag.origPose[pk];
+          if (obj && obj.pose && orig) {
+            obj.pose[pk] = [Math.max(-150, Math.min(150, Math.round(orig[0] + dy * 0.8))), orig[1] || 0, Math.max(-150, Math.min(150, Math.round(orig[2] - dx * 0.8)))];
+          }
+        }
+        renderStage();
+        return;
+      }
       if (vidState.tool === 'rig' && vidState.rigDrag && l.rig && kf.rigPose && window.VidRig2D) {
         const { boneId, isRoot } = vidState.rigDrag;
         const bone = l.rig.bones.find(b => b.id === boneId);
@@ -2905,6 +3186,7 @@
         if (mode === 'object' && kf && bakeKfRotationToCanvas(kf)) renderStage();
       }
       vidState.drawing = false;
+      vidState.g3dDrag = null;
       vidState.moveStart = null;
       vidState.rotStart = null;
       vidState.pivotDrag = null;

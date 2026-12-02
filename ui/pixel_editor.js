@@ -66,6 +66,9 @@
         if (l.groupId) copy.groupId = l.groupId;
         if (l.collapsed) copy.collapsed = true;
         if (l.linked) copy.linked = true;
+        if (l.isRef) copy.isRef = true;
+        if (l.isGuide3D) copy.isGuide3D = true;
+        if (l.guide3d) copy.guide3d = JSON.parse(JSON.stringify(l.guide3d));
         if (l.panelPoly) copy.panelPoly = l.panelPoly.map(p => [p[0], p[1]]);
         if (l.panelOverflow) copy.panelOverflow = true;
         if (l.panelHiddenFrame) copy.panelHiddenFrame = true;
@@ -122,7 +125,7 @@
   }
 
   function saveCustomPalette(list) {
-    try { localStorage.setItem('bt_ed_custom_palette', JSON.stringify(list.slice(0, 30))); } catch (e) {}
+    try { localStorage.setItem('bt_ed_custom_palette', JSON.stringify(list.slice(0, 30))); } catch (e) { }
   }
 
   function buildPalette() {
@@ -346,6 +349,7 @@
       const nl = createLayer(l.name, w, h);
       nl.visible = l.visible;
       nl.opacity = l.opacity;
+      if (l.isRef) nl.isRef = true;
       nl.ctx.drawImage(l.canvas, 0, 0);
       return nl;
     });
@@ -353,6 +357,283 @@
     state.h = h;
     renderLayersList();
     edFitView();
+  };
+
+  function getGuide3DLayer() {
+    return state.layers.find(x => x.isGuide3D) || null;
+  }
+
+  function syncGuide3DBar() {
+    const bar = $('ed-guide3d-bar');
+    if (!bar) return;
+    const l = curLayer();
+    if (!l || !l.isGuide3D || !l.guide3d || !window.EdGuide3D) {
+      bar.style.display = 'none';
+      return;
+    }
+    bar.style.display = 'flex';
+    const sc = l.guide3d;
+    const focus = sc.editFocus || 'object';
+    ['object', 'light', 'camera'].forEach(k => {
+      const p = $('g3d-pane-' + k);
+      if (p) p.style.display = (k === focus) ? 'flex' : 'none';
+      const b = $('g3d-tab-' + k);
+      if (b) b.classList.toggle('on', k === focus);
+    });
+
+    if ($('g3d-cam-yaw')) $('g3d-cam-yaw').value = sc.camera.yaw;
+    if ($('g3d-cam-pitch')) $('g3d-cam-pitch').value = sc.camera.pitch;
+    if ($('g3d-cam-dist')) $('g3d-cam-dist').value = sc.camera.dist;
+    if ($('g3d-cam-fov')) $('g3d-cam-fov').value = sc.camera.fov;
+
+    const lights = window.EdGuide3D.ensureLights(sc);
+    const lSel = $('g3d-light-sel');
+    if (lSel) {
+      lSel.innerHTML = lights.map(lt => `<option value="${lt.id}">${lt.name}</option>`).join('');
+      lSel.value = sc.selectedLightId;
+    }
+    const curLight = lights.find(x => x.id === sc.selectedLightId) || lights[0];
+    if (curLight) {
+      if ($('g3d-light-col')) $('g3d-light-col').value = curLight.color || '#ffffff';
+      if ($('g3d-light-az')) $('g3d-light-az').value = curLight.az;
+      if ($('g3d-light-el')) $('g3d-light-el').value = curLight.el;
+      if ($('g3d-light-dist')) $('g3d-light-dist').value = curLight.dist;
+      if ($('g3d-light-int')) $('g3d-light-int').value = curLight.intensity;
+      if ($('g3d-light-sh')) $('g3d-light-sh').checked = !!curLight.castShadow;
+    }
+    if ($('g3d-ambient')) $('g3d-ambient').value = sc.ambient != null ? sc.ambient : 0.24;
+
+    const sel = $('g3d-obj-sel');
+    if (sel) {
+      sel.innerHTML = (sc.objects || []).map(o => `<option value="${o.id}">${o.name}</option>`).join('');
+      if (sc.selectedObjId) sel.value = sc.selectedObjId;
+    }
+    const obj = (sc.objects || []).find(o => o.id === sc.selectedObjId) || sc.objects[0] || null;
+    if (obj && !sc.selectedObjId) sc.selectedObjId = obj.id;
+    const box = $('g3d-obj-props');
+    if (!box) return;
+    if (!obj) { box.innerHTML = ''; box.dataset.objId = ''; return; }
+    if (box.dataset.objId === obj.id && box.contains(document.activeElement)) return;
+    box.dataset.objId = obj.id;
+    if (obj.type === 'cube') {
+      box.innerHTML = `<span style="opacity:0.4">|</span>
+        <label>L: <input type="range" min="0.4" max="3.5" step="0.1" value="${obj.w}" style="width:42px" oninput="edG3dSetObjProp('w',this.value)"></label>
+        <label>A: <input type="range" min="0.4" max="3.5" step="0.1" value="${obj.h}" style="width:42px" oninput="edG3dSetObjProp('h',this.value)"></label>
+        <label>P: <input type="range" min="0.4" max="3.5" step="0.1" value="${obj.d}" style="width:42px" oninput="edG3dSetObjProp('d',this.value)"></label>
+        <label title="Afunilar topo">Afun: <input type="range" min="-0.5" max="0.7" step="0.05" value="${obj.taperX || 0}" style="width:42px" oninput="edG3dSetObjProp('taperX',this.value);edG3dSetObjProp('taperZ',this.value)"></label>
+        <label title="Inclinar / Deformar">Incl: <input type="range" min="-1" max="1" step="0.05" value="${obj.skewX || 0}" style="width:42px" oninput="edG3dSetObjProp('skewX',this.value)"></label>
+        ${window.EdGuide3D.buildRotHtml(obj, 'edG3dSetObjProp')}`;
+    } else if (obj.type === 'sphere') {
+      box.innerHTML = `<span style="opacity:0.4">|</span>
+        <label>Raio: <input type="range" min="0.25" max="2.2" step="0.05" value="${obj.r}" style="width:52px" oninput="edG3dSetObjProp('r',this.value)"></label>`;
+    } else if (obj.type === 'mannequin') {
+      const jk = sc.selectedJoint && sc.selectedJoint.objId === obj.id && sc.selectedJoint.poseKey !== 'root' ? sc.selectedJoint.poseKey : '';
+      const jv = jk && obj.pose && obj.pose[jk] ? obj.pose[jk] : null;
+      box.innerHTML = `<span style="opacity:0.4">|</span>
+        <select style="width:auto" onchange="edG3dSetPose(this.value)">
+          <option value="stand" ${obj.poseName === 'stand' ? 'selected' : ''}>🧍 Em pé</option>
+          <option value="walk" ${obj.poseName === 'walk' ? 'selected' : ''}>🚶 Andando</option>
+          <option value="run" ${obj.poseName === 'run' ? 'selected' : ''}>🏃 Correndo</option>
+          <option value="sit" ${obj.poseName === 'sit' ? 'selected' : ''}>🪑 Sentado</option>
+          <option value="action" ${obj.poseName === 'action' ? 'selected' : ''}>🥊 Ação</option>
+        </select>
+        ${window.EdGuide3D.buildRotHtml(obj, 'edG3dSetObjProp')}
+        ${jv ? `<label title="Rotação Z/Y da junta selecionada">Junta Y: <input type="range" min="-150" max="150" value="${jv[1] || 0}" style="width:44px" oninput="edG3dSetJointY(this.value)"></label>` : '<span style="color:var(--muted)">Arraste juntas azuis</span>'}`;
+    } else if (obj.type === 'hand') {
+      box.innerHTML = `<span style="opacity:0.4">|</span>
+        <select style="width:auto" onchange="edG3dSetObjStr('side',this.value)">
+          <option value="right" ${obj.side !== 'left' ? 'selected' : ''}>🤚 Direita</option>
+          <option value="left" ${obj.side === 'left' ? 'selected' : ''}>✋ Esquerda</option>
+        </select>
+        <select style="width:auto" onchange="edG3dSetHandPose(this.value)">
+          <option value="open" ${obj.poseName === 'open' ? 'selected' : ''}>🖐 Aberta</option>
+          <option value="fist" ${obj.poseName === 'fist' ? 'selected' : ''}>✊ Punho</option>
+          <option value="point" ${obj.poseName === 'point' ? 'selected' : ''}>☝ Apontar</option>
+          <option value="peace" ${obj.poseName === 'peace' ? 'selected' : ''}>✌ Paz</option>
+          <option value="grab" ${obj.poseName === 'grab' ? 'selected' : ''}>🤏 Segurar</option>
+        </select>
+        ${window.EdGuide3D.buildRotHtml(obj, 'edG3dSetObjProp')}
+        <label>Esc: <input type="range" min="0.5" max="2.5" step="0.1" value="${obj.scale || 1.35}" style="width:40px" oninput="edG3dSetObjProp('scale',this.value)"></label>`;
+    } else if (obj.type === 'bust') {
+      box.innerHTML = `<span style="opacity:0.4">|</span>
+        ${window.EdGuide3D.buildRotHtml(obj, 'edG3dSetObjProp')}
+        <label>Esc: <input type="range" min="0.6" max="2.2" step="0.1" value="${obj.scale || 1.25}" style="width:44px" oninput="edG3dSetObjProp('scale',this.value)"></label>
+        <span style="color:var(--muted)">Arraste cabeça/ombros</span>`;
+    }
+  }
+
+  window.edAddGuide3D = function (kind) {
+    if (!window.EdGuide3D) return;
+    pushUndo();
+    if (!curLayer()?.isGuide3D && state.activeLayer > 0) state.lastNormalLayer = state.activeLayer;
+    let idx = state.layers.findIndex(x => x.isGuide3D);
+    if (idx < 0) {
+      const g = createLayer('💡🦴 Guia 3D', state.w, state.h);
+      g.isRef = true;
+      g.isGuide3D = true;
+      g.opacity = 0.85;
+      g.guide3d = window.EdGuide3D.createDefaultScene();
+      state.layers.unshift(g);
+      if (state.lastNormalLayer != null) state.lastNormalLayer += 1;
+      idx = 0;
+    }
+    const gl = state.layers[idx];
+    const count = (gl.guide3d.objects || []).filter(o => o.type === kind).length + 1;
+    let obj = null;
+    if (kind === 'cube') obj = window.EdGuide3D.makeCubeObj(count);
+    else if (kind === 'sphere') obj = window.EdGuide3D.makeSphereObj(count);
+    else if (kind === 'mannequin') obj = window.EdGuide3D.makeMannequinObj(count);
+    else if (kind === 'hand') obj = window.EdGuide3D.makeHandObj(count);
+    else if (kind === 'bust') obj = window.EdGuide3D.makeBustObj(count);
+    if (obj) {
+      gl.guide3d.objects.push(obj);
+      gl.guide3d.selectedObjId = obj.id;
+      gl.guide3d.editFocus = 'object';
+    }
+    state.activeLayer = idx;
+    renderLayersList();
+    renderAll();
+    if (window.setStatus) setStatus('💡 Camada Guia 3D selecionada (nunca exportada). Clique em "✕ Fechar (Desenhar)" para voltar à última camada.');
+  };
+
+  window.edToggleG3dSection = function () {
+    const body = $('ed-g3d-sec-body');
+    const btn = $('ed-g3d-sec-btn');
+    if (!body) return;
+    const hide = body.style.display !== 'none';
+    body.style.display = hide ? 'none' : '';
+    if (btn) btn.textContent = hide ? '▸' : '▾';
+  };
+
+  window.edCloseGuide3D = function () {
+    let target = state.lastNormalLayer;
+    if (target == null || !state.layers[target] || state.layers[target].isGuide3D) {
+      target = state.layers.findIndex(x => !x.isGuide3D);
+    }
+    if (target >= 0) {
+      state.activeLayer = target;
+      renderLayersList();
+      renderAll();
+    }
+  };
+  window.edG3dSetFocus = function (focus) {
+    const l = getGuide3DLayer();
+    if (!l || !l.guide3d) return;
+    l.guide3d.editFocus = focus || 'object';
+    syncGuide3DBar();
+  };
+  window.edG3dSelectLight = function (id) {
+    const l = getGuide3DLayer();
+    if (!l || !l.guide3d) return;
+    l.guide3d.selectedLightId = id;
+    renderAll();
+  };
+  window.edG3dAddLight = function () {
+    const l = getGuide3DLayer();
+    if (!l || !l.guide3d || !window.EdGuide3D) return;
+    const lights = window.EdGuide3D.ensureLights(l.guide3d);
+    const nl = window.EdGuide3D.makeLightObj(lights.length + 1);
+    lights.push(nl);
+    l.guide3d.selectedLightId = nl.id;
+    l.guide3d.editFocus = 'light';
+    renderAll();
+  };
+  window.edG3dRemoveLight = function () {
+    const l = getGuide3DLayer();
+    if (!l || !l.guide3d || !window.EdGuide3D) return;
+    const lights = window.EdGuide3D.ensureLights(l.guide3d);
+    if (lights.length <= 1) return;
+    l.guide3d.lights = lights.filter(x => x.id !== l.guide3d.selectedLightId);
+    l.guide3d.selectedLightId = l.guide3d.lights[0].id;
+    renderAll();
+  };
+  window.edG3dSetAmbient = function (v) {
+    const l = getGuide3DLayer();
+    if (!l || !l.guide3d) return;
+    l.guide3d.ambient = Number(v) || 0.24;
+    renderAll();
+  };
+
+  window.edG3dSelectObj = function (id) {
+    const l = getGuide3DLayer();
+    if (!l || !l.guide3d) return;
+    l.guide3d.selectedObjId = id;
+    l.guide3d.selectedJoint = null;
+    renderAll();
+  };
+  window.edG3dRemoveObj = function () {
+    const l = getGuide3DLayer();
+    if (!l || !l.guide3d) return;
+    l.guide3d.objects = (l.guide3d.objects || []).filter(o => o.id !== l.guide3d.selectedObjId);
+    l.guide3d.selectedObjId = (l.guide3d.objects[0] && l.guide3d.objects[0].id) || null;
+    renderAll();
+  };
+  window.edG3dSetCam = function (k, v) {
+    const l = getGuide3DLayer();
+    if (!l || !l.guide3d) return;
+    l.guide3d.camera[k] = Number(v) || 0;
+    renderAll();
+  };
+  window.edG3dCamPreset = function (p) {
+    const l = getGuide3DLayer();
+    if (!l || !l.guide3d) return;
+    const c = l.guide3d.camera;
+    if (p === '34') { c.yaw = 32; c.pitch = 20; c.fov = 45; }
+    else if (p === 'front') { c.yaw = 0; c.pitch = 6; c.fov = 38; }
+    else if (p === 'top') { c.yaw = 0; c.pitch = 80; c.fov = 35; }
+    else if (p === 'low') { c.yaw = 26; c.pitch = -14; c.fov = 62; }
+    renderAll();
+  };
+  window.edG3dSetLight = function (k, v) {
+    const l = getGuide3DLayer();
+    if (!l || !l.guide3d || !window.EdGuide3D) return;
+    const lights = window.EdGuide3D.ensureLights(l.guide3d);
+    const cur = lights.find(x => x.id === l.guide3d.selectedLightId) || lights[0];
+    if (!cur) return;
+    cur[k] = k === 'castShadow' ? !!v : (k === 'color' ? String(v || '#ffffff') : (Number(v) || 0));
+    renderAll();
+  };
+  window.edG3dSetObjProp = function (k, v) {
+    const l = getGuide3DLayer();
+    if (!l || !l.guide3d) return;
+    const obj = (l.guide3d.objects || []).find(o => o.id === l.guide3d.selectedObjId);
+    if (!obj) return;
+    obj[k] = Number(v) || 0;
+    renderAll();
+  };
+  window.edG3dSetObjStr = function (k, v) {
+    const l = getGuide3DLayer();
+    if (!l || !l.guide3d) return;
+    const obj = (l.guide3d.objects || []).find(o => o.id === l.guide3d.selectedObjId);
+    if (obj) { obj[k] = String(v || ''); renderAll(); }
+  };
+  window.edG3dSetHandPose = function (name) {
+    const l = getGuide3DLayer();
+    if (!l || !l.guide3d || !window.EdGuide3D) return;
+    const obj = (l.guide3d.objects || []).find(o => o.id === l.guide3d.selectedObjId);
+    const pr = window.EdGuide3D.HAND_PRESETS && window.EdGuide3D.HAND_PRESETS[name];
+    if (obj && obj.type === 'hand' && pr) { obj.poseName = name; obj.pose = window.EdGuide3D.clonePose(pr); renderAll(); }
+  };
+  window.edG3dSetPose = function (name) {
+    const l = getGuide3DLayer();
+    if (!l || !l.guide3d || !window.EdGuide3D) return;
+    const obj = (l.guide3d.objects || []).find(o => o.id === l.guide3d.selectedObjId);
+    if (!obj || obj.type !== 'mannequin') return;
+    const preset = window.EdGuide3D.POSE_PRESETS[name];
+    if (!preset) return;
+    obj.poseName = name;
+    obj.pose = window.EdGuide3D.clonePose(preset);
+    renderAll();
+  };
+  window.edG3dSetJointY = function (v) {
+    const l = getGuide3DLayer();
+    if (!l || !l.guide3d || !l.guide3d.selectedJoint) return;
+    const obj = (l.guide3d.objects || []).find(o => o.id === l.guide3d.selectedJoint.objId);
+    const pk = l.guide3d.selectedJoint.poseKey;
+    if (obj && obj.pose && obj.pose[pk]) {
+      obj.pose[pk][1] = Number(v) || 0;
+      renderAll();
+    }
   };
 
   window.edFitView = function () {
@@ -396,6 +677,7 @@
     return {
       visible: !!l.visible && (grp ? !!grp.visible : true),
       opacity: grp ? (l.opacity * grp.opacity) : l.opacity,
+      isRef: !!l.isRef || (grp ? !!grp.isRef : false),
       panelPoly: panelSrc ? panelSrc.panelPoly : null,
       panelOverflow: panelSrc ? !!panelSrc.panelOverflow : false,
       panelHiddenFrame: panelSrc ? !!panelSrc.panelHiddenFrame : false,
@@ -472,7 +754,12 @@
       const row = document.createElement('div');
       row.className = 'ed-layer-row' + (i === state.activeLayer ? ' active' : '');
       if (grp) row.style.cssText = 'margin-left:14px;border-left:2px solid #ffc107;padding-left:4px';
-      row.onclick = () => { state.activeLayer = i; renderLayersList(); renderAll(); };
+      row.onclick = () => {
+        if (!l.isGuide3D) state.lastNormalLayer = i;
+        state.activeLayer = i;
+        renderLayersList();
+        renderAll();
+      };
 
       if (l.isGroup) {
         const colBtn = document.createElement('button');
@@ -491,7 +778,8 @@
 
       const name = document.createElement('span');
       name.className = 'ed-layer-name';
-      name.textContent = (l.isGroup ? '📁 ' : '') + l.name;
+      name.textContent = (l.isRef ? '📌 ' : '') + (l.isGroup ? '📁 ' : '') + l.name;
+      if (l.isRef) row.style.borderStyle = 'dashed';
       name.ondblclick = e => {
         e.stopPropagation();
         const nn = prompt('Nome da camada:', l.name);
@@ -527,6 +815,23 @@
         linkBtn.onclick = e => { e.stopPropagation(); l.linked = !l.linked; renderLayersList(); renderAll(); };
       }
 
+      const refBtn = document.createElement('button');
+      refBtn.className = 'ed-layer-btn';
+      refBtn.textContent = '📌';
+      refBtn.title = l.isRef
+        ? 'Camada de Referência/Guia (NUNCA é exportada) — clique para tornar exportável'
+        : 'Marcar como Referência/Guia (visível só no editor, nunca exportada)';
+      if (l.isRef) refBtn.style.color = '#38bdf8';
+      else refBtn.style.opacity = '0.45';
+      refBtn.onclick = e => {
+        e.stopPropagation();
+        pushUndo();
+        l.isRef = !l.isRef;
+        renderLayersList();
+        renderAll();
+        if (window.setStatus) setStatus(l.isRef ? `📌 "${l.name}" marcada como Referência (não será exportada).` : `"${l.name}" voltou a ser camada normal (exportável).`);
+      };
+
       const up = document.createElement('button');
       up.className = 'ed-layer-btn'; up.textContent = '↑'; up.title = 'Subir camada';
       up.onclick = e => { e.stopPropagation(); moveLayer(i, 1); };
@@ -539,7 +844,7 @@
       del.className = 'ed-layer-btn'; del.textContent = '✕'; del.title = 'Excluir camada';
       del.onclick = e => { e.stopPropagation(); deleteLayer(i); };
 
-      row.append(eye, name, opBadge, subBtn);
+      row.append(eye, name, opBadge, refBtn, subBtn);
       if (linkBtn) row.appendChild(linkBtn);
       if (nestBtn) row.appendChild(nestBtn);
       row.append(up, dn, del);
@@ -678,7 +983,7 @@
   }
 
   window.edMergeVisible = function () {
-    mergeLayerSubset(l => resolveLayerProps(l).visible, 'Camadas visíveis');
+    mergeLayerSubset(l => { const rp = resolveLayerProps(l); return rp.visible && !rp.isRef; }, 'Camadas visíveis');
   };
 
   window.edMergeLinked = function () {
@@ -1037,7 +1342,17 @@
           ctx.closePath();
           ctx.clip();
         }
-        ctx.drawImage(l.canvas, ox, oy, drawW, drawH);
+        if (l.isGuide3D && l.guide3d && window.EdGuide3D) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(ox, oy, drawW, drawH);
+          ctx.clip();
+          ctx.translate(ox, oy);
+          window.EdGuide3D.render(ctx, l.guide3d, drawW, drawH, { hideHandles: idx !== state.activeLayer });
+          ctx.restore();
+        } else {
+          ctx.drawImage(l.canvas, ox, oy, drawW, drawH);
+        }
         if (idx === state.activeLayer && state.shapePreview) {
           ctx.drawImage(state.shapePreview, ox, oy, drawW, drawH);
         }
@@ -1219,6 +1534,7 @@
     }
 
     drawRulers(vpW, vpH);
+    syncGuide3DBar();
     const hud = $('ed-hud');
     if (hud) {
       hud.textContent = (state.cursor.inside ? `X: ${state.cursor.x}, Y: ${state.cursor.y}` : 'Fora da tela') +
@@ -1620,6 +1936,49 @@
         edAnchorShape();
       }
 
+      const l = curLayer();
+      if (l && l.isGuide3D && l.guide3d && window.EdGuide3D) {
+        const lx = pt.sx - state.panX, ly = pt.sy - state.panY;
+        const lHit = window.EdGuide3D.hitTestLight(l.guide3d, lx, ly, 13);
+        if (lHit) {
+          l.guide3d.selectedLightId = lHit.lightId;
+          l.guide3d.editFocus = 'light';
+          const lights = window.EdGuide3D.ensureLights(l.guide3d);
+          const lt = lights.find(x => x.id === lHit.lightId);
+          state.g3dDrag = { mode: 'light', lightId: lHit.lightId, startX: e.clientX, startY: e.clientY, origAz: lt ? lt.az : 0, origEl: lt ? lt.el : 45 };
+          syncGuide3DBar();
+          renderAll();
+          return;
+        }
+        const jHit = window.EdGuide3D.hitTestJoint(l.guide3d, lx, ly, 14);
+        if (jHit) {
+          l.guide3d.selectedJoint = jHit;
+          l.guide3d.selectedObjId = jHit.objId;
+          l.guide3d.editFocus = 'object';
+          const obj = (l.guide3d.objects || []).find(o => o.id === jHit.objId);
+          const origPose = obj && obj.pose ? JSON.parse(JSON.stringify(obj.pose)) : null;
+          state.g3dDrag = { mode: jHit.isRoot ? 'root' : 'joint', hit: jHit, startX: e.clientX, startY: e.clientY, origPose, origObj: obj ? { x: obj.x || 0, z: obj.z || 0, rotY: obj.rotY || 0 } : null };
+          syncGuide3DBar();
+          renderAll();
+          return;
+        }
+        const oHitId = window.EdGuide3D.hitTestObject(l.guide3d, lx, ly);
+        if (oHitId && !e.shiftKey && l.guide3d.selectedObjId !== oHitId) {
+          l.guide3d.selectedObjId = oHitId;
+          l.guide3d.selectedJoint = null;
+          l.guide3d.editFocus = 'object';
+          syncGuide3DBar();
+          renderAll();
+        }
+        state.g3dDrag = {
+          mode: e.shiftKey ? 'pan' : 'orbit',
+          startX: e.clientX,
+          startY: e.clientY,
+          origCam: { ...l.guide3d.camera },
+        };
+        return;
+      }
+
       if (state.tool === 'eyedropper') {
         const l = curLayer();
         if (l && pt.x >= 0 && pt.y >= 0 && pt.x < state.w && pt.y < state.h) {
@@ -1711,6 +2070,53 @@
         state.panX += e.clientX - state.lastPt.x;
         state.panY += e.clientY - state.lastPt.y;
         state.lastPt = { x: e.clientX, y: e.clientY };
+        renderAll();
+        return;
+      }
+      if (state.g3dDrag) {
+        const l = curLayer();
+        const sc = l && l.guide3d;
+        if (!sc) { state.g3dDrag = null; return; }
+        const dx = e.clientX - state.g3dDrag.startX;
+        const dy = e.clientY - state.g3dDrag.startY;
+        if (state.g3dDrag.mode === 'orbit') {
+          sc.camera.yaw = Math.max(-180, Math.min(180, Math.round(state.g3dDrag.origCam.yaw - dx * 0.45)));
+          sc.camera.pitch = Math.max(-45, Math.min(85, Math.round(state.g3dDrag.origCam.pitch + dy * 0.35)));
+          syncGuide3DBar();
+        } else if (state.g3dDrag.mode === 'pan') {
+          sc.camera.panX = Math.round((state.g3dDrag.origCam.panX || 0) + dx);
+          sc.camera.panY = Math.round((state.g3dDrag.origCam.panY || 0) + dy);
+        } else if (state.g3dDrag.mode === 'light') {
+          const lights = window.EdGuide3D.ensureLights(sc);
+          const lt = lights.find(x => x.id === state.g3dDrag.lightId);
+          if (lt) {
+            lt.az = Math.max(-180, Math.min(180, Math.round(state.g3dDrag.origAz + dx * 0.6)));
+            lt.el = Math.max(5, Math.min(88, Math.round(state.g3dDrag.origEl - dy * 0.5)));
+            syncGuide3DBar();
+          }
+        } else if (state.g3dDrag.mode === 'root') {
+          const obj = (sc.objects || []).find(o => o.id === state.g3dDrag.hit.objId);
+          if (obj && state.g3dDrag.origObj) {
+            if (e.shiftKey) obj.rotY = Math.round(state.g3dDrag.origObj.rotY + dx * 0.7);
+            else {
+              obj.x = +(state.g3dDrag.origObj.x + dx * 0.015).toFixed(2);
+              obj.z = +(state.g3dDrag.origObj.z + dy * 0.015).toFixed(2);
+            }
+            syncGuide3DBar();
+          }
+        } else if (state.g3dDrag.mode === 'joint') {
+          const obj = (sc.objects || []).find(o => o.id === state.g3dDrag.hit.objId);
+          const pk = state.g3dDrag.hit.poseKey;
+          const orig = state.g3dDrag.origPose && state.g3dDrag.origPose[pk];
+          if (obj && obj.pose && orig) {
+            obj.pose[pk] = [
+              Math.max(-150, Math.min(150, Math.round(orig[0] + dy * 0.8))),
+              orig[1] || 0,
+              Math.max(-150, Math.min(150, Math.round(orig[2] - dx * 0.8))),
+            ];
+            syncGuide3DBar();
+          }
+        }
         renderAll();
         return;
       }
@@ -1848,6 +2254,7 @@
         syncPendingPreview();
       }
       state.drawing = false;
+      state.g3dDrag = null;
       state.lastPt = null;
       renderAll();
     };
@@ -1927,7 +2334,7 @@
     octx.imageSmoothingEnabled = false;
     state.layers.forEach(l => {
       const rp = resolveLayerProps(l);
-      if (!rp.visible) return;
+      if (!rp.visible || rp.isRef) return;
       if (!l.isGroup) {
         octx.save();
         octx.globalAlpha = rp.opacity;
@@ -2028,6 +2435,148 @@
     a.click();
   };
 
+  const EXP_HINTS = {
+    png: 'Exporta imagem achatada (sem camadas 📌/Guia 3D). Marque ou desmarque fundo transparente e escolha a escala.',
+    jpg: 'Formato compactado ideal para fotos. Fundo transparente é preenchido com a cor escolhida.',
+    btpic: 'Formato nativo editável (.btpic): preserva todas as camadas, pastas, referências 📌, Guia 3D e quadros de HQ SEM crop automático.',
+    psd: 'Exporta camadas e pastas para Photoshop/Krita/GIMP (aplica crop nos quadros não vazáveis; omite 📌/Guia 3D).',
+    svg: 'Abre o vetorizador para gerar arte vetorial (.SVG) compatível com CorelDRAW, Illustrator e Inkscape.',
+    pdf: 'Exporta a página atual achatada como documento .PDF.',
+  };
+
+  window.edExportFmtChanged = function () {
+    const fmt = $('ed-exp-fmt')?.value || 'png';
+    if ($('ed-exp-png-opts')) $('ed-exp-png-opts').style.display = fmt === 'png' ? 'flex' : 'none';
+    if ($('ed-exp-jpg-opts')) $('ed-exp-jpg-opts').style.display = fmt === 'jpg' ? 'flex' : 'none';
+    if ($('ed-exp-hint')) $('ed-exp-hint').textContent = EXP_HINTS[fmt] || '';
+  };
+
+  window.edOpenExportModal = function () {
+    const m = $('ed-export-modal');
+    if (!m) return;
+    if ($('ed-exp-name')) $('ed-exp-name').value = (state.sourceName || 'arte').replace(/\.[a-z0-9]+$/i, '');
+    window.edExportFmtChanged();
+    m.style.display = 'flex';
+  };
+
+  function exportFlatRaster(fmt, baseName) {
+    const flat = flattenToCanvas();
+    const sc = fmt === 'png' ? (parseInt($('ed-exp-scale')?.value, 10) || 1) : 1;
+    const out = document.createElement('canvas');
+    out.width = flat.width * sc;
+    out.height = flat.height * sc;
+    const ctx = out.getContext('2d');
+    ctx.imageSmoothingEnabled = false;
+    const useTransp = fmt === 'png' && ($('ed-exp-transp')?.checked !== false);
+    if (!useTransp) {
+      ctx.fillStyle = fmt === 'jpg' ? ($('ed-exp-jpg-bg')?.value || '#ffffff') : ($('ed-exp-bg')?.value || '#ffffff');
+      ctx.fillRect(0, 0, out.width, out.height);
+    }
+    ctx.drawImage(flat, 0, 0, out.width, out.height);
+    const mime = fmt === 'jpg' ? 'image/jpeg' : 'image/png';
+    const q = fmt === 'jpg' ? Math.max(0.1, Math.min(1, (parseInt($('ed-exp-q')?.value, 10) || 92) / 100)) : undefined;
+    const a = document.createElement('a');
+    a.href = out.toDataURL(mime, q);
+    a.download = `${baseName}.${fmt}`;
+    a.click();
+  }
+
+  window.edSaveBtpic = function (baseName) {
+    const payload = {
+      format: 'biazzitech-pic-v1',
+      w: state.w,
+      h: state.h,
+      activeLayer: state.activeLayer,
+      layers: state.layers.map(l => ({
+        id: l.id,
+        name: l.name,
+        visible: !!l.visible,
+        opacity: l.opacity,
+        blend: l.blend || 'source-over',
+        isGroup: !!l.isGroup,
+        groupId: l.groupId || null,
+        collapsed: !!l.collapsed,
+        linked: !!l.linked,
+        isRef: !!l.isRef,
+        isGuide3D: !!l.isGuide3D,
+        guide3d: l.guide3d || null,
+        panelPoly: l.panelPoly || null,
+        panelOverflow: !!l.panelOverflow,
+        panelHiddenFrame: !!l.panelHiddenFrame,
+        data_url: l.isGroup ? '' : l.canvas.toDataURL('image/png'),
+      })),
+    };
+    const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `${baseName || 'projeto'}.btpic`;
+    a.click();
+    if (window.setStatus) setStatus('💾 Projeto .btpic salvo com todas as camadas e quadros sem crop!');
+  };
+
+  window.edOpenBtpicFile = async function (input) {
+    const file = input.files && input.files[0];
+    if (!file) return;
+    try {
+      const data = JSON.parse(await file.text());
+      if (!data || !Array.isArray(data.layers)) throw new Error('Arquivo .btpic inválido.');
+      edInitOnce();
+      state.w = Math.max(1, Math.min(4096, Number(data.w) || 32));
+      state.h = Math.max(1, Math.min(4096, Number(data.h) || 32));
+      if ($('ed-w')) $('ed-w').value = state.w;
+      if ($('ed-h')) $('ed-h').value = state.h;
+      const loaded = [];
+      for (const ld of data.layers) {
+        const nl = createLayer(ld.name || 'Camada', state.w, state.h);
+        nl.id = ld.id || nl.id;
+        nl.visible = ld.visible !== false;
+        nl.opacity = ld.opacity != null ? ld.opacity : 1;
+        nl.blend = ld.blend || 'source-over';
+        if (ld.isGroup) nl.isGroup = true;
+        if (ld.groupId) nl.groupId = ld.groupId;
+        if (ld.collapsed) nl.collapsed = true;
+        if (ld.linked) nl.linked = true;
+        if (ld.isRef) nl.isRef = true;
+        if (ld.isGuide3D) nl.isGuide3D = true;
+        if (ld.guide3d) nl.guide3d = ld.guide3d;
+        if (ld.panelPoly) nl.panelPoly = ld.panelPoly;
+        if (ld.panelOverflow) nl.panelOverflow = true;
+        if (ld.panelHiddenFrame) nl.panelHiddenFrame = true;
+        if (ld.data_url && !nl.isGroup) {
+          await new Promise(res => {
+            const im = new Image();
+            im.onload = () => { nl.ctx.drawImage(im, 0, 0, state.w, state.h); res(); };
+            im.onerror = res;
+            im.src = ld.data_url;
+          });
+        }
+        loaded.push(nl);
+      }
+      state.layers = loaded.length ? loaded : [createLayer('Camada 1', state.w, state.h)];
+      state.activeLayer = Math.max(0, Math.min(state.layers.length - 1, Number(data.activeLayer) || 0));
+      state.sourceName = file.name.replace(/\.[a-z0-9]+$/i, '');
+      state.undoStack.length = 0;
+      state.redoStack.length = 0;
+      renderLayersList();
+      edFitView();
+      if (window.setStatus) setStatus(`📂 Projeto "${file.name}" carregado com ${state.layers.length} camadas!`);
+    } catch (err) {
+      alert('Erro ao abrir .btpic: ' + err.message);
+    }
+    input.value = '';
+  };
+
+  window.edRunUnifiedExport = function () {
+    const fmt = $('ed-exp-fmt')?.value || 'png';
+    const baseName = ($('ed-exp-name')?.value || state.sourceName || 'arte').trim().replace(/\.[a-z0-9]+$/i, '') || 'arte';
+    if ($('ed-export-modal')) $('ed-export-modal').style.display = 'none';
+    if (fmt === 'png' || fmt === 'jpg') exportFlatRaster(fmt, baseName);
+    else if (fmt === 'btpic') window.edSaveBtpic(baseName);
+    else if (fmt === 'psd') window.edExportPsd();
+    else if (fmt === 'svg') window.edOpenVectorizeModal();
+    else if (fmt === 'pdf') window.edExportPdf();
+  };
+
   function populateSaveStorySelect() {
     const sel = $('ed-save-story');
     if (!sel) return;
@@ -2052,7 +2601,7 @@
     const ov = $('ed-save-overlay');
     if (ov) ov.style.display = 'none';
     if ((choice === 'overwrite' || choice === 'copy') && $('ed-save-remember')?.checked) {
-      try { localStorage.setItem('bt_ed_save_mode', choice); } catch (e) {}
+      try { localStorage.setItem('bt_ed_save_mode', choice); } catch (e) { }
     }
     if (_saveResolver) {
       const fn = _saveResolver;
@@ -2088,7 +2637,7 @@
 
     const readStoryMeta = () => {
       const v = $('ed-save-story')?.value;
-      if (v) { try { storyMeta = JSON.parse(v); } catch (e) {} }
+      if (v) { try { storyMeta = JSON.parse(v); } catch (e) { } }
     };
 
     if (!fileName) {
@@ -2104,7 +2653,7 @@
       const chk = await fetch('/api/image/exists?name=' + encodeURIComponent(fileName)).then(r => r.json());
       if (chk.exists) {
         let mode = 'ask';
-        try { mode = localStorage.getItem('bt_ed_save_mode') || 'ask'; } catch (e) {}
+        try { mode = localStorage.getItem('bt_ed_save_mode') || 'ask'; } catch (e) { }
         if (mode !== 'overwrite' && mode !== 'copy') {
           mode = await openSaveDialog(true, fileName);
           if (mode === 'cancel') return;
@@ -2112,7 +2661,7 @@
         }
         overwrite = mode === 'overwrite';
       }
-    } catch (e) {}
+    } catch (e) { }
 
     const label = fileName.replace(/\.png$/i, '');
     if (window.setStatus) setStatus('Salvando imagem na Galeria...');
@@ -2163,7 +2712,7 @@
     try {
       const d = await fetch('/api/comic/layouts').then(r => r.json());
       if (d?.page?.width && d?.page?.height) { pw = d.page.width; ph = d.page.height; }
-    } catch (e) {}
+    } catch (e) { }
     const edBtn = document.querySelector('.tab-btn[data-tab="editors"]');
     if (edBtn && window.switchTab) switchTab('editors', edBtn);
     if (window.switchEditorTab) switchEditorTab('image');
@@ -2386,11 +2935,11 @@
     const out = [];
     const emitted = new Set();
     state.layers.forEach(l => {
-      if (emitted.has(l.id)) return;
+      if (emitted.has(l.id) || resolveLayerProps(l).isRef) return;
       if (l.isGroup) {
         out.push({ name: '</Group>', opacity: 1, visible: true, blend: 'source-over', section_type: 3, rgba_b64: '' });
         state.layers.forEach(ch => {
-          if (ch.groupId === l.id && !ch.isGroup) {
+          if (ch.groupId === l.id && !ch.isGroup && !resolveLayerProps(ch).isRef) {
             emitted.add(ch.id);
             out.push({ name: ch.name, opacity: ch.opacity, visible: !!ch.visible, blend: ch.blend || 'source-over', rgba_b64: layerRgbaForExport(ch) });
           }

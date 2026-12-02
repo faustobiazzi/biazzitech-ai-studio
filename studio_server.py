@@ -178,6 +178,7 @@ POLLINATIONS_IMAGE_MAP = {
 load_env = router.load_env  # um só leitor de ~/.env
 
 UI_FILES = {"studio.css": "text/css; charset=utf-8", "studio.js": "application/javascript; charset=utf-8",
+            "guide_3d.js": "application/javascript; charset=utf-8",
             "pixel_editor.js": "application/javascript; charset=utf-8",
             "spritesheet_studio.js": "application/javascript; charset=utf-8",
             "lore_studio.js": "application/javascript; charset=utf-8",
