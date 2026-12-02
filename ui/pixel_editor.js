@@ -1353,6 +1353,33 @@
         } else {
           ctx.drawImage(l.canvas, ox, oy, drawW, drawH);
         }
+        if (idx === state.activeLayer && state.floatingSel && !state.selDrag) {
+          ctx.save();
+          ctx.imageSmoothingEnabled = false;
+          ctx.drawImage(
+            state.floatingSel.canvas,
+            ox + state.floatingSel.x * state.zoom,
+            oy + state.floatingSel.y * state.zoom,
+            state.floatingSel.canvas.width * state.zoom,
+            state.floatingSel.canvas.height * state.zoom
+          );
+          ctx.restore();
+        }
+        if (idx === state.activeLayer && state.selDrag) {
+          ctx.save();
+          ctx.imageSmoothingEnabled = false;
+          ctx.drawImage(
+            state.selDrag.canvas,
+            ox + (state.selDrag.origX + state.selDrag.dx) * state.zoom,
+            oy + (state.selDrag.origY + state.selDrag.dy) * state.zoom,
+            state.selDrag.canvas.width * state.zoom,
+            state.selDrag.canvas.height * state.zoom
+          );
+          ctx.restore();
+        }
+        if (idx === state.activeLayer && state.freeTransform) {
+          renderFreeTransformPreview(ctx, ox, oy);
+        }
         if (idx === state.activeLayer && state.shapePreview) {
           ctx.drawImage(state.shapePreview, ox, oy, drawW, drawH);
         }
@@ -1435,6 +1462,11 @@
       ctx.setLineDash([5, 4]);
       ctx.stroke();
       ctx.restore();
+    }
+
+    // Alças da transformação livre / distorção
+    if (state.freeTransform) {
+      renderFreeTransformHandles(ctx, ox, oy);
     }
 
     // Alças da forma selecionável antes da ancoragem
@@ -1914,6 +1946,18 @@
     vp.addEventListener('pointerdown', e => {
       vp.setPointerCapture(e.pointerId);
       const pt = screenToPixel(e.clientX, e.clientY);
+      if (e.button === 0 && !state.spaceDown && state.freeTransform) {
+        if (handleFreeTransformDown(pt)) return;
+      }
+      if (e.button === 0 && !state.spaceDown && (state.selection || state.polySelection)) {
+        const isSelTool = state.tool === 'select' || state.tool === 'lasso' || state.tool === 'lasso_free';
+        if (state.tool === 'pan' || (isSelTool && isPointInSelection(pt.x, pt.y))) {
+          if (startSelectionDrag(pt)) return;
+        }
+      }
+      if (state.floatingSel && e.button === 0 && !state.spaceDown) {
+        commitFloatingSel();
+      }
       if (e.button === 1 || state.tool === 'pan' || state.spaceDown) {
         state.panning = true;
         state.lastPt = { x: e.clientX, y: e.clientY };
@@ -1957,7 +2001,7 @@
           l.guide3d.editFocus = 'object';
           const obj = (l.guide3d.objects || []).find(o => o.id === jHit.objId);
           const origPose = obj && obj.pose ? JSON.parse(JSON.stringify(obj.pose)) : null;
-          state.g3dDrag = { mode: jHit.isRoot ? 'root' : 'joint', hit: jHit, startX: e.clientX, startY: e.clientY, origPose, origObj: obj ? { x: obj.x || 0, z: obj.z || 0, rotY: obj.rotY || 0 } : null };
+          state.g3dDrag = { mode: jHit.isRoot ? 'root' : 'joint', hit: jHit, startX: e.clientX, startY: e.clientY, origPose, origObj: obj ? { x: obj.x || 0, y: obj.y || 0, z: obj.z || 0, rotY: obj.rotY || 0 } : null };
           syncGuide3DBar();
           renderAll();
           return;
@@ -2045,7 +2089,18 @@
         return;
       }
 
-      if (SHAPE_TOOLS.has(state.tool) || state.tool === 'frame' || state.tool === 'select') {
+      if (state.tool === 'text') {
+        state.pendingTextPt = { x: Math.max(0, pt.x), y: Math.max(0, pt.y) };
+        const ov = $('ed-text-overlay');
+        if (ov) {
+          if ($('ed-txt-color') && $('ed-color')) $('ed-txt-color').value = $('ed-color').value;
+          ov.style.display = 'flex';
+          setTimeout(() => { const tv = $('ed-txt-val'); if (tv) { tv.focus(); tv.select(); } }, 20);
+        }
+        return;
+      }
+
+      if (SHAPE_TOOLS.has(state.tool) || state.tool === 'frame' || state.tool === 'select' || state.tool === 'gradient') {
         state.drawing = true;
         state.lastPt = pt;
         state.shapeStart = pt;
@@ -2066,6 +2121,35 @@
     vp.addEventListener('pointermove', e => {
       const pt = screenToPixel(e.clientX, e.clientY);
       state.cursor = { x: pt.x, y: pt.y, inside: pt.x >= 0 && pt.y >= 0 && pt.x < state.w && pt.y < state.h };
+      if (state.freeTransform && state.freeTransform.drag) {
+        handleFreeTransformMove(pt);
+        return;
+      }
+      if (state.selDrag) {
+        const dx = pt.x - state.selDrag.startPt.x;
+        const dy = pt.y - state.selDrag.startPt.y;
+        state.selDrag.dx = dx;
+        state.selDrag.dy = dy;
+        if (state.selDrag.isFloating && state.floatingSel) {
+          state.floatingSel.x = state.selDrag.origX + dx;
+          state.floatingSel.y = state.selDrag.origY + dy;
+        }
+        if (state.selDrag.origSel) {
+          state.selection = { ...state.selDrag.origSel, x: state.selDrag.origSel.x + dx, y: state.selDrag.origSel.y + dy };
+        } else if (state.selDrag.origPoly) {
+          state.polySelection = state.selDrag.origPoly.map(p => ({ x: p.x + dx, y: p.y + dy }));
+        }
+        renderAll();
+        return;
+      }
+      if (!state.drawing && !state.panning) {
+        const isSelTool = state.tool === 'select' || state.tool === 'lasso' || state.tool === 'lasso_free' || state.tool === 'pan';
+        if ((state.selection || state.polySelection) && isSelTool && isPointInSelection(pt.x, pt.y)) {
+          vp.style.cursor = 'move';
+        } else if (!state.spaceDown) {
+          vp.style.cursor = state.tool === 'pan' ? 'grab' : 'crosshair';
+        }
+      }
       if (state.panning && state.lastPt) {
         state.panX += e.clientX - state.lastPt.x;
         state.panY += e.clientY - state.lastPt.y;
@@ -2098,6 +2182,7 @@
           const obj = (sc.objects || []).find(o => o.id === state.g3dDrag.hit.objId);
           if (obj && state.g3dDrag.origObj) {
             if (e.shiftKey) obj.rotY = Math.round(state.g3dDrag.origObj.rotY + dx * 0.7);
+            else if (e.altKey) obj.y = +(state.g3dDrag.origObj.y - dy * 0.015).toFixed(2);
             else {
               obj.x = +(state.g3dDrag.origObj.x + dx * 0.015).toFixed(2);
               obj.z = +(state.g3dDrag.origObj.z + dy * 0.015).toFixed(2);
@@ -2178,7 +2263,7 @@
             state.freePts.push({ x: pt.x, y: pt.y });
             renderPolyPreview(state.freePts, false);
           }
-        } else if (SHAPE_TOOLS.has(state.tool) || state.tool === 'frame' || state.tool === 'select') {
+        } else if (SHAPE_TOOLS.has(state.tool) || state.tool === 'frame' || state.tool === 'select' || state.tool === 'gradient') {
           renderShapePreview(state.shapeStart.x, state.shapeStart.y, pt.x, pt.y);
           state.lastPt = pt;
         } else {
@@ -2196,6 +2281,23 @@
     });
 
     const endDraw = () => {
+      if (state.freeTransform && state.freeTransform.drag) {
+        state.freeTransform.drag = null;
+        renderAll();
+        return;
+      }
+      if (state.selDrag) {
+        if (!state.selDrag.isFloating) {
+          const l = curLayer();
+          if (l) {
+            l.ctx.drawImage(state.selDrag.canvas, state.selDrag.origX + state.selDrag.dx, state.selDrag.origY + state.selDrag.dy);
+          }
+          renderLayersList();
+        }
+        state.selDrag = null;
+        renderAll();
+        return;
+      }
       if (state.panning) {
         state.panning = false;
         vp.style.cursor = state.tool === 'pan' ? 'grab' : 'crosshair';
@@ -2244,6 +2346,29 @@
           state.selection = null;
         }
         state.lassoPts = [];
+      } else if (state.drawing && state.tool === 'gradient' && state.shapeStart) {
+        const end = state.lastPt || state.shapeStart;
+        const l = curLayer();
+        if (l && !l.isGroup && !l.isGuide3D) {
+          pushUndo();
+          const ctx = l.ctx;
+          const c1 = $('ed-color')?.value || '#000000';
+          const c2 = $('ed-color2')?.value || 'rgba(0,0,0,0)';
+          const grad = ctx.createLinearGradient(state.shapeStart.x, state.shapeStart.y, end.x, end.y);
+          grad.addColorStop(0, c1);
+          grad.addColorStop(1, state.paintTransparent ? 'rgba(0,0,0,0)' : c2);
+          ctx.save();
+          if (state.selection) {
+            ctx.beginPath();
+            ctx.rect(state.selection.x, state.selection.y, state.selection.w, state.selection.h);
+            ctx.clip();
+          }
+          ctx.fillStyle = grad;
+          ctx.fillRect(0, 0, state.w, state.h);
+          ctx.restore();
+        }
+        state.shapePreview = null;
+        state.shapeStart = null;
       } else if (state.drawing && SHAPE_TOOLS.has(state.tool) && state.shapeStart) {
         const end = state.lastPt || state.shapeStart;
         const style = $('ed-shape-style')?.value || 'outline';
@@ -2269,10 +2394,40 @@
       }
     });
     vp.addEventListener('pointerleave', () => { state.cursor.inside = false; renderAll(); });
+    vp.addEventListener('contextmenu', e => {
+      if (!window.EdGuide3D) return;
+      e.preventDefault();
+      const pt = screenToPixel(e.clientX, e.clientY);
+      const gl = getGuide3DLayer();
+      const sc = gl && gl.guide3d;
+      const lx = pt.sx - state.panX, ly = pt.sy - state.panY;
+      const items = window.EdGuide3D.buildCtxItems(sc, lx, ly, {
+        openGuide: () => {
+          const idx = state.layers.findIndex(x => x.isGuide3D);
+          if (idx >= 0) {
+            if (!curLayer()?.isGuide3D) state.lastNormalLayer = state.activeLayer;
+            state.layers[idx].visible = true;
+            state.activeLayer = idx;
+            renderLayersList();
+            renderAll();
+          }
+        },
+        toggleGuideVisible: gl ? () => { gl.visible = !gl.visible; renderLayersList(); renderAll(); } : null,
+        render: () => renderAll(),
+        commonItems: [
+          { label: '↶ Desfazer (Ctrl+Z)', action: () => window.edUndo && edUndo() },
+          { label: '↷ Refazer (Ctrl+Y)', action: () => window.edRedo && edRedo() },
+          { label: '⬚ Selecionar Tudo (Ctrl+A)', action: () => window.edSelectAll && edSelectAll() },
+          { label: '📐 Ajustar Zoom na Tela', action: () => window.edFitView && edFitView() },
+        ],
+      });
+      window.EdGuide3D.showCtxMenu(e.clientX, e.clientY, items);
+    });
 
     window.addEventListener('keydown', e => {
-      const view = $('view-editor');
-      if (!view || !view.classList.contains('active')) return;
+      const editorsView = $('view-editors');
+      const imgPane = $('ed-pane-image');
+      if (!editorsView || !editorsView.classList.contains('active') || !imgPane || imgPane.style.display === 'none' || imgPane.offsetParent === null) return;
       if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
       if (e.code === 'Space') { state.spaceDown = true; vp.style.cursor = 'grab'; }
       if (e.key === 'Enter' && state.tool === 'polygon' && state.polyPts.length >= 3) { e.preventDefault(); commitPolygon(); }
@@ -2285,9 +2440,25 @@
       }
       if (e.key === 'Escape' && state.tool === 'polygon' && state.polyPts.length) { e.preventDefault(); state.polyPts = []; state.shapePreview = null; renderAll(); }
       if (e.key === 'Escape' && (state.tool === 'lasso' || state.tool === 'lasso_free') && state.lassoPts.length) { e.preventDefault(); state.lassoPts = []; renderAll(); }
+      if (e.key === 'Enter' && state.freeTransform) { e.preventDefault(); edCommitFreeTransform(); }
+      if (e.key === 'Escape' && state.freeTransform) { e.preventDefault(); edCancelFreeTransform(); }
+      if (e.key === 'Enter' && state.floatingSel) { e.preventDefault(); commitFloatingSel(); renderAll(); return; }
       if (e.key === 'Enter' && state.pendingShape) { e.preventDefault(); edAnchorShape(); }
       if (e.key === 'Escape' && state.pendingShape) { e.preventDefault(); edCancelShape(); }
+      if (e.ctrlKey && e.key.toLowerCase() === 'c') { e.preventDefault(); window.edCopySelection(); }
+      if (e.ctrlKey && e.key.toLowerCase() === 'x') { e.preventDefault(); window.edCutSelection(); }
+      if (e.ctrlKey && e.key.toLowerCase() === 'v') { e.preventDefault(); window.edPasteSelection(); }
+      if (e.ctrlKey && e.key.toLowerCase() === 't') { e.preventDefault(); edStartFreeTransform(); }
+      if (e.key === 'Escape' && state.floatingSel) { e.preventDefault(); commitFloatingSel(); state.selection = null; state.polySelection = null; renderAll(); return; }
       if (e.key === 'Escape' && !state.pendingShape && (state.selection || state.polySelection)) { e.preventDefault(); state.selection = null; state.polySelection = null; renderAll(); }
+      if ((e.key === 'Delete' || e.key === 'Backspace') && state.floatingSel) {
+        e.preventDefault();
+        state.floatingSel = null;
+        state.selection = null;
+        state.polySelection = null;
+        renderAll();
+        return;
+      }
       if ((e.key === 'Delete' || e.key === 'Backspace') && (state.selection || state.polySelection)) {
         e.preventDefault();
         const l = curLayer();
@@ -3392,5 +3563,690 @@
     bindLayersResizer();
     edNewCanvas(32, 32);
     edSetTool(state.tool || 'pencil');
+  };
+
+  window.edCommitTextTool = function () {
+    const ov = $('ed-text-overlay');
+    const txt = $('ed-txt-val')?.value || '';
+    if (ov) ov.style.display = 'none';
+    if (!txt.trim()) return;
+    const l = curLayer();
+    if (!l || l.isGroup || l.isGuide3D) return;
+    pushUndo();
+    const font = $('ed-txt-font')?.value || 'Arial';
+    const sz = Math.max(6, Math.min(300, parseInt($('ed-txt-size')?.value, 10) || 18));
+    const bold = $('ed-txt-bold')?.checked ? 'bold ' : '';
+    const italic = $('ed-txt-italic')?.checked ? 'italic ' : '';
+    const col = $('ed-txt-color')?.value || $('ed-color')?.value || '#ffffff';
+    const pt = state.pendingTextPt || { x: Math.round(state.w * 0.1), y: Math.round(state.h * 0.5) };
+    const ctx = l.ctx;
+    ctx.save();
+    ctx.font = `${italic}${bold}${sz}px "${font}", sans-serif`;
+    ctx.fillStyle = col;
+    ctx.textBaseline = 'top';
+    txt.split('\n').forEach((line, idx) => {
+      ctx.fillText(line, pt.x, pt.y + idx * Math.round(sz * 1.2));
+    });
+    ctx.restore();
+    renderAll();
+    if (window.setStatus) setStatus('Texto aplicado na camada.');
+  };
+
+  window.edFlip = function (axis) {
+    const l = curLayer();
+    if (!l || l.isGroup || l.isGuide3D) return;
+    pushUndo();
+    const tmp = document.createElement('canvas');
+    tmp.width = state.w;
+    tmp.height = state.h;
+    const tctx = tmp.getContext('2d');
+    tctx.save();
+    if (axis === 'h') {
+      tctx.translate(state.w, 0);
+      tctx.scale(-1, 1);
+    } else {
+      tctx.translate(0, state.h);
+      tctx.scale(1, -1);
+    }
+    tctx.drawImage(l.canvas, 0, 0);
+    tctx.restore();
+    l.ctx.clearRect(0, 0, state.w, state.h);
+    l.ctx.drawImage(tmp, 0, 0);
+    renderLayersList();
+    renderAll();
+  };
+
+  window.edRotate90 = function (dir) {
+    pushUndo();
+    const nw = state.h;
+    const nh = state.w;
+    state.layers.forEach(l => {
+      if (l.isGroup) return;
+      const nl = createLayer(l.name, nw, nh);
+      nl.ctx.save();
+      if ((dir || 1) >= 0) {
+        nl.ctx.translate(nw, 0);
+        nl.ctx.rotate(Math.PI / 2);
+      } else {
+        nl.ctx.translate(0, nh);
+        nl.ctx.rotate(-Math.PI / 2);
+      }
+      nl.ctx.drawImage(l.canvas, 0, 0);
+      nl.ctx.restore();
+      l.canvas = nl.canvas;
+      l.ctx = nl.ctx;
+    });
+    state.w = nw;
+    state.h = nh;
+    state.selection = null;
+    if ($('ed-w')) $('ed-w').value = nw;
+    if ($('ed-h')) $('ed-h').value = nh;
+    renderLayersList();
+    edFitView();
+  };
+
+  window.edCropToSelection = function () {
+    const sel = state.selection;
+    if (!sel || sel.w <= 0 || sel.h <= 0) {
+      if (window.setStatus) setStatus('Faça uma seleção retangular primeiro para recortar.');
+      return;
+    }
+    pushUndo();
+    const nw = sel.w;
+    const nh = sel.h;
+    state.layers.forEach(l => {
+      if (l.isGroup) return;
+      const nl = createLayer(l.name, nw, nh);
+      nl.ctx.drawImage(l.canvas, sel.x, sel.y, nw, nh, 0, 0, nw, nh);
+      l.canvas = nl.canvas;
+      l.ctx = nl.ctx;
+    });
+    state.w = nw;
+    state.h = nh;
+    state.selection = null;
+    if ($('ed-w')) $('ed-w').value = nw;
+    if ($('ed-h')) $('ed-h').value = nh;
+    renderLayersList();
+    edFitView();
+    if (window.setStatus) setStatus(`Recortado para ${nw}×${nh}px.`);
+  };
+
+  window.edResetFiltersModal = function () {
+    const defs = [['br', 100], ['ct', 100], ['sat', 100], ['hue', 0], ['blur', 0], ['shp', 0]];
+    defs.forEach(([k, v]) => {
+      if ($('ed-flt-' + k)) $('ed-flt-' + k).value = String(v);
+      if ($('ed-flt-' + k + '-lbl')) $('ed-flt-' + k + '-lbl').textContent = String(v);
+    });
+  };
+
+  window.edOpenFiltersModal = function () {
+    const l = curLayer();
+    if (!l || l.isGroup || l.isGuide3D) {
+      if (window.setStatus) setStatus('Selecione uma camada de desenho para aplicar filtros.');
+      return;
+    }
+    window.edResetFiltersModal();
+    const ov = $('ed-filters-overlay');
+    if (ov) ov.style.display = 'flex';
+  };
+
+  window.edApplyFilters = function () {
+    const ov = $('ed-filters-overlay');
+    if (ov) ov.style.display = 'none';
+    const l = curLayer();
+    if (!l || l.isGroup || l.isGuide3D) return;
+    const br = parseFloat($('ed-flt-br')?.value || '100');
+    const ct = parseFloat($('ed-flt-ct')?.value || '100');
+    const sat = parseFloat($('ed-flt-sat')?.value || '100');
+    const hue = parseFloat($('ed-flt-hue')?.value || '0');
+    const blur = parseFloat($('ed-flt-blur')?.value || '0');
+    const shp = parseFloat($('ed-flt-shp')?.value || '0');
+    pushUndo();
+    const tmp = document.createElement('canvas');
+    tmp.width = state.w;
+    tmp.height = state.h;
+    const tctx = tmp.getContext('2d');
+    tctx.filter = `brightness(${br}%) contrast(${ct}%) saturate(${sat}%) hue-rotate(${hue}deg) blur(${blur}px)`;
+    tctx.drawImage(l.canvas, 0, 0);
+    tctx.filter = 'none';
+    if (shp > 0) {
+      const k = (shp / 100) * 0.9;
+      const src = tctx.getImageData(0, 0, state.w, state.h);
+      const dst = tctx.createImageData(state.w, state.h);
+      const s = src.data, d = dst.data, w = state.w, h = state.h;
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const i = (y * w + x) * 4;
+          if (x === 0 || y === 0 || x === w - 1 || y === h - 1) {
+            d[i] = s[i]; d[i + 1] = s[i + 1]; d[i + 2] = s[i + 2]; d[i + 3] = s[i + 3];
+            continue;
+          }
+          const up = ((y - 1) * w + x) * 4, dn = ((y + 1) * w + x) * 4;
+          const lf = (y * w + (x - 1)) * 4, rt = (y * w + (x + 1)) * 4;
+          for (let c = 0; c < 3; c++) {
+            const sharp = s[i + c] * (1 + 4 * k) - k * (s[up + c] + s[dn + c] + s[lf + c] + s[rt + c]);
+            d[i + c] = Math.max(0, Math.min(255, Math.round(sharp)));
+          }
+          d[i + 3] = s[i + 3];
+        }
+      }
+      tctx.putImageData(dst, 0, 0);
+    }
+    l.ctx.clearRect(0, 0, state.w, state.h);
+    l.ctx.drawImage(tmp, 0, 0);
+    renderLayersList();
+    renderAll();
+    if (window.setStatus) setStatus('Filtros aplicados na camada.');
+  };
+
+  function isPointInPoly(pts, px, py) {
+    let inside = false;
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+      const xi = pts[i].x, yi = pts[i].y, xj = pts[j].x, yj = pts[j].y;
+      const intersect = ((yi > py) !== (yj > py)) && (px < ((xj - xi) * (py - yi)) / ((yj - yi) || 1e-9) + xi);
+      if (intersect) inside = !inside;
+    }
+    return inside;
+  }
+
+  function isPointInSelection(px, py) {
+    if (state.selection) {
+      const s = state.selection;
+      return px >= s.x && px < s.x + s.w && py >= s.y && py < s.y + s.h;
+    }
+    if (state.polySelection && state.polySelection.length >= 3) {
+      return isPointInPoly(state.polySelection, px, py);
+    }
+    return false;
+  }
+
+  function extractSelectionRegion(allowFullLayer, keepSource) {
+    const l = curLayer();
+    if (!l || l.isGroup || l.isGuide3D) return null;
+    let bx = 0, by = 0, bw = state.w, bh = state.h;
+    if (state.selection && state.selection.w > 0 && state.selection.h > 0) {
+      bx = state.selection.x; by = state.selection.y; bw = state.selection.w; bh = state.selection.h;
+    } else if (state.polySelection && state.polySelection.length >= 3) {
+      const xs = state.polySelection.map(p => p.x), ys = state.polySelection.map(p => p.y);
+      bx = Math.max(0, Math.floor(Math.min(...xs)));
+      by = Math.max(0, Math.floor(Math.min(...ys)));
+      const ex = Math.min(state.w, Math.ceil(Math.max(...xs)) + 1);
+      const ey = Math.min(state.h, Math.ceil(Math.max(...ys)) + 1);
+      bw = Math.max(1, ex - bx); bh = Math.max(1, ey - by);
+    } else if (!allowFullLayer) {
+      return null;
+    } else {
+      const img = l.ctx.getImageData(0, 0, state.w, state.h).data;
+      let minX = state.w, minY = state.h, maxX = -1, maxY = -1;
+      for (let y = 0; y < state.h; y++) {
+        for (let x = 0; x < state.w; x++) {
+          if (img[(y * state.w + x) * 4 + 3] > 0) {
+            if (x < minX) minX = x; if (x > maxX) maxX = x;
+            if (y < minY) minY = y; if (y > maxY) maxY = y;
+          }
+        }
+      }
+      if (maxX >= minX && maxY >= minY) {
+        bx = minX; by = minY; bw = maxX - minX + 1; bh = maxY - minY + 1;
+      }
+    }
+    const tmp = document.createElement('canvas');
+    tmp.width = bw; tmp.height = bh;
+    const tctx = tmp.getContext('2d');
+    if (state.polySelection && state.polySelection.length >= 3) {
+      tctx.save();
+      tctx.beginPath();
+      state.polySelection.forEach((p, k) => {
+        if (k === 0) tctx.moveTo(p.x - bx, p.y - by); else tctx.lineTo(p.x - bx, p.y - by);
+      });
+      tctx.closePath();
+      tctx.clip();
+      tctx.drawImage(l.canvas, bx, by, bw, bh, 0, 0, bw, bh);
+      tctx.restore();
+      if (!keepSource) {
+        l.ctx.save();
+        l.ctx.beginPath();
+        state.polySelection.forEach((p, k) => {
+          if (k === 0) l.ctx.moveTo(p.x, p.y); else l.ctx.lineTo(p.x, p.y);
+        });
+        l.ctx.closePath();
+        l.ctx.clip();
+        l.ctx.clearRect(0, 0, state.w, state.h);
+        l.ctx.restore();
+      }
+    } else {
+      tctx.drawImage(l.canvas, bx, by, bw, bh, 0, 0, bw, bh);
+      if (!keepSource) l.ctx.clearRect(bx, by, bw, bh);
+    }
+    return { canvas: tmp, bx, by, bw, bh };
+  }
+
+  function commitFloatingSel() {
+    if (!state.floatingSel) return;
+    const l = curLayer();
+    if (l && !l.isGroup && !l.isGuide3D) {
+      pushUndo();
+      l.ctx.drawImage(state.floatingSel.canvas, state.floatingSel.x, state.floatingSel.y);
+      renderLayersList();
+    }
+    state.floatingSel = null;
+  }
+
+  function startSelectionDrag(pt) {
+    if (state.floatingSel) {
+      state.selDrag = {
+        startPt: pt,
+        origX: state.floatingSel.x,
+        origY: state.floatingSel.y,
+        dx: 0,
+        dy: 0,
+        canvas: state.floatingSel.canvas,
+        isFloating: true,
+        origSel: state.selection ? { ...state.selection } : null,
+        origPoly: null,
+      };
+      renderAll();
+      return true;
+    }
+    pushUndo();
+    const reg = extractSelectionRegion(false, false);
+    if (!reg) return false;
+    state.selDrag = {
+      startPt: pt,
+      origX: reg.bx,
+      origY: reg.by,
+      dx: 0,
+      dy: 0,
+      canvas: reg.canvas,
+      origSel: state.selection ? { ...state.selection } : null,
+      origPoly: state.polySelection ? state.polySelection.map(p => ({ ...p })) : null,
+    };
+    renderAll();
+    return true;
+  }
+
+  function tfBoxToCorners(ft) {
+    const cx = ft.x + ft.w / 2, cy = ft.y + ft.h / 2;
+    const rad = ((ft.angle || 0) * Math.PI) / 180;
+    const cos = Math.cos(rad), sin = Math.sin(rad);
+    const rotPt = (lx, ly) => ({ x: cx + lx * cos - ly * sin, y: cy + lx * sin + ly * cos });
+    const hw = ft.w / 2, hh = ft.h / 2;
+    return [rotPt(-hw, -hh), rotPt(hw, -hh), rotPt(hw, hh), rotPt(-hw, hh)];
+  }
+
+  function drawTriAffine(ctx, src, sx0, sy0, sx1, sy1, sx2, sy2, dx0, dy0, dx1, dy1, dx2, dy2) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(dx0, dy0); ctx.lineTo(dx1, dy1); ctx.lineTo(dx2, dy2);
+    ctx.closePath();
+    ctx.clip();
+    const denom = (sx0 - sx2) * (sy1 - sy2) - (sx1 - sx2) * (sy0 - sy2);
+    if (Math.abs(denom) > 1e-6) {
+      const m11 = ((dx0 - dx2) * (sy1 - sy2) - (dx1 - dx2) * (sy0 - sy2)) / denom;
+      const m12 = ((dx1 - dx2) * (sx0 - sx2) - (dx0 - dx2) * (sx1 - sx2)) / denom;
+      const m21 = ((dy0 - dy2) * (sy1 - sy2) - (dy1 - dy2) * (sy0 - sy2)) / denom;
+      const m22 = ((dy1 - dy2) * (sx0 - sx2) - (dy0 - dy2) * (sx1 - sx2)) / denom;
+      const dx = dx2 - m11 * sx2 - m12 * sy2;
+      const dy = dy2 - m21 * sx2 - m22 * sy2;
+      ctx.transform(m11, m21, m12, m22, dx, dy);
+      ctx.drawImage(src, 0, 0);
+    }
+    ctx.restore();
+  }
+
+  function drawWarpQuad(ctx, src, corners, gridN) {
+    const N = gridN || 8;
+    const sw = src.width, sh = src.height;
+    const bilerp = (u, v) => {
+      const x = (1 - u) * (1 - v) * corners[0].x + u * (1 - v) * corners[1].x + u * v * corners[2].x + (1 - u) * v * corners[3].x;
+      const y = (1 - u) * (1 - v) * corners[0].y + u * (1 - v) * corners[1].y + u * v * corners[2].y + (1 - u) * v * corners[3].y;
+      return { x, y };
+    };
+    for (let iy = 0; iy < N; iy++) {
+      const v0 = iy / N, v1 = (iy + 1) / N;
+      for (let ix = 0; ix < N; ix++) {
+        const u0 = ix / N, u1 = (ix + 1) / N;
+        const p00 = bilerp(u0, v0), p10 = bilerp(u1, v0), p11 = bilerp(u1, v1), p01 = bilerp(u0, v1);
+        const sx0 = u0 * sw, sx1 = u1 * sw, sy0 = v0 * sh, sy1 = v1 * sh;
+        drawTriAffine(ctx, src, sx0, sy0, sx1, sy0, sx1, sy1, p00.x, p00.y, p10.x, p10.y, p11.x, p11.y);
+        drawTriAffine(ctx, src, sx0, sy0, sx1, sy1, sx0, sy1, p00.x, p00.y, p11.x, p11.y, p01.x, p01.y);
+      }
+    }
+  }
+
+  function renderFreeTransformPreview(ctx, ox, oy) {
+    const ft = state.freeTransform;
+    if (!ft) return;
+    ctx.save();
+    ctx.imageSmoothingEnabled = state.zoom < 4;
+    if (ft.mode === 'distort') {
+      const sc = ft.corners.map(c => ({ x: ox + c.x * state.zoom, y: oy + c.y * state.zoom }));
+      drawWarpQuad(ctx, ft.canvas, sc, 8);
+    } else {
+      const cx = ox + (ft.x + ft.w / 2) * state.zoom;
+      const cy = oy + (ft.y + ft.h / 2) * state.zoom;
+      ctx.translate(cx, cy);
+      ctx.rotate(((ft.angle || 0) * Math.PI) / 180);
+      ctx.drawImage(ft.canvas, (-ft.w / 2) * state.zoom, (-ft.h / 2) * state.zoom, ft.w * state.zoom, ft.h * state.zoom);
+    }
+    ctx.restore();
+  }
+
+  function getFtHandles(ft, ox, oy) {
+    if (ft.mode === 'distort') {
+      return ft.corners.map((c, idx) => ({ id: 'c' + idx, sx: ox + c.x * state.zoom, sy: oy + c.y * state.zoom }));
+    }
+    const cs = tfBoxToCorners(ft).map(c => ({ x: ox + c.x * state.zoom, y: oy + c.y * state.zoom }));
+    const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+    const tm = mid(cs[0], cs[1]);
+    const rad = ((ft.angle || 0) * Math.PI) / 180;
+    return [
+      { id: 'tl', sx: cs[0].x, sy: cs[0].y },
+      { id: 'tr', sx: cs[1].x, sy: cs[1].y },
+      { id: 'br', sx: cs[2].x, sy: cs[2].y },
+      { id: 'bl', sx: cs[3].x, sy: cs[3].y },
+      { id: 't', sx: tm.x, sy: tm.y },
+      { id: 'r', sx: mid(cs[1], cs[2]).x, sy: mid(cs[1], cs[2]).y },
+      { id: 'b', sx: mid(cs[2], cs[3]).x, sy: mid(cs[2], cs[3]).y },
+      { id: 'l', sx: mid(cs[3], cs[0]).x, sy: mid(cs[3], cs[0]).y },
+      { id: 'rot', sx: tm.x + Math.sin(rad) * 24, sy: tm.y - Math.cos(rad) * 24 },
+    ];
+  }
+
+  function renderFreeTransformHandles(ctx, ox, oy) {
+    const ft = state.freeTransform;
+    if (!ft) return;
+    const cs = (ft.mode === 'distort' ? ft.corners : tfBoxToCorners(ft)).map(c => ({ x: ox + c.x * state.zoom, y: oy + c.y * state.zoom }));
+    ctx.save();
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    cs.forEach((c, i) => { if (i === 0) ctx.moveTo(c.x, c.y); else ctx.lineTo(c.x, c.y); });
+    ctx.closePath();
+    ctx.stroke();
+    ctx.setLineDash([]);
+    const hs = getFtHandles(ft, ox, oy);
+    if (ft.mode === 'box') {
+      const t = hs.find(h => h.id === 't'), r = hs.find(h => h.id === 'rot');
+      if (t && r) { ctx.beginPath(); ctx.moveTo(t.sx, t.sy); ctx.lineTo(r.sx, r.sy); ctx.stroke(); }
+    }
+    hs.forEach(h => {
+      ctx.fillStyle = h.id === 'rot' ? '#f59e0b' : (ft.mode === 'distort' ? '#38bdf8' : '#ffffff');
+      ctx.strokeStyle = '#0f172a';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      if (h.id === 'rot') ctx.arc(h.sx, h.sy, 6, 0, Math.PI * 2);
+      else ctx.rect(h.sx - 5, h.sy - 5, 10, 10);
+      ctx.fill();
+      ctx.stroke();
+    });
+    ctx.restore();
+  }
+
+  function handleFreeTransformDown(pt) {
+    const ft = state.freeTransform;
+    if (!ft) return false;
+    const ox = state.panX, oy = state.panY;
+    const hs = getFtHandles(ft, ox, oy);
+    const hit = hs.find(h => Math.hypot(pt.sx - h.sx, pt.sy - h.sy) <= 11);
+    if (hit) {
+      ft.drag = {
+        handle: hit.id,
+        startPt: pt,
+        orig: { x: ft.x, y: ft.y, w: ft.w, h: ft.h, angle: ft.angle, corners: ft.corners.map(c => ({ ...c })) },
+      };
+      return true;
+    }
+    const poly = ft.mode === 'distort' ? ft.corners : tfBoxToCorners(ft);
+    if (isPointInPoly(poly, pt.x, pt.y)) {
+      ft.drag = {
+        handle: 'move',
+        startPt: pt,
+        orig: { x: ft.x, y: ft.y, w: ft.w, h: ft.h, angle: ft.angle, corners: ft.corners.map(c => ({ ...c })) },
+      };
+      return true;
+    }
+    return false;
+  }
+
+  function handleFreeTransformMove(pt) {
+    const ft = state.freeTransform;
+    if (!ft || !ft.drag) return;
+    const o = ft.drag.orig;
+    const dx = pt.x - ft.drag.startPt.x;
+    const dy = pt.y - ft.drag.startPt.y;
+    const h = ft.drag.handle;
+    if (h === 'move') {
+      ft.x = o.x + dx; ft.y = o.y + dy;
+      ft.corners = o.corners.map(c => ({ x: c.x + dx, y: c.y + dy }));
+    } else if (ft.mode === 'distort' && h.startsWith('c')) {
+      const idx = parseInt(h.slice(1), 10);
+      ft.corners[idx] = { x: o.corners[idx].x + dx, y: o.corners[idx].y + dy };
+    } else if (h === 'rot') {
+      const cx = o.x + o.w / 2, cy = o.y + o.h / 2;
+      ft.angle = Math.round((Math.atan2(pt.y - cy, pt.x - cx) * 180) / Math.PI + 90);
+      if ($('ed-tf-angle')) $('ed-tf-angle').value = String(ft.angle);
+      ft.corners = tfBoxToCorners(ft);
+    } else {
+      let nx = o.x, ny = o.y, nw = o.w, nh = o.h;
+      if (h.includes('l')) { nx = Math.min(o.x + o.w - 2, o.x + dx); nw = o.w - (nx - o.x); }
+      if (h.includes('r')) { nw = Math.max(2, o.w + dx); }
+      if (h.includes('t')) { ny = Math.min(o.y + o.h - 2, o.y + dy); nh = o.h - (ny - o.y); }
+      if (h.includes('b')) { nh = Math.max(2, o.h + dy); }
+      ft.x = nx; ft.y = ny; ft.w = nw; ft.h = nh;
+      ft.corners = tfBoxToCorners(ft);
+    }
+    renderAll();
+  }
+
+  window.edStartFreeTransform = function () {
+    if (state.pendingShape) edAnchorShape();
+    if (state.freeTransform) return;
+    let reg = null;
+    if (state.floatingSel) {
+      reg = {
+        canvas: state.floatingSel.canvas,
+        bx: state.floatingSel.x,
+        by: state.floatingSel.y,
+        bw: state.floatingSel.canvas.width,
+        bh: state.floatingSel.canvas.height,
+      };
+      state.floatingSel = null;
+    } else {
+      pushUndo();
+      reg = extractSelectionRegion(true, false);
+    }
+    if (!reg) {
+      if (window.setStatus) setStatus('Selecione uma camada de desenho para transformar.');
+      return;
+    }
+    state.selection = null;
+    state.polySelection = null;
+    state.freeTransform = {
+      canvas: reg.canvas,
+      bx: reg.bx,
+      by: reg.by,
+      bw: reg.bw,
+      bh: reg.bh,
+      mode: 'box',
+      x: reg.bx,
+      y: reg.by,
+      w: reg.bw,
+      h: reg.bh,
+      angle: 0,
+      corners: [
+        { x: reg.bx, y: reg.by },
+        { x: reg.bx + reg.bw, y: reg.by },
+        { x: reg.bx + reg.bw, y: reg.by + reg.bh },
+        { x: reg.bx, y: reg.by + reg.bh },
+      ],
+      drag: null,
+    };
+    const bar = $('ed-transform-bar');
+    if (bar) bar.style.display = 'flex';
+    if ($('ed-tf-mode')) $('ed-tf-mode').value = 'box';
+    if ($('ed-tf-angle')) $('ed-tf-angle').value = '0';
+    if ($('ed-tf-ang-wrap')) $('ed-tf-ang-wrap').style.display = '';
+    renderAll();
+    if (window.setStatus) setStatus('Transformação Livre: arraste alças, troque para Distorção Livre (4 cantos) ou Enter para aplicar.');
+  };
+
+  window.edSetTransformMode = function (mode) {
+    const ft = state.freeTransform;
+    if (!ft) return;
+    if (mode === 'distort' && ft.mode !== 'distort') ft.corners = tfBoxToCorners(ft);
+    ft.mode = mode === 'distort' ? 'distort' : 'box';
+    if ($('ed-tf-ang-wrap')) $('ed-tf-ang-wrap').style.display = ft.mode === 'distort' ? 'none' : '';
+    renderAll();
+  };
+
+  window.edSetTransformAngle = function (deg) {
+    const ft = state.freeTransform;
+    if (!ft) return;
+    ft.angle = Number(deg) || 0;
+    ft.corners = tfBoxToCorners(ft);
+    renderAll();
+  };
+
+  window.edCommitFreeTransform = function () {
+    const ft = state.freeTransform;
+    if (!ft) return;
+    const l = curLayer();
+    if (l) {
+      l.ctx.save();
+      l.ctx.imageSmoothingEnabled = ft.mode === 'distort' || Math.abs(ft.angle) > 0.1;
+      if (ft.mode === 'distort') {
+        drawWarpQuad(l.ctx, ft.canvas, ft.corners, 12);
+      } else {
+        const cx = ft.x + ft.w / 2, cy = ft.y + ft.h / 2;
+        l.ctx.translate(cx, cy);
+        l.ctx.rotate(((ft.angle || 0) * Math.PI) / 180);
+        l.ctx.drawImage(ft.canvas, -ft.w / 2, -ft.h / 2, ft.w, ft.h);
+      }
+      l.ctx.restore();
+    }
+    state.freeTransform = null;
+    if ($('ed-transform-bar')) $('ed-transform-bar').style.display = 'none';
+    renderLayersList();
+    renderAll();
+    if (window.setStatus) setStatus('Transformação aplicada na camada.');
+  };
+
+  window.edCancelFreeTransform = function () {
+    const ft = state.freeTransform;
+    if (!ft) return;
+    const l = curLayer();
+    if (l) l.ctx.drawImage(ft.canvas, ft.bx, ft.by);
+    state.freeTransform = null;
+    if ($('ed-transform-bar')) $('ed-transform-bar').style.display = 'none';
+    renderAll();
+    if (window.setStatus) setStatus('Transformação cancelada.');
+  };
+
+  window.edCopySelection = function () {
+    if (state.floatingSel) {
+      const c = document.createElement('canvas');
+      c.width = state.floatingSel.canvas.width;
+      c.height = state.floatingSel.canvas.height;
+      c.getContext('2d').drawImage(state.floatingSel.canvas, 0, 0);
+      const ts = Date.now();
+      state.clipboard = { canvas: c, bx: state.floatingSel.x, by: state.floatingSel.y, bw: c.width, bh: c.height, ts };
+      window.btSharedClipboard = { kind: 'image', dataUrl: c.toDataURL('image/png'), width: c.width, height: c.height, bx: state.floatingSel.x, by: state.floatingSel.y, ts };
+      if (window.setStatus) setStatus('Seleção flutuante copiada (Ctrl+C).');
+      return;
+    }
+    const reg = extractSelectionRegion(true, true);
+    if (!reg) return;
+    reg.ts = Date.now();
+    state.clipboard = reg;
+    window.btSharedClipboard = { kind: 'image', dataUrl: reg.canvas.toDataURL('image/png'), width: reg.bw, height: reg.bh, bx: reg.bx, by: reg.by, ts: reg.ts };
+    if (navigator.clipboard && navigator.clipboard.write && window.ClipboardItem) {
+      reg.canvas.toBlob(b => {
+        if (b) navigator.clipboard.write([new ClipboardItem({ 'image/png': b })]).catch(() => {});
+      });
+    }
+    if (window.setStatus) setStatus(`Copiado ${reg.bw}×${reg.bh}px (Ctrl+C).`);
+  };
+
+  window.edCutSelection = function () {
+    if (state.floatingSel) {
+      window.edCopySelection();
+      state.floatingSel = null;
+      state.selection = null;
+      state.polySelection = null;
+      renderAll();
+      if (window.setStatus) setStatus('Recortado para a área de transferência (Ctrl+X).');
+      return;
+    }
+    pushUndo();
+    const reg = extractSelectionRegion(true, false);
+    if (!reg) return;
+    reg.ts = Date.now();
+    state.clipboard = reg;
+    window.btSharedClipboard = { kind: 'image', dataUrl: reg.canvas.toDataURL('image/png'), width: reg.bw, height: reg.bh, bx: reg.bx, by: reg.by, ts: reg.ts };
+    state.selection = null;
+    state.polySelection = null;
+    renderLayersList();
+    renderAll();
+    if (window.setStatus) setStatus(`Cortado ${reg.bw}×${reg.bh}px (Ctrl+X).`);
+  };
+
+  function placeFloatingPaste(srcCanvas, bx, by) {
+    commitFloatingSel();
+    const c = document.createElement('canvas');
+    c.width = srcCanvas.width;
+    c.height = srcCanvas.height;
+    c.getContext('2d').drawImage(srcCanvas, 0, 0);
+    const px = Math.max(0, Math.min(Math.max(0, state.w - c.width), bx != null ? bx : Math.round((state.w - c.width) / 2)));
+    const py = Math.max(0, Math.min(Math.max(0, state.h - c.height), by != null ? by : Math.round((state.h - c.height) / 2)));
+    state.floatingSel = { canvas: c, x: px, y: py };
+    state.polySelection = null;
+    state.selection = { x: px, y: py, w: c.width, h: c.height };
+    if (state.tool !== 'select' && state.tool !== 'pan') window.edSetTool('select');
+    renderAll();
+    if (window.setStatus) setStatus(`Colado (${c.width}×${c.height}px) — arraste, use Ctrl+T ou Enter para fixar.`);
+  }
+
+  window.edPasteSelection = async function () {
+    const shared = window.btSharedClipboard;
+    if (shared && shared.kind === 'image' && shared.dataUrl && (!state.clipboard || (shared.ts || 0) > (state.clipboard.ts || 0))) {
+      const im = new Image();
+      im.onload = () => {
+        const c = document.createElement('canvas');
+        c.width = im.naturalWidth; c.height = im.naturalHeight;
+        c.getContext('2d').drawImage(im, 0, 0);
+        placeFloatingPaste(c, shared.bx, shared.by);
+      };
+      im.src = shared.dataUrl;
+      return;
+    }
+    if (state.clipboard && state.clipboard.canvas) {
+      placeFloatingPaste(state.clipboard.canvas, state.clipboard.bx, state.clipboard.by);
+      return;
+    }
+    if (navigator.clipboard && navigator.clipboard.read) {
+      try {
+        const items = await navigator.clipboard.read();
+        for (const item of items) {
+          const imgType = item.types.find(t => t.startsWith('image/'));
+          if (imgType) {
+            const blob = await item.getType(imgType);
+            const url = URL.createObjectURL(blob);
+            const im = new Image();
+            im.onload = () => {
+              const c = document.createElement('canvas');
+              c.width = im.naturalWidth; c.height = im.naturalHeight;
+              c.getContext('2d').drawImage(im, 0, 0);
+              URL.revokeObjectURL(url);
+              placeFloatingPaste(c, 0, 0);
+            };
+            im.src = url;
+            return;
+          }
+        }
+      } catch (e) { /* clipboard permission denied or empty */ }
+    }
+    if (window.setStatus) setStatus('Nada copiado para colar.');
   };
 })();

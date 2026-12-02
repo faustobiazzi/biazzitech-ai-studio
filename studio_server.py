@@ -179,6 +179,7 @@ load_env = router.load_env  # um só leitor de ~/.env
 
 UI_FILES = {"studio.css": "text/css; charset=utf-8", "studio.js": "application/javascript; charset=utf-8",
             "guide_3d.js": "application/javascript; charset=utf-8",
+            "icon_pack.js": "application/javascript; charset=utf-8",
             "pixel_editor.js": "application/javascript; charset=utf-8",
             "spritesheet_studio.js": "application/javascript; charset=utf-8",
             "lore_studio.js": "application/javascript; charset=utf-8",
@@ -850,8 +851,12 @@ class StudioHandler(BaseHTTPRequestHandler):
         return [p for p in access.PERMISSIONS if access.decide(p, self._is_local(), user)[0]]
 
     def log_message(self, fmt, *args):
-        # Mantém log limpo sem poluir excessivamente
-        sys.stderr.write(f"[Studio {self.server.server_port}] {fmt % args}\n")
+        msg = fmt % args
+        if not globals().get("MONITOR_NETWORK", False):
+            # Silencia requisições normais (200/304); registra apenas erros 4xx/5xx
+            if any(f" {code} " in msg for code in (" 200 ", " 201 ", " 204 ", " 304 ")):
+                return
+        sys.stderr.write(f"[Studio {self.server.server_port}] {msg}\n")
 
     def _set_cors(self):
         """CORS só para a própria origem/localhost/editor: um site qualquer aberto no navegador
@@ -1203,6 +1208,10 @@ class StudioHandler(BaseHTTPRequestHandler):
             self._send_json(200, _local_tools_status())
             return
 
+        if parsed_path == "/api/config/console-log":
+            self._send_json(200, {"ok": True, "monitor_network": bool(globals().get("MONITOR_NETWORK", False))})
+            return
+
         if parsed_path == "/api/video/rigs":
             if not self._guard("imagens"):
                 return
@@ -1338,6 +1347,18 @@ class StudioHandler(BaseHTTPRequestHandler):
             target_key = "__global__" if (req.get("global_default") and (self._is_admin() or is_loc)) else (user["name"] if user else "local")
             prefs = conversations.set_prefs(target_key, start_tab=st)
             self._send_json(200, {"ok": True, "start_tab": prefs.get("start_tab", ""), "global": target_key == "__global__"})
+            return
+
+        if parsed_path == "/api/config/console-log":
+            if not self._is_local() and not self._is_admin():
+                self._send_json(403, {"ok": False, "message": "Acesso negado."})
+                return
+            try:
+                req = json.loads(body.decode("utf-8") or "{}")
+            except Exception:
+                req = {}
+            globals()["MONITOR_NETWORK"] = bool(req.get("monitor_network"))
+            self._send_json(200, {"ok": True, "monitor_network": globals()["MONITOR_NETWORK"]})
             return
 
         if parsed_path.startswith("/api/access/"):
@@ -2167,17 +2188,25 @@ class StudioHandler(BaseHTTPRequestHandler):
                 return
             req = self._read_json(body)
             mode = req.get("mode") or "open"
-            import tkinter as tk
-            from tkinter import filedialog
-            root = tk.Tk()
-            root.withdraw()
-            root.attributes("-topmost", True)
-            if mode == "save":
-                p = filedialog.asksaveasfilename(defaultextension=".docx", filetypes=[("Word DOCX", "*.docx")], title="Salvar documento .docx (cria .studio.json anexo)")
-            else:
-                p = filedialog.askopenfilename(filetypes=[("Word DOCX", "*.docx")], title="Abrir documento .docx")
-            root.destroy()
-            self._send_json(200, {"ok": True, "path": p or ""})
+            tk_fn = "asksaveasfilename" if mode == "save" else "askopenfilename"
+            tk_title = "Salvar documento .docx (cria .studio.json anexo)" if mode == "save" else "Abrir documento .docx"
+            tk_extra = 'defaultextension=".docx", ' if mode == "save" else ""
+            tk_script = (
+                "import tkinter as tk\n"
+                "from tkinter import filedialog\n"
+                "r = tk.Tk(); r.withdraw(); r.attributes('-topmost', True)\n"
+                f"p = filedialog.{tk_fn}({tk_extra}filetypes=[('Word DOCX', '*.docx')], title={tk_title!r})\n"
+                "r.destroy(); print(p or '')\n"
+            )
+            p = ""
+            try:
+                import subprocess
+                res = subprocess.run([sys.executable, "-c", tk_script], capture_output=True, text=True, timeout=120)
+                p = (res.stdout or "").strip().splitlines()[-1] if (res.stdout or "").strip() else ""
+            except Exception as e:
+                self._send_json(500, {"ok": False, "message": f"Falha no seletor de arquivo: {e}"})
+                return
+            self._send_json(200, {"ok": True, "path": p})
             return
 
         if parsed_path == "/api/lore/universes":

@@ -27,7 +27,26 @@ R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 WP_NS = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
 A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
 PIC_NS = "http://schemas.openxmlformats.org/drawingml/2006/picture"
+VML_NS = "urn:schemas-microsoft-com:vml"
+MC_NS = "http://schemas.openxmlformats.org/markup-compatibility/2006"
 REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
+
+_WORD_HL_MAP = {
+    "yellow": "#fff59d",
+    "green": "#a7f3d0",
+    "cyan": "#a5f3fc",
+    "magenta": "#f5d0fe",
+    "blue": "#bfdbfe",
+    "red": "#fecaca",
+    "darkBlue": "#93c5fd",
+    "darkCyan": "#67e8f9",
+    "darkGreen": "#86efac",
+    "darkMagenta": "#e9d5ff",
+    "darkRed": "#fca5a5",
+    "darkYellow": "#fde047",
+    "darkGray": "#d1d5db",
+    "lightGray": "#e5e7eb",
+}
 
 PAGE_SIZES = {
     "A4": (595, 842),      # pontos (72 dpi): 210x297mm
@@ -87,9 +106,31 @@ def _qn(ns, tag):
     return f"{{{ns}}}{tag}"
 
 
+def _iter_runs_direct(el):
+    """Percorre w:r dentro de p_el, hyperlink, ins e smartTag, ignorando txbxContent e mc:Fallback."""
+    for ch in el:
+        tag = ch.tag.split("}")[-1]
+        if tag == "r":
+            yield ch
+        elif tag in ("hyperlink", "smartTag", "ins", "sdt", "sdtContent", "fldSimple"):
+            yield from _iter_runs_direct(ch)
+        elif tag == "AlternateContent":
+            choice = ch.find(_qn(MC_NS, "Choice"))
+            if choice is not None:
+                yield from _iter_runs_direct(choice)
+
+
+def _rpr_flag(rpr, tag):
+    el = rpr.find(_qn(W_NS, tag))
+    if el is None:
+        return False
+    val = (el.get(_qn(W_NS, "val")) or "1").strip().lower()
+    return val not in ("0", "false", "off", "none")
+
+
 def _extract_runs(p_el):
     runs = []
-    for r in p_el.findall(_qn(W_NS, "r")):
+    for r in _iter_runs_direct(p_el):
         parts = []
         for ch in r:
             ctag = ch.tag.split("}")[-1]
@@ -97,6 +138,12 @@ def _extract_runs(p_el):
                 parts.append(ch.text or "")
             elif ctag == "tab":
                 parts.append("\t")
+            elif ctag == "sym":
+                parts.append(ch.get(_qn(W_NS, "char")) or "")
+            elif ctag == "noBreakHyphen":
+                parts.append("-")
+            elif ctag == "softHyphen":
+                parts.append("")
             elif ctag == "br":
                 if ch.get(_qn(W_NS, "type")) == "page":
                     if parts:
@@ -112,19 +159,36 @@ def _extract_runs(p_el):
         if not txt:
             continue
         rpr = r.find(_qn(W_NS, "rPr"))
-        bold = rpr is not None and rpr.find(_qn(W_NS, "b")) is not None
-        italic = rpr is not None and rpr.find(_qn(W_NS, "i")) is not None
-        underline = rpr is not None and rpr.find(_qn(W_NS, "u")) is not None
+        bold = rpr is not None and _rpr_flag(rpr, "b")
+        italic = rpr is not None and _rpr_flag(rpr, "i")
+        underline = rpr is not None and _rpr_flag(rpr, "u")
         font = ""
         size = 0
+        color = ""
+        highlight = ""
         if rpr is not None:
             rf = rpr.find(_qn(W_NS, "rFonts"))
             if rf is not None:
-                font = rf.get(_qn(W_NS, "ascii")) or ""
+                font = rf.get(_qn(W_NS, "ascii")) or rf.get(_qn(W_NS, "hAnsi")) or ""
             sz = rpr.find(_qn(W_NS, "sz"))
             if sz is not None and (sz.get(_qn(W_NS, "val")) or "").isdigit():
                 size = int(sz.get(_qn(W_NS, "val"))) // 2
-        runs.append({"text": txt, "bold": bold, "italic": italic, "underline": underline, "font": font, "size": size})
+            col_el = rpr.find(_qn(W_NS, "color"))
+            if col_el is not None:
+                cval = (col_el.get(_qn(W_NS, "val")) or "").strip()
+                if re.match(r"^[0-9a-fA-F]{6}$", cval) and cval.lower() != "000000":
+                    color = "#" + cval.lower()
+            hl_el = rpr.find(_qn(W_NS, "highlight"))
+            if hl_el is not None:
+                hval = (hl_el.get(_qn(W_NS, "val")) or "").strip()
+                if hval in _WORD_HL_MAP:
+                    highlight = _WORD_HL_MAP[hval]
+        run_obj = {"text": txt, "bold": bold, "italic": italic, "underline": underline, "font": font, "size": size}
+        if color:
+            run_obj["color"] = color
+        if highlight:
+            run_obj["highlight"] = highlight
+        runs.append(run_obj)
     return runs
 
 
@@ -267,6 +331,9 @@ def read_docx(raw_bytes):
                 ppr = p.find(_qn(W_NS, "pPr"))
                 align = "left"
                 style_val = ""
+                list_type = ""
+                indent = 0
+                line_height = 0
                 if ppr is not None:
                     jc = ppr.find(_qn(W_NS, "jc"))
                     if jc is not None:
@@ -275,10 +342,33 @@ def read_docx(raw_bytes):
                     ps = ppr.find(_qn(W_NS, "pStyle"))
                     if ps is not None:
                         style_val = (ps.get(_qn(W_NS, "val")) or "").lower()
+                    num_pr = ppr.find(_qn(W_NS, "numPr"))
+                    if num_pr is not None:
+                        list_type = "ordered" if ("num" in style_val or "lista" in style_val) else "bullet"
+                    ind_el = ppr.find(_qn(W_NS, "ind"))
+                    if ind_el is not None:
+                        l_tw = ind_el.get(_qn(W_NS, "left")) or ind_el.get(_qn(W_NS, "start")) or "0"
+                        if l_tw.lstrip("-").isdigit():
+                            indent = max(0, min(6, round(int(l_tw) / 720)))
+                    sp_el = ppr.find(_qn(W_NS, "spacing"))
+                    if sp_el is not None:
+                        ln_v = sp_el.get(_qn(W_NS, "line")) or ""
+                        if ln_v.isdigit() and int(ln_v) > 0:
+                            line_height = round(max(1.0, min(3.0, int(ln_v) / 240.0)), 2)
 
-                # Imagens embutidas (inline ou anchor estilo Word)
+                # Imagens embutidas (inline, anchor ou VML/moldura estilo Word)
                 drawings = list(p.iter(_qn(W_NS, "drawing")))
                 blips = list(p.iter(_qn(A_NS, "blip")))
+                vml_imgs = list(p.iter(_qn(VML_NS, "imagedata")))
+                seen_rids = set()
+
+                def _resolve_media(rid):
+                    target = (rels.get(rid, "") or "").replace("\\", "/").lstrip("/")
+                    if target.startswith("../"):
+                        target = target[3:]
+                    if not target:
+                        return ""
+                    return target if target.startswith("word/") else f"word/{target}"
                 if drawings:
                     for dr in drawings:
                         anchor = dr.find(_qn(WP_NS, "anchor"))
@@ -297,13 +387,16 @@ def read_docx(raw_bytes):
                         y_px = None
                         if anchor is not None:
                             behind = anchor.get("behindDoc") == "1"
+                            has_tight = anchor.find(_qn(WP_NS, "wrapTight")) is not None or anchor.find(_qn(WP_NS, "wrapThrough")) is not None
                             has_sq = any(anchor.find(_qn(WP_NS, t)) is not None for t in ("wrapSquare", "wrapTight", "wrapThrough"))
                             has_none = anchor.find(_qn(WP_NS, "wrapNone")) is not None
                             pos_h = anchor.find(_qn(WP_NS, "positionH"))
                             pos_v = anchor.find(_qn(WP_NS, "positionV"))
                             if has_sq:
                                 h_al = pos_h.find(_qn(WP_NS, "align")) if pos_h is not None else None
-                                if h_al is not None and (h_al.text or "").strip():
+                                if has_tight:
+                                    wrap_mode = "tight"
+                                elif h_al is not None and (h_al.text or "").strip():
                                     wrap_mode = "square-right" if (h_al.text or "").strip().lower() == "right" else "square-left"
                                 else:
                                     off_h = pos_h.find(_qn(WP_NS, "posOffset")) if pos_h is not None else None
@@ -327,8 +420,9 @@ def read_docx(raw_bytes):
                                     y_px = 40
                         for bl in dr.iter(_qn(A_NS, "blip")):
                             rid = bl.get(_qn(R_NS, "embed"))
-                            target = rels.get(rid, "")
-                            media_path = target if target.startswith("word/") else f"word/{target.lstrip('/')}"
+                            if rid:
+                                seen_rids.add(rid)
+                            media_path = _resolve_media(rid)
                             if media_path in zf.namelist():
                                 img_bytes = zf.read(media_path)
                                 ext = os.path.splitext(media_path)[1].lower().lstrip(".") or "png"
@@ -350,8 +444,9 @@ def read_docx(raw_bytes):
                 elif blips:
                     for bl in blips:
                         rid = bl.get(_qn(R_NS, "embed"))
-                        target = rels.get(rid, "")
-                        media_path = target if target.startswith("word/") else f"word/{target.lstrip('/')}"
+                        if rid:
+                            seen_rids.add(rid)
+                        media_path = _resolve_media(rid)
                         if media_path in zf.namelist():
                             img_bytes = zf.read(media_path)
                             ext = os.path.splitext(media_path)[1].lower().lstrip(".") or "png"
@@ -366,13 +461,33 @@ def read_docx(raw_bytes):
                                 "data_url": f"data:image/{ext};base64,{b64}",
                             })
 
+                for vi in vml_imgs:
+                    rid = vi.get(_qn(R_NS, "id")) or vi.get("r:id") or ""
+                    if not rid or rid in seen_rids:
+                        continue
+                    seen_rids.add(rid)
+                    media_path = _resolve_media(rid)
+                    if media_path in zf.namelist():
+                        img_bytes = zf.read(media_path)
+                        ext = os.path.splitext(media_path)[1].lower().lstrip(".") or "png"
+                        if ext == "jpg":
+                            ext = "jpeg"
+                        b64 = base64.b64encode(img_bytes).decode("ascii")
+                        blocks.append({
+                            "type": "image",
+                            "align": align,
+                            "width_pct": 65,
+                            "wrap": "top-bottom",
+                            "data_url": f"data:image/{ext};base64,{b64}",
+                        })
+
                 runs = _extract_runs(p)
                 if any(r.get("pagebreak") for r in runs):
                     blocks.append({"type": "pagebreak"})
                     runs = [r for r in runs if not r.get("pagebreak")]
                 text = "".join(r.get("text", "") for r in runs)
                 has_sect = ppr is not None and ppr.find(_qn(W_NS, "sectPr")) is not None
-                if not text and not blips:
+                if not text and not blips and not vml_imgs:
                     if has_sect:
                         nxt_orient = sec_orients[sec_idx + 1] if (sec_idx + 1) < len(sec_orients) else page_orientation
                         sec_idx += 1
@@ -389,7 +504,20 @@ def read_docx(raw_bytes):
                     tlvl = int(m.group(1)) if m else 1
                     blocks.append({"type": "paragraph", "align": align, "toc_level": tlvl, "runs": runs})
                 elif text:
-                    blocks.append({"type": "paragraph", "align": align, "runs": runs})
+                    p_blk = {"type": "paragraph", "align": align, "runs": runs}
+                    if list_type:
+                        p_blk["list_type"] = list_type
+                    if indent:
+                        p_blk["indent"] = indent
+                    if line_height:
+                        p_blk["line_height"] = line_height
+                    blocks.append(p_blk)
+                for tb in p.iter(_qn(W_NS, "txbxContent")):
+                    for tbp in tb.findall(_qn(W_NS, "p")):
+                        tbr = _extract_runs(tbp)
+                        tbt = "".join(r.get("text", "") for r in tbr).strip()
+                        if tbt:
+                            blocks.append({"type": "paragraph", "align": align, "runs": tbr})
                 if ppr is not None and ppr.find(_qn(W_NS, "sectPr")) is not None:
                     nxt_orient = sec_orients[sec_idx + 1] if (sec_idx + 1) < len(sec_orients) else page_orientation
                     sec_idx += 1
@@ -510,13 +638,16 @@ def write_docx(doc):
                 f'<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic>'
                 f'</a:graphicData></a:graphic>'
             )
-            if wrap_mode in ("square-left", "square-right", "behind", "front"):
+            if wrap_mode in ("square-left", "square-right", "tight", "behind", "front"):
                 behind_doc = "1" if wrap_mode == "behind" else "0"
-                if wrap_mode in ("square-left", "square-right"):
+                if wrap_mode in ("square-left", "square-right", "tight"):
                     h_align = "right" if wrap_mode == "square-right" else "left"
                     pos_h_xml = f'<wp:positionH relativeFrom="margin"><wp:align>{h_align}</wp:align></wp:positionH>'
                     pos_v_xml = '<wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV>'
-                    wrap_xml = '<wp:wrapSquare wrapText="bothSides"/>'
+                    if wrap_mode == "tight":
+                        wrap_xml = '<wp:wrapTight wrapText="bothSides"><wp:wrapPolygon edited="0"><wp:start x="0" y="0"/><wp:lineTo x="0" y="21600"/><wp:lineTo x="21600" y="21600"/><wp:lineTo x="21600" y="0"/><wp:lineTo x="0" y="0"/></wp:wrapPolygon></wp:wrapTight>'
+                    else:
+                        wrap_xml = '<wp:wrapSquare wrapText="bothSides"/>'
                 else:
                     x_emu = max(0, int(blk.get("x_px") or 40)) * 9525
                     y_emu = max(0, int(blk.get("y_px") or 40)) * 9525

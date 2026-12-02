@@ -27,10 +27,10 @@
   </div>
   <div class="tabs">
     <button class="tab-btn active" data-tab="projects" onclick="switchTab('projects', this)">📁 Projetos</button>
-    <button class="tab-btn" data-tab="editors" onclick="switchTab('editors', this)">Editores</button>
-    <button class="tab-btn" data-tab="image" onclick="switchTab('image', this)">Galeria e geração de imagens</button>
-    <button class="tab-btn" data-tab="chat" onclick="switchTab('chat', this)">Auxiliar de Código &amp; Lore</button>
-    <button class="tab-btn" data-tab="config" onclick="switchTab('config', this)">Configurações</button>
+    <button class="tab-btn" data-tab="editors" onclick="switchTab('editors', this)">📝 Editores</button>
+    <button class="tab-btn" data-tab="image" onclick="switchTab('image', this)">🖼️ Galeria e geração de imagens</button>
+    <button class="tab-btn" data-tab="chat" onclick="switchTab('chat', this)">🧠 Auxiliar de Código &amp; Lore</button>
+    <button class="tab-btn" data-tab="config" onclick="switchTab('config', this)">⚙️ Configurações</button>
     <button id="proj-explorer-toggle" class="mini-btn" style="display:none;margin-left:auto" onclick="projToggleExplorer()" title="Mostrar/ocultar explorador lateral de arquivos do projeto">◧ Explorador</button>
     <button id="proj-close-btn" class="mini-btn danger" style="display:none" onclick="projCloseProject()" title="Fechar projeto atual, verificar alterações não salvas e voltar à tela de Projetos">✖ Fechar Projeto</button>
   </div>
@@ -398,6 +398,7 @@
         <div class="doc-ribbon-tabs">
           <button class="doc-rib-tab ed-rib-tab" onclick="edSwitchRibbon('file', this)">📄 Arquivo</button>
           <button class="doc-rib-tab ed-rib-tab active" onclick="edSwitchRibbon('canvas', this)">🖼 Tela &amp; Visão</button>
+          <button class="doc-rib-tab ed-rib-tab" onclick="edSwitchRibbon('edit', this)">🎨 Edição &amp; Cores</button>
           <button class="doc-rib-tab ed-rib-tab" onclick="edSwitchRibbon('comics', this)">📰 Quadrinhos</button>
           <button class="doc-rib-tab ed-rib-tab" onclick="edSwitchRibbon('sprites', this)">🎬 Sprites / Jogos</button>
           <div class="doc-ribbon-quick">
@@ -452,13 +453,26 @@
             <span id="ed-zoom-lbl" class="ed-zoom-lbl">100%</span>
             <button class="mini-btn" onclick="edZoomBy(1.25)" title="Aumentar zoom">+</button>
             <button class="mini-btn" onclick="edFitView()" title="Ajustar tela ao espaço disponível">Ajustar</button>
-            <span class="ed-sep"></span>
+            <button class="mini-btn key-save" id="ed-return-kf-btn2" style="display:none" onclick="edReturnToKeyframe()" title="Devolver este desenho para o Keyframe do Estúdio 2D">↩ Aplicar no Keyframe</button>
+          </div>
+          <div id="ed-rib-edit" class="toolbar ed-toolbar doc-ribbon-pane ed-ribbon-pane" style="display:none">
             <button class="mini-btn" onclick="edRemoveBgCorners()" title="Remove o fundo conectado aos cantos usando a tolerância abaixo">✂ Remover fundo</button>
             <button class="mini-btn" onclick="edCleanSelectionBg()" title="Remove o fundo apenas dentro da seleção/laço atual usando a tolerância">🧹 Limpar Fundo (Seleção)</button>
             <button class="mini-btn ai-only" onclick="edAiCleanSelection()" title="Assistente inteligente/IA para limpar o fundo apenas do trecho selecionado">✨ Limpar Trecho (IA)</button>
-            <button class="mini-btn" onclick="edInvertColors()" title="Inverter cores da seleção ou imagem (Ctrl+I)">◐ Inverter (Ctrl+I)</button>
+            <span class="ed-sep"></span>
+            <button class="mini-btn" onclick="edInvertColors()" title="Inverter as cores da seleção ou da imagem (Ctrl+I)">◐ Inverter Cores (Ctrl+I)</button>
+            <button class="mini-btn" onclick="edOpenFiltersModal()" title="Ajustes de Brilho, Contraste, Matiz/Saturação, Desfoque e Nitidez">🎨 Filtros &amp; Cores</button>
+            <span class="ed-sep"></span>
+            <button class="mini-btn" onclick="edFlip('h')" title="Espelhar camada ativa na horizontal">⇄ Espelhar Horizontal</button>
+            <button class="mini-btn" onclick="edFlip('v')" title="Espelhar camada ativa na vertical">⇅ Espelhar Vertical</button>
+            <button class="mini-btn" onclick="edRotate90(1)" title="Girar imagem 90° no sentido horário">↻ Girar 90°</button>
+            <button class="mini-btn" onclick="edCropToSelection()" title="Recortar tela para a seleção retangular atual">✂ Recortar Tela</button>
+            <button class="mini-btn" onclick="edCopySelection()" title="Copiar seleção ou camada (Ctrl+C)">📋 Copiar (Ctrl+C)</button>
+            <button class="mini-btn" onclick="edCutSelection()" title="Cortar seleção para a área de transferência (Ctrl+X)">✂️ Cortar (Ctrl+X)</button>
+            <button class="mini-btn" onclick="edPasteSelection()" title="Colar como item flutuante selecionável e arrastável (Ctrl+V)">📥 Colar (Ctrl+V)</button>
+            <button class="mini-btn" onclick="edStartFreeTransform()" title="Transformação Livre e Distorção de 4 cantos (Ctrl+T)">⤢ Transformar (Ctrl+T)</button>
+            <span class="ed-sep"></span>
             <button class="mini-btn" onclick="edOpenVectorizeModal()" title="Vetorizar / Arte-Final em .SVG (P&amp;B ou Blocos de Cores)">✒️ Vetorizar (.SVG)</button>
-            <button class="mini-btn key-save" id="ed-return-kf-btn2" style="display:none" onclick="edReturnToKeyframe()" title="Devolver este desenho para o Keyframe do Estúdio 2D">↩ Aplicar no Keyframe</button>
           </div>
           <div id="ed-rib-comics" class="toolbar ed-toolbar doc-ribbon-pane ed-ribbon-pane" style="display:none">
             <button class="mini-btn" onclick="edOpenImportLayoutModal()" title="Importar Modelo de Página de Quadrinho criando uma layer por quadrinho">📰 Importar Quadrinhos</button>
@@ -502,6 +516,8 @@
       <button class="ed-tool" data-tool="lasso" onclick="edSetTool('lasso')" title="Laço Magnético (aproxima nas bordas; clique ou arraste; duplo clique fecha; Shift desliga ímã)">🧲</button>
       <button class="ed-tool" data-tool="lasso_free" onclick="edSetTool('lasso_free')" title="Seleção mão livre (arraste para contornar e solte para fechar a seleção)">➰</button>
       <button class="ed-tool" data-tool="frame" onclick="edSetTool('frame')" title="Demarcar frame de spritesheet (arraste sobre um sprite)">🎞</button>
+      <button class="ed-tool" data-tool="text" onclick="edSetTool('text')" title="Texto (clique na tela para inserir texto com fonte e tamanho)">T</button>
+      <button class="ed-tool" data-tool="gradient" onclick="edSetTool('gradient')" title="Gradiente (arraste para aplicar degradê da cor 1 para cor 2)">🌈</button>
       <button class="ed-tool" data-tool="pan" onclick="edSetTool('pan')" title="Mover visualização (ou segure Espaço)">✋</button>
       <div class="ed-tool-opts">
         <label data-tool-opt="size" title="Tamanho do pincel/borracha">Tam: <strong id="ed-size-lbl">1</strong>px
@@ -586,6 +602,16 @@
         <label>Ângulo <input id="ed-shape-angle" type="number" min="-360" max="360" value="0" style="width:52px" oninput="edSetPendingAngle(this.value)">°</label>
         <button class="mini-btn key-save" onclick="edAnchorShape()">⚓ Ancorar (Enter)</button>
         <button class="mini-btn danger" onclick="edCancelShape()">✕ Descartar</button>
+      </div>
+      <div class="ed-anchor-bar" id="ed-transform-bar" style="display:none">
+        <span>⤢ Transformação:</span>
+        <select id="ed-tf-mode" onchange="edSetTransformMode(this.value)" style="width:auto">
+          <option value="box">Escala &amp; Rotação</option>
+          <option value="distort">Distorção Livre (4 cantos)</option>
+        </select>
+        <label id="ed-tf-ang-wrap">Ângulo <input id="ed-tf-angle" type="number" min="-360" max="360" value="0" style="width:52px" oninput="edSetTransformAngle(this.value)">°</label>
+        <button class="mini-btn key-save" onclick="edCommitFreeTransform()">✔ Aplicar (Enter)</button>
+        <button class="mini-btn danger" onclick="edCancelFreeTransform()">✕ Cancelar</button>
       </div>
       <div class="ed-anchor-bar" id="ed-guide3d-bar" style="display:none;top:auto;bottom:8px;left:28px;right:8px;flex-direction:column;gap:5px;padding:6px 10px;font-size:11px;z-index:25">
         <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
@@ -674,6 +700,53 @@
     </div>
   </div>
   </div>
+  <div id="ed-text-overlay" class="overlay" style="display:none;z-index:115" onclick="if(event.target===this)this.style.display='none'">
+    <div class="login-box" style="width:min(380px,92vw);gap:8px">
+      <div class="row" style="justify-content:space-between">
+        <strong>🔤 Inserir Texto na Camada</strong>
+        <button class="mini-btn" onclick="document.getElementById('ed-text-overlay').style.display='none'">✕</button>
+      </div>
+      <textarea id="ed-txt-val" rows="3" placeholder="Digite seu texto..." style="width:100%;padding:6px;background:#0d1117;color:#e6edf3;border:1px solid #30363d;border-radius:4px"></textarea>
+      <div class="row" style="gap:6px;flex-wrap:wrap">
+        <select id="ed-txt-font" style="flex:1">
+          <option value="Arial">Arial</option>
+          <option value="Georgia">Georgia</option>
+          <option value="Impact">Impact (Quadrinhos)</option>
+          <option value="Courier New">Courier New</option>
+          <option value="Segoe UI">Segoe UI</option>
+        </select>
+        <label style="font-size:11.5px">Tam(px): <input id="ed-txt-size" type="number" min="6" max="300" value="18" style="width:58px"></label>
+      </div>
+      <div class="row" style="gap:8px;align-items:center">
+        <label style="font-size:11.5px;display:inline-flex;align-items:center;gap:4px"><input id="ed-txt-bold" type="checkbox"> Negrito</label>
+        <label style="font-size:11.5px;display:inline-flex;align-items:center;gap:4px"><input id="ed-txt-italic" type="checkbox"> Itálico</label>
+        <label style="font-size:11.5px;display:inline-flex;align-items:center;gap:4px">Cor: <input id="ed-txt-color" type="color" value="#ffffff" style="width:28px;height:22px;padding:0;border:none"></label>
+      </div>
+      <div class="row" style="justify-content:flex-end;gap:6px">
+        <button class="mini-btn" onclick="document.getElementById('ed-text-overlay').style.display='none'">Cancelar</button>
+        <button class="mini-btn key-save" onclick="edCommitTextTool()">✔ Aplicar Texto</button>
+      </div>
+    </div>
+  </div>
+  <div id="ed-filters-overlay" class="overlay" style="display:none;z-index:115" onclick="if(event.target===this)this.style.display='none'">
+    <div class="login-box" style="width:min(390px,92vw);gap:8px">
+      <div class="row" style="justify-content:space-between">
+        <strong>🎨 Filtros e Ajustes da Camada</strong>
+        <button class="mini-btn" onclick="document.getElementById('ed-filters-overlay').style.display='none'">✕</button>
+      </div>
+      <label class="row" style="justify-content:space-between;font-size:12px"><span>Brilho: <strong id="ed-flt-br-lbl">100</strong>%</span><input id="ed-flt-br" type="range" min="20" max="200" value="100" oninput="document.getElementById('ed-flt-br-lbl').textContent=this.value"></label>
+      <label class="row" style="justify-content:space-between;font-size:12px"><span>Contraste: <strong id="ed-flt-ct-lbl">100</strong>%</span><input id="ed-flt-ct" type="range" min="20" max="200" value="100" oninput="document.getElementById('ed-flt-ct-lbl').textContent=this.value"></label>
+      <label class="row" style="justify-content:space-between;font-size:12px"><span>Saturação: <strong id="ed-flt-sat-lbl">100</strong>%</span><input id="ed-flt-sat" type="range" min="0" max="200" value="100" oninput="document.getElementById('ed-flt-sat-lbl').textContent=this.value"></label>
+      <label class="row" style="justify-content:space-between;font-size:12px"><span>Matiz (Hue): <strong id="ed-flt-hue-lbl">0</strong>°</span><input id="ed-flt-hue" type="range" min="-180" max="180" value="0" oninput="document.getElementById('ed-flt-hue-lbl').textContent=this.value"></label>
+      <label class="row" style="justify-content:space-between;font-size:12px"><span>Desfoque (Blur): <strong id="ed-flt-blur-lbl">0</strong>px</span><input id="ed-flt-blur" type="range" min="0" max="12" step="0.5" value="0" oninput="document.getElementById('ed-flt-blur-lbl').textContent=this.value"></label>
+      <label class="row" style="justify-content:space-between;font-size:12px"><span>Nitidez (Sharpen): <strong id="ed-flt-shp-lbl">0</strong>%</span><input id="ed-flt-shp" type="range" min="0" max="100" value="0" oninput="document.getElementById('ed-flt-shp-lbl').textContent=this.value"></label>
+      <div class="row" style="justify-content:flex-end;gap:6px;margin-top:4px">
+        <button class="mini-btn" onclick="edResetFiltersModal()">Resetar</button>
+        <button class="mini-btn" onclick="document.getElementById('ed-filters-overlay').style.display='none'">Cancelar</button>
+        <button class="mini-btn key-save" onclick="edApplyFilters()">✔ Aplicar na Camada</button>
+      </div>
+    </div>
+  </div>
 </div>
 
 <!-- SUB-ABA: EDITOR DE TEXTO (.DOCX / .PDF / REFERÊNCIAS) -->
@@ -681,12 +754,14 @@
   <div class="doc-ribbon">
     <div class="doc-ribbon-tabs">
       <button class="doc-rib-tab" data-rib="file" onclick="docSwitchRibbon('file', this)">📄 Arquivo</button>
+      <button class="doc-rib-tab" data-rib="edit" onclick="docSwitchRibbon('edit', this)">✂️ Editar</button>
       <button class="doc-rib-tab active" data-rib="format" onclick="docSwitchRibbon('format', this)">✏️ Formatação</button>
       <button class="doc-rib-tab" data-rib="insert" onclick="docSwitchRibbon('insert', this)">➕ Inserir</button>
       <button class="doc-rib-tab" data-rib="refs" onclick="docSwitchRibbon('refs', this)">🔖 Referências</button>
       <div class="doc-ribbon-quick">
         <button class="mini-btn" onclick="docUndo()" title="Desfazer (Ctrl+Z)">↩</button>
         <button class="mini-btn" onclick="docRedo()" title="Refazer (Ctrl+Y)">↪</button>
+        <button class="mini-btn" onclick="docOpenFindReplace()" title="Localizar e Substituir (Ctrl+F / Ctrl+H)">🔍 Localizar</button>
         <button class="mini-btn key-save" onclick="docSaveDocx(true)" title="Salvar .docx no disco + .studio.json de referências">💾 Salvar</button>
         <span id="doc-autosave-lbl" class="ref-name" style="font-size:11px">Auto: off</span>
         <span id="doc-stats-lbl" class="ref-name" style="font-size:11px">0 palavras · 0 pág.</span>
@@ -710,6 +785,22 @@
         <button class="mini-btn" onclick="docSaveDocx(false)" title="Baixar cópia .docx">⬇ .DOCX</button>
         <button class="mini-btn" onclick="docExportMd()" title="Exportar documento como Markdown (.md)">⬇ .MD</button>
         <button class="mini-btn" onclick="docExportPdf()" title="Exportar PDF (sem marcações de referência)">📄 Exportar PDF</button>
+      </div>
+      <div id="doc-rib-edit" class="toolbar ed-toolbar doc-ribbon-pane" style="display:none">
+        <button class="mini-btn" onmousedown="event.preventDefault()" onclick="docUndo()" title="Desfazer (Ctrl+Z)">↶ Desfazer (Ctrl+Z)</button>
+        <button class="mini-btn" onmousedown="event.preventDefault()" onclick="docRedo()" title="Refazer (Ctrl+Y)">↷ Refazer (Ctrl+Y)</button>
+        <span class="ed-sep"></span>
+        <button class="mini-btn" onmousedown="event.preventDefault()" onclick="docCopy()" title="Copiar texto ou bloco selecionado (Ctrl+C)">📋 Copiar (Ctrl+C)</button>
+        <button class="mini-btn" onmousedown="event.preventDefault()" onclick="docCut()" title="Recortar texto ou bloco selecionado (Ctrl+X)">✂️ Recortar (Ctrl+X)</button>
+        <button class="mini-btn" onmousedown="event.preventDefault()" onclick="docPaste('normal')" title="Colar mantendo formatação/imagem (Ctrl+V)">📥 Colar (Ctrl+V)</button>
+        <button class="mini-btn" onmousedown="event.preventDefault()" onclick="docPaste('plain')" title="Colar apenas o texto puro sem formatação (Ctrl+Shift+V)">📝 Colar Texto (Ctrl+Shift+V)</button>
+        <button class="mini-btn" onmousedown="event.preventDefault()" onclick="docOpenPasteSpecialModal()" title="Escolher modo de colagem especial (Ctrl+Alt+V)">✨ Colar Especial (Ctrl+Alt+V)</button>
+        <span class="ed-sep"></span>
+        <button class="mini-btn" id="doc-btn-fmt-paint" onmousedown="event.preventDefault()" onclick="docToggleFormatPainter()" title="Copiar formatação do parágrafo atual e aplicar ao clicar no próximo parágrafo (Ctrl+Shift+C)">🖌️ Copiar Formatação (Ctrl+Shift+C)</button>
+        <button class="mini-btn" onmousedown="event.preventDefault()" onclick="docClearFormatting()" title="Limpar negrito, itálico, cor, realce e recuo do parágrafo atual">🧹 Limpar Formatação</button>
+        <span class="ed-sep"></span>
+        <button class="mini-btn" onmousedown="event.preventDefault()" onclick="docSelectAll()" title="Selecionar texto do documento (Ctrl+A)">⬚ Selecionar Tudo (Ctrl+A)</button>
+        <button class="mini-btn" onclick="docOpenFindReplace()" title="Localizar e Substituir (Ctrl+F / Ctrl+H)">🔍 Localizar / Substituir (Ctrl+F)</button>
       </div>
       <div id="doc-rib-format" class="toolbar ed-toolbar doc-ribbon-pane">
         <select id="doc-page-size" onchange="docSetPageSize(this.value)" title="Tamanho da página">
@@ -745,6 +836,20 @@
         <button class="mini-btn" onclick="docToggleFormat('bold')" title="Negrito"><strong>N</strong></button>
         <button class="mini-btn" onclick="docToggleFormat('italic')" title="Itálico"><em>I</em></button>
         <button class="mini-btn" onclick="docToggleFormat('underline')" title="Sublinhado"><u>S</u></button>
+        <label class="mini-btn" style="display:inline-flex;align-items:center;gap:3px;cursor:pointer" title="Cor do texto">A <input id="doc-txt-color" type="color" value="#1a1d24" style="width:18px;height:16px;padding:0;border:none;background:none;cursor:pointer" onchange="docSetTextColor(this.value)"></label>
+        <label class="mini-btn" style="display:inline-flex;align-items:center;gap:3px;cursor:pointer" title="Marca-texto (realce)">🖍 <input id="doc-hl-color" type="color" value="#fff59d" style="width:18px;height:16px;padding:0;border:none;background:none;cursor:pointer" onchange="docSetHighlight(this.value)"></label>
+        <button class="mini-btn" onclick="docClearHighlight()" title="Remover marca-texto">🖍✕</button>
+        <span class="ed-sep"></span>
+        <button class="mini-btn" id="doc-btn-ul" onclick="docToggleList('bullet')" title="Lista com marcadores">• Lista</button>
+        <button class="mini-btn" id="doc-btn-ol" onclick="docToggleList('ordered')" title="Lista numerada">1. Lista</button>
+        <button class="mini-btn" onclick="docChangeIndent(-1)" title="Diminuir recuo">⇤</button>
+        <button class="mini-btn" onclick="docChangeIndent(1)" title="Aumentar recuo">⇥</button>
+        <select id="doc-line-height" onchange="docSetLineHeight(this.value)" title="Espaçamento entre linhas" style="width:auto">
+          <option value="1.15">1.15×</option>
+          <option value="1.5" selected>1.5×</option>
+          <option value="2">2.0×</option>
+        </select>
+        <span class="ed-sep"></span>
         <button class="mini-btn" onclick="docInsertEmDash()" title="Inserir travessão (—) no cursor (atalho: Alt+- ou digite -- + espaço)">— Travessão</button>
         <button class="mini-btn" id="doc-btn-marks" onclick="docToggleMarks()" title="Mostrar/ocultar marcas de formatação (¶ parágrafos, quebras de página e seção)">¶</button>
         <button class="mini-btn" onclick="docRepaginate()" title="Recalcular quebras de página automáticas conforme tamanho e fonte">↻ Repaginar</button>
@@ -761,6 +866,8 @@
         <button class="mini-btn" onclick="docSetAlign('justify')" title="Justificar">
           <svg viewBox="0 0 16 14" width="14" height="12" style="vertical-align:middle"><path d="M1 2h14M1 5.5h14M1 9h14M1 12.5h14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
         </button>
+        <span class="ed-sep"></span>
+        <button class="mini-btn" id="doc-btn-pick-obj" onclick="docToggleSelectObjMode()" title="Modo Selecionar Objeto: clique em imagens (mesmo atrás do texto) ou tabelas para abrir opções">🖱️ Selecionar</button>
       </div>
       <div id="doc-rib-insert" class="toolbar ed-toolbar doc-ribbon-pane" style="display:none">
         <button class="mini-btn" onclick="docAddPage()" title="Adicionar nova página">+ Página</button>
@@ -768,6 +875,12 @@
         <button class="mini-btn" onclick="docInsertToc()" title="Inserir Sumário (TOC)">📑 Sumário</button>
         <button class="mini-btn" onclick="docAddFootnote()" title="Inserir Nota de Rodapé">📝 Nota rodapé</button>
         <button class="mini-btn" onclick="docOpenTableDialog()" title="Inserir tabela respeitando margens e quebra de página">📊 Tabela</button>
+        <span id="doc-tbl-rib-ops" style="display:none;align-items:center;gap:4px">
+          <button class="mini-btn" onclick="docActiveTableOp('add_row')" title="Adicionar linha na tabela ativa">+ Linha</button>
+          <button class="mini-btn" onclick="docActiveTableOp('del_row')" title="Remover linha da tabela ativa">− Linha</button>
+          <button class="mini-btn" onclick="docActiveTableOp('add_col')" title="Adicionar coluna na tabela ativa">+ Coluna</button>
+          <button class="mini-btn" onclick="docActiveTableOp('del_col')" title="Remover coluna da tabela ativa">− Coluna</button>
+        </span>
         <span class="ed-sep"></span>
         <label class="mini-btn" style="cursor:pointer" title="Inserir imagem no documento">🖼 Imagem<input type="file" accept="image/*" style="display:none" onchange="docInsertImageFile(this)"></label>
         <button class="mini-btn" onclick="docResizeImage(-10)" title="Diminuir largura da imagem selecionada">🖼−</button>
@@ -781,6 +894,21 @@
     </div>
   </div>
   <div class="doc-workspace" id="doc-workspace">
+    <div id="doc-find-bar" class="doc-find-bar" style="display:none">
+      <div class="doc-find-row">
+        <input id="doc-find-input" type="text" placeholder="Localizar texto..." oninput="docFindRefresh()" onkeydown="if(event.key==='Enter'){event.preventDefault();docFindStep(event.shiftKey?-1:1);}else if(event.key==='Escape'){docCloseFindReplace();}">
+        <span id="doc-find-count" class="ref-name" style="min-width:44px;text-align:center;font-size:11px">0/0</span>
+        <label class="ed-chk" style="font-size:11px" title="Diferenciar maiúsculas/minúsculas"><input id="doc-find-case" type="checkbox" onchange="docFindRefresh()"> Aa</label>
+        <button class="mini-btn" onclick="docFindStep(-1)" title="Anterior (Shift+Enter)">▲</button>
+        <button class="mini-btn" onclick="docFindStep(1)" title="Próximo (Enter)">▼</button>
+        <button class="mini-btn danger" onclick="docCloseFindReplace()" title="Fechar (Esc)">✕</button>
+      </div>
+      <div class="doc-find-row">
+        <input id="doc-replace-input" type="text" placeholder="Substituir por..." onkeydown="if(event.key==='Enter'){event.preventDefault();docReplaceOne();}else if(event.key==='Escape'){docCloseFindReplace();}">
+        <button class="mini-btn" onclick="docReplaceOne()" title="Substituir ocorrência atual">Substituir</button>
+        <button class="mini-btn key-save" onclick="docReplaceAll()" title="Substituir todas as ocorrências no documento">Tudo</button>
+      </div>
+    </div>
     <div id="doc-pdf-pane" class="doc-pdf-pane" style="display:none">
       <div class="toolbar" style="padding:4px 8px;gap:6px">
         <strong style="font-size:11.5px">📕 PDF Original</strong>
@@ -808,6 +936,20 @@
         <div style="display:flex;gap:8px;justify-content:flex-end">
           <button class="mini-btn" onclick="document.getElementById('doc-table-overlay').style.display='none'">Cancelar</button>
           <button class="primary-btn" onclick="docInsertTable()">Inserir Tabela</button>
+        </div>
+      </div>
+    </div>
+    <div id="doc-paste-special-overlay" class="overlay" style="display:none;z-index:115" onclick="if (event.target === this) this.style.display='none'">
+      <div class="login-box" style="width:min(360px,92vw);gap:10px">
+        <div class="row" style="justify-content:space-between">
+          <strong>✨ Colar Especial</strong>
+          <button class="mini-btn" onclick="document.getElementById('doc-paste-special-overlay').style.display='none'">✕</button>
+        </div>
+        <div class="ref-name" style="font-size:11.5px">Escolha como deseja colar o conteúdo da área de transferência:</div>
+        <div style="display:flex;flex-direction:column;gap:6px">
+          <button class="mini-btn key-save" style="text-align:left;padding:7px 10px" onclick="docConfirmPasteSpecial('normal')">📥 Manter formatação original / imagem</button>
+          <button class="mini-btn" style="text-align:left;padding:7px 10px" onclick="docConfirmPasteSpecial('merge')">🔀 Mesclar com a formatação do parágrafo atual</button>
+          <button class="mini-btn" style="text-align:left;padding:7px 10px" onclick="docConfirmPasteSpecial('plain')">📝 Somente texto (remover toda formatação)</button>
         </div>
       </div>
     </div>
@@ -882,13 +1024,31 @@
 
 <!-- ABA: ESTÚDIO DE ANIMAÇÃO 2D / VÍDEO (ESTILO FLASH 4 / MX) -->
 <div id="ed-pane-video" class="cfg-pane" style="display:none">
-  <div class="doc-ribbon">
+  <div class="doc-ribbon" id="vid-ribbon">
     <div class="doc-ribbon-tabs">
-      <span style="font-size:12px;font-weight:700;color:#ffd54f;padding:4px 8px">🎬 Estúdio 2D (Timeline &amp; Áudio)</span>
+      <button class="doc-rib-tab vid-rib-tab" onclick="vidSwitchRibbon('file', this)">📄 Arquivo</button>
+      <button class="doc-rib-tab vid-rib-tab active" onclick="vidSwitchRibbon('anim', this)">🎬 Animação &amp; Rig</button>
+      <button class="doc-rib-tab vid-rib-tab" onclick="vidSwitchRibbon('media', this)">🧱 Camadas &amp; Mídia</button>
+      <button class="doc-rib-tab vid-rib-tab" onclick="vidSwitchRibbon('guide3d', this)">💡 Guia 3D</button>
       <div class="doc-ribbon-quick">
         <button class="mini-btn key-save" id="vid-play-btn" onclick="vidTogglePlay()" title="Reproduzir / Pausar (Espaço)">▶ Play</button>
         <button class="mini-btn" onclick="vidStop()" title="Voltar ao frame 1">⏹</button>
-        <span id="vid-frame-lbl" class="ref-name" style="font-size:11.5px;min-width:85px">Frame 1 / 60</span>
+        <span id="vid-frame-lbl" class="ref-name" style="font-size:11.5px;min-width:80px">Frame 1 / 60</span>
+        <button class="mini-btn" id="vid-loop-btn" onclick="vidToggleLoopArea()" title="Ativar/desativar loop em trecho (In → Out)">🔁 Trecho</button>
+        <input id="vid-loop-in" type="number" min="1" max="1200" value="1" style="width:42px;font-size:11px" title="Frame inicial do loop (In)" onchange="vidSetLoopBounds()">
+        <span style="font-size:11px">–</span>
+        <input id="vid-loop-out" type="number" min="1" max="1200" value="60" style="width:42px;font-size:11px" title="Frame final do loop (Out)" onchange="vidSetLoopBounds()">
+        <button class="mini-btn" id="vid-undo-btn" onclick="vidUndo()" title="Desfazer ação no keyframe (Ctrl+Z)" disabled>↶</button>
+        <button class="mini-btn" id="vid-redo-btn" onclick="vidRedo()" title="Refazer ação no keyframe (Ctrl+Y / Ctrl+Shift+Z)" disabled>↷</button>
+        <button class="mini-btn" onclick="vidSaveProject()" title="Salvar projeto completo de animação (.btvideo)">💾 Salvar .btvideo</button>
+      </div>
+    </div>
+    <div class="doc-ribbon-body">
+      <div id="vid-rib-file" class="toolbar ed-toolbar doc-ribbon-pane vid-rib-pane" style="display:none;gap:6px;flex-wrap:wrap">
+        <button class="mini-btn" onclick="vidNewProject()" title="Novo palco limpo (pergunta se deseja salvar o projeto atual)">📄 Novo</button>
+        <label class="mini-btn" style="cursor:pointer" title="Abrir projeto salvo (.btvideo / .json)">📂 Abrir .btvideo<input type="file" accept=".btvideo,.json" style="display:none" onchange="vidLoadProject(this)"></label>
+        <button class="mini-btn" onclick="vidSaveProject()" title="Salvar projeto completo de animação (.btvideo com camadas, keyframes e áudios)">💾 Salvar .btvideo</button>
+        <span class="ed-sep"></span>
         <label style="font-size:11.5px">FPS: <input id="vid-fps" type="number" min="1" max="60" value="12" style="width:46px" onchange="vidSetFps(this.value)"></label>
         <label style="font-size:11.5px">Total: <input id="vid-total-frames" type="number" min="5" max="1200" value="60" style="width:54px" onchange="vidSetTotalFrames(this.value)"></label>
         <select id="vid-size" onchange="vidSetStageSize(this.value)" title="Resolução do palco">
@@ -897,19 +1057,12 @@
           <option value="640x480">640×480 (4:3)</option>
           <option value="720x1280">720×1280 (Vertical)</option>
         </select>
-        <button class="mini-btn" onclick="vidSaveProject()" title="Salvar projeto completo de animação (.btvideo com camadas, keyframes e áudios)">💾 Salvar .btvideo</button>
-        <label class="mini-btn" style="cursor:pointer" title="Abrir projeto salvo (.btvideo / .json)">📂 Abrir .btvideo<input type="file" accept=".btvideo,.json" style="display:none" onchange="vidLoadProject(this)"></label>
-        <button class="mini-btn" onclick="vidOpenAiModal()" title="Pedir à IA para gerar ou ajustar keyframes e tweens na timeline">✨ IA Timeline</button>
-        <button class="mini-btn" onclick="vidOpenScriptModal()" title="Criar/animar keyframes por script simples (100% offline, sem IA)">📜 Script</button>
+        <span class="ed-sep"></span>
         <button class="mini-btn" onclick="vidExportWebm(false)" title="Exportar vídeo com áudio em .WEBM (nativo)">🎥 Exportar .WEBM</button>
         <button class="mini-btn key-save" onclick="vidExportWebm(true)" title="Exportar .MP4 (requer FFmpeg no PC)">🎞 Exportar .MP4</button>
+        <button class="mini-btn" onclick="vidExportGif()" title="Exportar animação em GIF animado (100% offline)">🖼 Exportar .GIF</button>
       </div>
-    </div>
-    <div class="doc-ribbon-body">
-      <div class="toolbar ed-toolbar doc-ribbon-pane" style="gap:6px;flex-wrap:wrap">
-        <button class="mini-btn" id="vid-undo-btn" onclick="vidUndo()" title="Desfazer ação no keyframe (Ctrl+Z)" disabled>↶ Desfazer</button>
-        <button class="mini-btn" id="vid-redo-btn" onclick="vidRedo()" title="Refazer ação no keyframe (Ctrl+Y / Ctrl+Shift+Z)" disabled>↷ Refazer</button>
-        <span class="ed-sep"></span>
+      <div id="vid-rib-anim" class="toolbar ed-toolbar doc-ribbon-pane vid-rib-pane" style="gap:6px;flex-wrap:wrap">
         <button class="mini-btn" id="vid-onion-btn" onclick="vidToggleOnion()" title="Papel vegetal: mostra frame anterior e próximo translúcidos">🧅 Onion Skin</button>
         <button class="mini-btn" onclick="vidInsertKeyframe()" title="Criar/duplicar Keyframe no frame atual (F6)">◆ +Keyframe</button>
         <button class="mini-btn" onclick="vidDeleteKeyframe()" title="Remover Keyframe do frame atual">◇ -Keyframe</button>
@@ -930,21 +1083,29 @@
           </div>
         </span>
         <button class="mini-btn" id="vid-rig-btn" onclick="vidOpenRigWizard()" title="Wizard de Rig 2D: esqueleto, juntas (homem-palito ou por partes) e detecção de asset">🦴 Rig 2D</button>
+        <button class="mini-btn" id="vid-cam-btn" onclick="vidOpenCamModal()" title="Câmera 2D animável (Pan X/Y, Zoom e Rotação por keyframe)">📷 Câmera 2D</button>
         <button class="mini-btn" onclick="vidRigToSpritesheet()" title="Renderizar animação da timeline para o Editor de Spritesheets">🎞️ → Spritesheet</button>
         <span class="ed-sep"></span>
+        <button class="mini-btn" onclick="vidOpenAiModal()" title="Pedir à IA para gerar ou ajustar keyframes e tweens na timeline">✨ IA Timeline</button>
+        <button class="mini-btn" onclick="vidOpenScriptModal()" title="Criar/animar keyframes por script simples (100% offline, sem IA)">📜 Script</button>
+      </div>
+      <div id="vid-rib-media" class="toolbar ed-toolbar doc-ribbon-pane vid-rib-pane" style="display:none;gap:6px;flex-wrap:wrap">
+        <button class="mini-btn" onclick="vidAddLayer()" title="Nova camada visual na timeline">➕ Camada</button>
         <label class="mini-btn" style="cursor:pointer" title="Inserir imagem do PC no Keyframe atual">📂 Imagem<input type="file" accept="image/*" style="display:none" onchange="vidImportImageFile(this)"></label>
+        <button class="mini-btn" onclick="vidOpenTextModal()" title="Adicionar texto animável (objeto) no keyframe atual">🔤 +Texto</button>
         <button class="mini-btn" onclick="vidSendKfToFullEditor()" title="Opcional: editar este Keyframe no Editor de Imagens completo (camadas, laço magnético, vetorizador)">🎨 Editor Completo</button>
+        <span class="ed-sep"></span>
         <label class="mini-btn" style="cursor:pointer" title="Importar vídeo (.mp4, .avi, .wmv, .webm) como camada de vídeo + trilha de áudio vinculada">🎬 +Vídeo<input type="file" accept=".mp4,.avi,.wmv,.webm,.mov,video/*" style="display:none" onchange="vidImportVideoFile(this)"></label>
         <label class="mini-btn" style="cursor:pointer" title="Adicionar trilha de áudio (.mp3, .wav, .ogg)">🔊 +Áudio<input type="file" accept="audio/*" style="display:none" onchange="vidAddAudioTrack(this)"></label>
-        <button class="mini-btn" onclick="vidAddLayer()" title="Nova camada visual na timeline">➕ Camada</button>
+        <button class="mini-btn" onclick="vidSplitSelected()" title="Cortar (Split) o clipe de vídeo/áudio selecionado no frame atual">✂️ Split</button>
+        <button class="mini-btn" onclick="vidDeleteSelectedClip()" title="Remover clipe selecionado (e camada irmã se vinculada)">🗑️ Clipe</button>
+      </div>
+      <div id="vid-rib-guide3d" class="toolbar ed-toolbar doc-ribbon-pane vid-rib-pane" style="display:none;gap:6px;flex-wrap:wrap">
         <button class="mini-btn" onclick="vidAddGuide3D('cube')" title="Adicionar Cubo 3D na camada auxiliar (nunca exportada)">+Cubo 3D</button>
         <button class="mini-btn" onclick="vidAddGuide3D('sphere')" title="Adicionar Esfera 3D na camada auxiliar (nunca exportada)">+Esfera</button>
         <button class="mini-btn" onclick="vidAddGuide3D('mannequin')" title="Adicionar Boneco 3D articulado na camada auxiliar (nunca exportada)">+Boneco</button>
         <button class="mini-btn" onclick="vidAddGuide3D('hand')" title="Adicionar Mão 3D articulada (Esquerda/Direita) na camada auxiliar">+Mão</button>
         <button class="mini-btn" onclick="vidAddGuide3D('bust')" title="Adicionar Dorso + Cabeça (olhos, nariz, orelha, boca) na camada auxiliar">+Dorso</button>
-        <span class="ed-sep"></span>
-        <button class="mini-btn" onclick="vidSplitSelected()" title="Cortar (Split) o clipe de vídeo/áudio selecionado no frame atual">✂️ Split</button>
-        <button class="mini-btn" onclick="vidDeleteSelectedClip()" title="Remover clipe selecionado (e camada irmã se vinculada)">🗑️ Clipe</button>
       </div>
     </div>
   </div>
@@ -1083,6 +1244,14 @@
           </label>
           <button type="button" class="btn-sec" style="padding:3px 7px;font-size:11px" onclick="vidBakeKfRotation()" title="Aplica a rotação do keyframe diretamente aos pixels e zera Rot(°)">Aplicar Rot.</button>
           <label>Opac(%): <input id="vid-kf-op" type="number" min="0" max="100" value="100" style="width:50px" oninput="vidUpdateKfProp('opacity', this.value)"></label>
+          <label title="Curva de aceleração do Tween">Easing:
+            <select id="vid-kf-easing" onchange="vidUpdateKfProp('easing', this.value)" style="width:auto">
+              <option value="linear">Linear</option>
+              <option value="ease-in">Ease-In</option>
+              <option value="ease-out">Ease-Out</option>
+              <option value="ease-in-out">Ease-In-Out</option>
+            </select>
+          </label>
           <label>Transição:
             <select id="vid-kf-trans" onchange="vidUpdateKfProp('transIn', this.value)" title="Efeito de entrada da imagem neste keyframe">
               <option value="none">Nenhuma</option>
@@ -1157,6 +1326,55 @@
         </div>
         <div class="vid-tl-ruler" id="vid-tl-ruler"></div>
         <div class="vid-tl-rows" id="vid-tl-rows"></div>
+      </div>
+      <div id="vid-text-overlay" class="overlay" style="display:none;z-index:115" onclick="if(event.target===this)this.style.display='none'">
+        <div class="login-box" style="width:min(380px,92vw);gap:8px">
+          <div class="row" style="justify-content:space-between">
+            <strong>🔤 Adicionar Texto Animável</strong>
+            <button class="mini-btn" onclick="document.getElementById('vid-text-overlay').style.display='none'">✕</button>
+          </div>
+          <textarea id="vid-txt-val" rows="3" placeholder="Digite o texto ou legenda..." style="width:100%;padding:6px;background:#0d1117;color:#e6edf3;border:1px solid #30363d;border-radius:4px"></textarea>
+          <div class="row" style="gap:6px;flex-wrap:wrap">
+            <select id="vid-txt-font" style="flex:1">
+              <option value="Arial">Arial</option>
+              <option value="Georgia">Georgia</option>
+              <option value="Impact">Impact</option>
+              <option value="Courier New">Courier New</option>
+              <option value="Segoe UI">Segoe UI</option>
+            </select>
+            <label style="font-size:11.5px">Tam(px): <input id="vid-txt-size" type="number" min="8" max="240" value="36" style="width:58px"></label>
+          </div>
+          <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
+            <label style="font-size:11.5px;display:inline-flex;align-items:center;gap:4px"><input id="vid-txt-bold" type="checkbox" checked> Negrito</label>
+            <label style="font-size:11.5px;display:inline-flex;align-items:center;gap:4px">Cor: <input id="vid-txt-color" type="color" value="#111111" style="width:26px;height:20px;padding:0;border:none"></label>
+            <label style="font-size:11.5px;display:inline-flex;align-items:center;gap:4px"><input id="vid-txt-bg-on" type="checkbox"> Fundo: <input id="vid-txt-bg" type="color" value="#ffffff" style="width:26px;height:20px;padding:0;border:none"></label>
+          </div>
+          <div class="row" style="justify-content:flex-end;gap:6px">
+            <button class="mini-btn" onclick="document.getElementById('vid-text-overlay').style.display='none'">Cancelar</button>
+            <button class="mini-btn key-save" onclick="vidCommitTextObj()">✔ Adicionar no Palco</button>
+          </div>
+        </div>
+      </div>
+      <div id="vid-cam-overlay" class="overlay" style="display:none;z-index:115" onclick="if(event.target===this)this.style.display='none'">
+        <div class="login-box" style="width:min(380px,92vw);gap:8px">
+          <div class="row" style="justify-content:space-between">
+            <strong>📷 Câmera 2D (Frame <span id="vid-cam-frame-lbl">1</span>)</strong>
+            <button class="mini-btn" onclick="document.getElementById('vid-cam-overlay').style.display='none'">✕</button>
+          </div>
+          <div class="row" style="gap:8px;flex-wrap:wrap">
+            <label style="font-size:11.5px;flex:1">Pan X: <input id="vid-cam-x" type="number" value="0" style="width:100%" oninput="vidPreviewCamProp()"></label>
+            <label style="font-size:11.5px;flex:1">Pan Y: <input id="vid-cam-y" type="number" value="0" style="width:100%" oninput="vidPreviewCamProp()"></label>
+          </div>
+          <div class="row" style="gap:8px;flex-wrap:wrap">
+            <label style="font-size:11.5px;flex:1">Zoom(%): <input id="vid-cam-zoom" type="number" min="20" max="400" value="100" style="width:100%" oninput="vidPreviewCamProp()"></label>
+            <label style="font-size:11.5px;flex:1">Rot(°): <input id="vid-cam-rot" type="number" min="-180" max="180" value="0" style="width:100%" oninput="vidPreviewCamProp()"></label>
+          </div>
+          <div class="row" style="gap:6px;justify-content:space-between;flex-wrap:wrap;margin-top:4px">
+            <button class="mini-btn" onclick="vidResetCamFrame()">↺ Resetar</button>
+            <button class="mini-btn danger" onclick="vidDeleteCamKf()">◇ Remover Keyframe</button>
+            <button class="mini-btn key-save" onclick="vidSaveCamKf()">◆ Gravar Keyframe</button>
+          </div>
+        </div>
       </div>
     </div>
     <aside class="ed-layers-panel" id="vid-assets-panel">
@@ -1268,8 +1486,8 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
 <!-- ABA 4: CONFIGURAÇÕES (Provedores + Acesso & Preferências) -->
 <div id="view-config" class="view">
   <div class="toolbar cfg-tabs">
-    <button class="mini-btn on" id="cfg-tab-providers" onclick="switchConfigTab('providers')">🔑 Provedores</button>
-    <button class="mini-btn" id="cfg-tab-access" onclick="switchConfigTab('access')">🔒 Acesso &amp; Preferências</button>
+    <button class="mini-btn on" id="cfg-tab-access" onclick="switchConfigTab('access')">🔒 Acesso &amp; Preferências</button>
+    <button class="mini-btn" id="cfg-tab-providers" onclick="switchConfigTab('providers')">🔑 Provedores</button>
     <button class="mini-btn" id="cfg-tab-about" data-no-start="1" onclick="switchConfigTab('about')">ℹ️ Sobre / About</button>
     <button class="mini-btn" id="cfg-theme-btn" style="margin-left:auto" onclick="btToggleLightMode()" title="Alternar entre tema escuro (padrão) e modo claro (fundo branco, texto preto)">💡 Modo Claro</button>
   </div>
@@ -1281,9 +1499,12 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
     <label id="cfg-start-global-wrap" style="display:none;font-size:11.5px;color:var(--muted);align-items:center;gap:4px;cursor:pointer">
       <input type="checkbox" id="cfg-start-global" onchange="saveStartTabPref(document.getElementById('cfg-start-tab')?.value || '')"> Fixar como padrão global (ADM / localhost)
     </label>
+    <label style="font-size:12px;display:inline-flex;align-items:center;gap:5px;cursor:pointer" title="Exibir logs de requisições HTTP no terminal do servidor (desativado por padrão)">
+      <input type="checkbox" id="cfg-net-log" onchange="toggleConsoleNetLog(this.checked)"> Monitorar rede no console
+    </label>
     <span id="cfg-start-msg" style="font-size:11.5px;color:var(--muted)"></span>
   </div>
-  <div id="cfg-pane-providers" class="cfg-pane active">
+  <div id="cfg-pane-providers" class="cfg-pane" style="display:none">
     <div class="toolbar">
       <span style="font-size:12px;color:var(--muted)">Ordem do rodízio: o primeiro provedor ATIVO responde; os que dão limite ou erro entram em espera e voltam sozinhos.</span>
       <button class="mini-btn" onclick="loadProviders(true)">Atualizar</button>
@@ -1294,7 +1515,7 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
     <div id="custom-form-slot"></div>
     <div id="providers-list"></div>
   </div>
-  <div id="cfg-pane-access" class="cfg-pane" style="display:none">
+  <div id="cfg-pane-access" class="cfg-pane active">
     <div id="access-body" class="access-body"></div>
   </div>
   <div id="cfg-pane-about" class="cfg-pane" style="display:none;overflow-y:auto;padding:16px">
@@ -1329,7 +1550,15 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
         <h3 style="margin:0 0 10px 0;font-size:14px;color:var(--accent)">🗂 Datalog de Alterações (Majors &amp; Minors)</h3>
         <div style="display:flex;flex-direction:column;gap:8px;font-size:12.5px;line-height:1.5">
           <div>
-            <strong>v1.6.0 (Atual)</strong> — <b>Novos recursos:</b> Camada auxiliar <b>Guia 3D</b> (nunca exportada, sempre no fundo, salva em <code>.btvideo</code> e com interpolação via Tween no Vídeo 2D) com <b>Câmera</b> (Yaw/Pitch/Dist/FOV e presets), <b>Múltiplas Luzes coloridas</b> com sombra projetada, <b>Cubo deformável</b>, <b>Esfera</b>, <b>Boneco 3D articulado</b>, <b>Mão 3D</b> (Esquerda/Direita + poses) e <b>Busto/Dorso esculpido</b>, além de rotação numérica 3 eixos (<code>-180°</code> a <code>+180°</code> com <code>−</code>/<code>+</code>); marcador de <b>Camada de Referência (📌)</b> nas camadas normais; botão unificado <b>📦 Exportar / Salvar...</b> (PNG transparente/escala, JPG qualidade, <b>.BTPIC</b> sem crop automático de quadros, PSD, Vetor SVG/CorelDRAW e PDF); colapso da barra de ferramentas e paleta; modo compacto com gavetas flutuantes para <b>mobile/telas pequenas</b>. <b>Correções:</b> ajuste do rodapé da Guia 3D, quebra automática dos menus Ribbon e barra 3D em telas estreitas, e foco preservado ao digitar ângulos.
+            <strong>v1.7.0 (Atual)</strong> — <b>Novos recursos:</b>
+            <b>Editor de Imagens:</b> ferramenta de <b>Texto (T)</b>, <b>Gradiente</b>, <b>Filtros &amp; Cores</b> (brilho, contraste, saturação, matiz, blur, nitidez), <b>Espelhar H/V</b>, <b>Girar 90°</b>, <b>Recortar (Crop)</b>, <b>Transformação Livre / Distorção 4 cantos (Ctrl+T)</b>, arraste direto da área selecionada, <b>Copiar/Cortar/Colar flutuante (Ctrl+C/X/V)</b> e divisão da Ribbon em <i>Tela &amp; Visão</i> e <i>Edição &amp; Cores</i>.
+            <b>Editor de Texto:</b> nova aba <b>Editar</b> (Desfazer, Refazer, Copiar, Recortar, Colar, <b>Colar Somente Texto</b>, <b>Colar Especial</b>, <b>Copiar Formatação</b>, Limpar Formatação, Selecionar Tudo e atalhos <code>Ctrl+C/X/V/Shift+V/Alt+V/Shift+C/A/B/I/U</code>), <b>Localizar &amp; Substituir (Ctrl+F/H)</b>, listas (<code>•</code> / <code>1.</code>), cor do texto, marca-texto, recuo e entrelinhas, modo <b>Selecionar Objeto</b>, disposição <b>Justo (wrapTight)</b>, posição <code>X/Y</code> por arraste ou caixa de ajustes, ordem <code>Z</code> (frente/trás), controles de linha/coluna na aba <i>Inserir</i> e leitor <code>.docx</code> ampliado para imagens VML (molduras), <code>hyperlink</code>, cores, realce, listas e caixas de texto.
+            <b>Estúdio de Animação:</b> Ribbon organizada + botão <b>📄 Novo</b>, curvas de <b>Easing</b> no Tween, <b>Câmera 2D animável</b>, <b>Texto animável (+Texto)</b>, <b>Loop de trecho (In–Out)</b>, volume e <b>Fade</b> por trilha de áudio e exportação offline em <b>.GIF</b>.
+            <b>Geral &amp; UI:</b> área de transferência compartilhada entre camadas e entre os três editores, <b>pacote de ícones SVG vetoriais</b> padronizado (sem quadrados <code>▯</code> em sistemas antigos), ícones na tituleira principal, <i>Acesso &amp; Preferências</i> como 1ª aba de Configurações, <b>Monitorar rede no console</b> (silencioso por padrão) e polling de IA pausado fora das abas de IA.
+            <b>Correções:</b> hierarquia de atalhos por editor realmente visível, busca sem roubar foco da digitação, abertura de <code>.docx</code> no PC via seletor nativo do navegador sem timeout de thread Tkinter, limpeza imediata da barra/borda da imagem ao clicar ou digitar fora, hit-test das alças na Transformação Livre e menu de contexto 3D aprimorado.
+          </div>
+          <div>
+            <strong>v1.6.0</strong> — <b>Novos recursos:</b> Camada auxiliar <b>Guia 3D</b> (nunca exportada, sempre no fundo, salva em <code>.btvideo</code> e com interpolação via Tween no Vídeo 2D) com <b>Câmera</b> (Yaw/Pitch/Dist/FOV e presets), <b>Múltiplas Luzes coloridas</b> com sombra projetada, <b>Cubo deformável</b>, <b>Esfera</b>, <b>Boneco 3D articulado</b>, <b>Mão 3D</b> (Esquerda/Direita + poses) e <b>Busto/Dorso esculpido</b>, além de rotação numérica 3 eixos (<code>-180°</code> a <code>+180°</code> com <code>−</code>/<code>+</code>); marcador de <b>Camada de Referência (📌)</b> nas camadas normais; botão unificado <b>📦 Exportar / Salvar...</b> (PNG transparente/escala, JPG qualidade, <b>.BTPIC</b> sem crop automático de quadros, PSD, Vetor SVG/CorelDRAW e PDF); colapso da barra de ferramentas e paleta; modo compacto com gavetas flutuantes para <b>mobile/telas pequenas</b>. <b>Correções:</b> ajuste do rodapé da Guia 3D, quebra automática dos menus Ribbon e barra 3D em telas estreitas, e foco preservado ao digitar ângulos.
           </div>
           <div>
             <strong>v1.5.1</strong> — Ferramenta <b>Seleção mão livre (➰)</b> ao lado do Laço Magnético; maior precisão no Laço Magnético para pixel art e zoom alto (com gradiente alfa); ocultação do botão <code>Limpar Trecho (IA)</code> quando a IA estiver desativada.
@@ -1361,6 +1590,7 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
     <strong id="loader-msg" style="font-size:13px">Carregando...</strong>
     <div class="loader-track"><div id="loader-bar" class="loader-bar"></div></div>
     <span id="loader-sub" class="ref-name">Aguarde...</span>
+    <button type="button" id="loader-cancel-btn" class="mini-btn danger" style="display:none;align-self:flex-end">⏹ Cancelar</button>
   </div>
 </div>
 
@@ -1700,5 +1930,6 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
 <script src="/ui/video_morph.js"></script>
 <script src="/ui/video_studio.js"></script>
 <script src="/ui/studio.js"></script>
+<script src="/ui/icon_pack.js"></script>
 </body>
 </html>

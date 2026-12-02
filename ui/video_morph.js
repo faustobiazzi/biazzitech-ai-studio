@@ -27,10 +27,44 @@
     return btoa(bin);
   }
 
-  async function vectorizeCanvas(canvas) {
+  function drawKfComposite(ctx, kf) {
+    if (!kf) return;
+    if (kf.canvas) ctx.drawImage(kf.canvas, 0, 0);
+    if (Array.isArray(kf.objects)) {
+      kf.objects.forEach(o => {
+        if (!o || o.visible === false || !o.canvas) return;
+        ctx.save();
+        ctx.globalAlpha *= Math.max(0, Math.min(1, (o.opacity != null ? o.opacity : 100) / 100));
+        ctx.translate(o.x || 0, o.y || 0);
+        ctx.rotate(((o.rot || 0) * Math.PI) / 180);
+        const sc = (o.scale != null ? o.scale : 100) / 100;
+        ctx.scale(sc, sc);
+        ctx.drawImage(o.canvas, -(o.px != null ? o.px : 0.5) * o.w, -(o.py != null ? o.py : 0.5) * o.h, o.w, o.h);
+        ctx.restore();
+      });
+    }
+  }
+
+  function makeProxyCanvas(kf, maxDim) {
+    const ow = (kf.canvas && kf.canvas.width) || 800;
+    const oh = (kf.canvas && kf.canvas.height) || 600;
+    const md = maxDim || 240;
+    const ratio = Math.min(1, md / Math.max(ow, oh));
+    const pw = Math.max(16, Math.round(ow * ratio));
+    const ph = Math.max(16, Math.round(oh * ratio));
+    const c = document.createElement('canvas');
+    c.width = pw; c.height = ph;
+    const ctx = c.getContext('2d');
+    ctx.scale(pw / ow, ph / oh);
+    drawKfComposite(ctx, kf);
+    return { canvas: c, sx: ow / pw, sy: oh / ph };
+  }
+
+  async function vectorizeCanvas(canvas, signal) {
     const resp = await fetch('/api/editor/vectorize-svg', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      signal,
       body: JSON.stringify({
         width: canvas.width,
         height: canvas.height,
@@ -45,7 +79,8 @@
     return d.svg;
   }
 
-  function extractPathsFromSvg(svgText) {
+  function extractPathsFromSvg(svgText, sxScale, syScale, signal) {
+    const sx = sxScale || 1, sy = syScale || 1;
     const parser = new DOMParser();
     const doc = parser.parseFromString(svgText, 'image/svg+xml');
     const pathEls = Array.from(doc.querySelectorAll('path'));
@@ -60,40 +95,44 @@
     const shapes = [];
     try {
       for (const el of pathEls) {
+        if (signal && signal.aborted) throw new DOMException('Aborted', 'AbortError');
+        if (shapes.length >= 120) break;
         const dAttr = el.getAttribute('d');
         if (!dAttr) continue;
         const fill = el.getAttribute('fill') || '#000000';
         if (fill === 'none') continue;
         // Agrupa subcaminhos M...z do mesmo <path> como anéis (contorno + furos) para preservar interiores vazados com evenodd
-        const subDs = dAttr.split(/(?=[Mm])/).map(s => s.trim()).filter(Boolean);
+        const subDs = dAttr.split(/(?=[Mm])/).map(s => s.trim()).filter(Boolean).slice(0, 80);
         const rings = [];
         let sumX = 0, sumY = 0, cnt = 0;
         for (const subD of subDs) {
+          if (signal && signal.aborted) throw new DOMException('Aborted', 'AbortError');
           const pEl = document.createElementNS(svgNS, 'path');
           pEl.setAttribute('d', subD);
           host.appendChild(pEl);
           const total = pEl.getTotalLength();
           if (!total || total < 4) continue;
           const pts = [];
-          let sx = 0, sy = 0, bestIdx = 0, bestScore = Infinity;
+          let sxAcc = 0, syAcc = 0, bestIdx = 0, bestScore = Infinity;
           let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
           for (let i = 0; i < SAMPLE_PTS; i++) {
             const pt = pEl.getPointAtLength((total * i) / SAMPLE_PTS);
-            pts.push([pt.x, pt.y]);
-            sx += pt.x;
-            sy += pt.y;
-            if (pt.x < minX) minX = pt.x;
-            if (pt.x > maxX) maxX = pt.x;
-            if (pt.y < minY) minY = pt.y;
-            if (pt.y > maxY) maxY = pt.y;
-            const score = pt.x + pt.y;
+            const px = pt.x * sx, py = pt.y * sy;
+            pts.push([px, py]);
+            sxAcc += px;
+            syAcc += py;
+            if (px < minX) minX = px;
+            if (px > maxX) maxX = px;
+            if (py < minY) minY = py;
+            if (py > maxY) maxY = py;
+            const score = px + py;
             if (score < bestScore) { bestScore = score; bestIdx = i; }
           }
           const rotated = pts.slice(bestIdx).concat(pts.slice(0, bestIdx));
           const area = (maxX - minX) * (maxY - minY);
-          rings.push({ pts: rotated, cx: sx / SAMPLE_PTS, cy: sy / SAMPLE_PTS, area });
-          sumX += sx;
-          sumY += sy;
+          rings.push({ pts: rotated, cx: sxAcc / SAMPLE_PTS, cy: syAcc / SAMPLE_PTS, area });
+          sumX += sxAcc;
+          sumY += syAcc;
           cnt += SAMPLE_PTS;
         }
         if (rings.length) {
@@ -153,15 +192,22 @@
     return pairs;
   }
 
-  async function computeVectorMorph(kf1, kf2, preferredMode) {
-    const [svgA, svgB] = await Promise.all([vectorizeCanvas(kf1.canvas), vectorizeCanvas(kf2.canvas)]);
-    const shapesA = extractPathsFromSvg(svgA);
-    const shapesB = extractPathsFromSvg(svgB);
+  async function computeVectorMorph(kf1, kf2, preferredMode, opts) {
+    const signal = opts && opts.signal;
+    const onProg = opts && opts.onProgress;
+    const p1 = makeProxyCanvas(kf1, 240);
+    const p2 = makeProxyCanvas(kf2, 240);
+    if (onProg) onProg(30, 'Vetorizando Keyframe 1...');
+    const svgA = await vectorizeCanvas(p1.canvas, signal);
+    if (onProg) onProg(58, 'Vetorizando Keyframe 2...');
+    const svgB = await vectorizeCanvas(p2.canvas, signal);
+    if (onProg) onProg(82, 'Extraindo e pareando formas...');
+    const shapesA = extractPathsFromSvg(svgA, p1.sx, p1.sy, signal);
+    const shapesB = extractPathsFromSvg(svgB, p2.sx, p2.sy, signal);
     if (!shapesA.length || !shapesB.length) {
       return { mode: 'simple', pairs: [], mesh: null };
     }
     const mode = (preferredMode === 'textured' || preferredMode === 'vector') ? preferredMode : 'vector';
-    // Estrutura reservada para futuro Mesh Warping (malha de triângulos / RigMesh)
     const meshStub = { ready: false, cols: 8, rows: 8, triangles: [] };
     return { mode, pairs: buildMorphPairs(shapesA, shapesB), mesh: meshStub };
   }
@@ -185,12 +231,24 @@
     }
   }
 
+  function getKfTexSource(kf) {
+    if (!kf) return null;
+    if (!Array.isArray(kf.objects) || !kf.objects.length) return kf.canvas;
+    const c = document.createElement('canvas');
+    c.width = (kf.canvas && kf.canvas.width) || 800;
+    c.height = (kf.canvas && kf.canvas.height) || 600;
+    drawKfComposite(c.getContext('2d'), kf);
+    return c;
+  }
+
   function renderMorphFrame(ctx, kf1, kf2, t, w, h) {
     const md = kf1.morphData;
     const mode = kf1.morph || (md && md.mode) || 'simple';
 
     // 1. Morph Texturizado: contorno vetorial interpolado como máscara + textura original (kf1 ↔ kf2)
     if (mode === 'textured' && md && md.pairs && md.pairs.length) {
+      const src1 = getKfTexSource(kf1);
+      const src2 = getKfTexSource(kf2);
       ctx.save();
       ctx.translate(-w / 2, -h / 2);
       for (const pair of md.pairs) {
@@ -206,13 +264,13 @@
         ctx.save();
         tracePairPath(ctx, pair, t);
         ctx.clip('evenodd');
-        if (kf1 && kf1.canvas && pair.alphaA > 0) {
+        if (src1 && pair.alphaA > 0) {
           ctx.globalAlpha = Math.max(0, Math.min(1, alpha * (1 - t)));
-          ctx.drawImage(kf1.canvas, ba.x, ba.y, ba.w, ba.h, ix, iy, iw, ih);
+          ctx.drawImage(src1, ba.x, ba.y, ba.w, ba.h, ix, iy, iw, ih);
         }
-        if (kf2 && kf2.canvas && pair.alphaB > 0) {
+        if (src2 && pair.alphaB > 0) {
           ctx.globalAlpha = Math.max(0, Math.min(1, alpha * t));
-          ctx.drawImage(kf2.canvas, bb.x, bb.y, bb.w, bb.h, ix, iy, iw, ih);
+          ctx.drawImage(src2, bb.x, bb.y, bb.w, bb.h, ix, iy, iw, ih);
         }
         ctx.restore();
       }

@@ -650,9 +650,19 @@
     (scene.objects || []).forEach(obj => {
       if (!obj) return;
       let built;
-      if (obj.type === 'cube') built = buildCubeFaces(obj);
-      else if (obj.type === 'sphere') built = buildSphereFaces(obj);
-      else if (obj.type === 'mannequin' || obj.type === 'hand' || obj.type === 'bust') {
+      if (obj.type === 'cube') {
+        built = buildCubeFaces(obj);
+        if (drawHandles && scene.selectedObjId === obj.id) {
+          const cp = projectPt([obj.x || 0, (obj.y || 0) + (obj.h || 1.4) * 0.5, obj.z || 0], cam, basis, w, h);
+          if (cp) jointOverlay.push({ objId: obj.id, joint: 'root', poseKey: 'root', x: cp.x, y: cp.y, isRoot: true });
+        }
+      } else if (obj.type === 'sphere') {
+        built = buildSphereFaces(obj);
+        if (drawHandles && scene.selectedObjId === obj.id) {
+          const cp = projectPt([obj.x || 0, (obj.y || 0) + (obj.r || 0.75), obj.z || 0], cam, basis, w, h);
+          if (cp) jointOverlay.push({ objId: obj.id, joint: 'root', poseKey: 'root', x: cp.x, y: cp.y, isRoot: true });
+        }
+      } else if (obj.type === 'mannequin' || obj.type === 'hand' || obj.type === 'bust') {
         built = obj.type === 'hand' ? buildHandFaces(obj) : (obj.type === 'bust' ? buildBustFaces(obj) : buildMannequinFaces(obj));
         if (drawHandles && scene.selectedObjId === obj.id) {
           built.bones.forEach(bn => {
@@ -868,6 +878,94 @@
     }).join('');
   }
 
+  function hideCtxMenu() {
+    const m = document.getElementById('g3d-ctx-menu');
+    if (m) m.style.display = 'none';
+  }
+
+  function showCtxMenu(x, y, items) {
+    if (!items || !items.length) return;
+    let m = document.getElementById('g3d-ctx-menu');
+    if (!m) {
+      m = document.createElement('div');
+      m.id = 'g3d-ctx-menu';
+      m.className = 'vid-ctx-menu';
+      document.body.appendChild(m);
+      window.addEventListener('click', hideCtxMenu);
+    }
+    m.innerHTML = '';
+    items.forEach(it => {
+      if (it.sep) {
+        const hr = document.createElement('div');
+        hr.style.cssText = 'height:1px;background:var(--border);margin:3px 4px';
+        m.appendChild(hr);
+        return;
+      }
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = it.label;
+      b.onclick = e => { e.stopPropagation(); hideCtxMenu(); it.action(); };
+      m.appendChild(b);
+    });
+    m.style.left = '0px';
+    m.style.top = '0px';
+    m.style.visibility = 'hidden';
+    m.style.display = 'flex';
+    const r = m.getBoundingClientRect();
+    const pad = 8, vw = window.innerWidth, vh = window.innerHeight;
+    let left = (x + r.width + pad > vw && x - r.width >= pad) ? (x - r.width) : x;
+    let top = (y + r.height + pad > vh && y - r.height >= pad) ? (y - r.height) : y;
+    left = Math.max(pad, Math.min(vw - r.width - pad, left));
+    top = Math.max(pad, Math.min(vh - r.height - pad, top));
+    m.style.left = Math.round(left) + 'px';
+    m.style.top = Math.round(top) + 'px';
+    m.style.visibility = 'visible';
+  }
+
+  function buildCtxItems(scene, sx, sy, hooks) {
+    const items = [];
+    const h = hooks || {};
+    if (scene) {
+      const lHit = hitTestLight(scene, sx, sy, 14);
+      const jHit = !lHit ? hitTestJoint(scene, sx, sy, 14) : null;
+      const oHitId = (!lHit && !jHit) ? hitTestObject(scene, sx, sy) : (jHit ? jHit.objId : null);
+      const obj = oHitId ? (scene.objects || []).find(o => o.id === oHitId) : null;
+
+      if (lHit) {
+        const lt = ensureLights(scene).find(x => x.id === lHit.lightId);
+        if (lt) {
+          items.push({ label: `💡 Editar "${lt.name}"`, action: () => { scene.selectedLightId = lt.id; scene.editFocus = 'light'; h.openGuide && h.openGuide(); } });
+          items.push({ label: lt.castShadow ? '🌑 Desligar Sombra desta luz' : '☀ Ligar Sombra desta luz', action: () => { lt.castShadow = !lt.castShadow; h.render && h.render(); } });
+          items.push({ label: '➕ Adicionar nova luz (+Luz)', action: () => { const ls = ensureLights(scene); const nl = makeLightObj(ls.length + 1); ls.push(nl); scene.selectedLightId = nl.id; scene.editFocus = 'light'; h.openGuide && h.openGuide(); } });
+        }
+      } else if (obj) {
+        items.push({ label: `📦 Editar "${obj.name}" (Guia 3D)`, action: () => { scene.selectedObjId = obj.id; scene.editFocus = 'object'; h.openGuide && h.openGuide(); } });
+        if (obj.type === 'mannequin') {
+          [['stand', '🧍 Pose: Em pé'], ['walk', '🚶 Pose: Andando'], ['run', '🏃 Pose: Correndo'], ['sit', '🪑 Pose: Sentado'], ['action', '🥊 Pose: Ação']].forEach(([pk, lbl]) => {
+            items.push({ label: lbl, action: () => { obj.poseName = pk; obj.pose = clonePose(POSE_PRESETS[pk]); scene.selectedObjId = obj.id; h.render && h.render(); } });
+          });
+        } else if (obj.type === 'hand') {
+          items.push({ label: obj.side === 'left' ? '🤚 Trocar para Mão Direita' : '✋ Trocar para Mão Esquerda', action: () => { obj.side = obj.side === 'left' ? 'right' : 'left'; h.render && h.render(); } });
+          [['open', '🖐 Mão: Aberta'], ['fist', '✊ Mão: Punho'], ['point', '☝ Mão: Apontar'], ['peace', '✌ Mão: Paz'], ['grab', '🤏 Mão: Segurar']].forEach(([pk, lbl]) => {
+            items.push({ label: lbl, action: () => { obj.poseName = pk; obj.pose = clonePose(HAND_PRESETS[pk]); h.render && h.render(); } });
+          });
+        } else if (obj.type === 'cube') {
+          items.push({ label: '📐 Zerar deformações do Cubo', action: () => { obj.taperX = 0; obj.taperZ = 0; obj.skewX = 0; obj.skewZ = 0; h.render && h.render(); } });
+        }
+        items.push({ label: '🔄 Zerar Rotação (0°, 0°, 0°)', action: () => { obj.rotX = 0; obj.rotY = 0; obj.rotZ = 0; h.render && h.render(); } });
+        items.push({ label: `🗑️ Excluir "${obj.name}"`, action: () => { scene.objects = (scene.objects || []).filter(o => o.id !== obj.id); scene.selectedObjId = (scene.objects[0] && scene.objects[0].id) || null; h.render && h.render(); } });
+      }
+      if (items.length) items.push({ sep: true });
+      items.push({ label: '💡 Abrir / Editar Guia 3D', action: () => { h.openGuide && h.openGuide(); } });
+      if (h.toggleGuideVisible) items.push({ label: '👁 Mostrar / Ocultar Guia 3D', action: h.toggleGuideVisible });
+    }
+    if (Array.isArray(h.commonItems) && h.commonItems.length) {
+      if (items.length) items.push({ sep: true });
+      items.push(...h.commonItems);
+    }
+    return items;
+  }
+
   window.EdGuide3D = {
     POSE_PRESETS,
     HAND_PRESETS,
@@ -882,6 +980,9 @@
     clonePose,
     interpolateScene,
     buildRotHtml,
+    showCtxMenu,
+    hideCtxMenu,
+    buildCtxItems,
     render,
     hitTestJoint,
     hitTestLight,

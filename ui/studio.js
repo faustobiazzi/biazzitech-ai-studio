@@ -13,20 +13,32 @@ let convEditable = true;
 let convData = null;
 let chatDisplay = '';
 
-function showLoading(msg, pct, sub) {
+function showLoading(msg, pct, sub, onCancel) {
   const ov = document.getElementById('studio-loader');
   if (!ov) return;
   ov.style.display = 'flex';
   const m = document.getElementById('loader-msg');
   const b = document.getElementById('loader-bar');
   const s = document.getElementById('loader-sub');
+  const cb = document.getElementById('loader-cancel-btn');
   if (m && msg) m.textContent = msg;
   if (b && pct != null) b.style.width = Math.max(5, Math.min(100, pct)) + '%';
   if (s) s.textContent = sub || 'Processando...';
+  if (cb) {
+    if (typeof onCancel === 'function') {
+      cb.style.display = '';
+      cb.onclick = () => { hideLoading(); onCancel(); };
+    } else {
+      cb.style.display = 'none';
+      cb.onclick = null;
+    }
+  }
 }
 function hideLoading() {
   const ov = document.getElementById('studio-loader');
   if (ov) ov.style.display = 'none';
+  const cb = document.getElementById('loader-cancel-btn');
+  if (cb) { cb.style.display = 'none'; cb.onclick = null; }
 }
 
 function syncToolOptsVisibility(rootSelector, tool) {
@@ -2911,7 +2923,18 @@ async function loadMe() {
   if ((vis.chat || vis.image) && window.loadLoreUniverses) loadLoreUniverses();
   if (vis.chat || vis.image) refreshDemo();
   if (vis.image) loadGallery(false);
-  if (vis.config) { loadProviders(true); setInterval(() => loadProviders(false), 15000); }
+  if (vis.config) {
+    loadProviders(true);
+    fetch('/api/config/console-log').then(r => r.json()).then(d => {
+      const cb = document.getElementById('cfg-net-log');
+      if (cb && d && d.ok) cb.checked = !!d.monitor_network;
+    }).catch(() => {});
+    setInterval(() => {
+      if (document.hidden) return;
+      const aiActive = ['view-chat', 'view-image', 'view-config'].some(id => document.getElementById(id)?.classList.contains('active'));
+      if (aiActive) loadProviders(false);
+    }, 15000);
+  }
   const startBar = document.getElementById('cfg-start-bar');
   if (startBar) startBar.style.display = (me.user || me.is_local) ? '' : 'none';
   const globalWrap = document.getElementById('cfg-start-global-wrap');
@@ -3376,3 +3399,15 @@ async function installApp() {
   const b = document.getElementById('btn-install');
   if (b) b.style.display = 'none';
 }
+
+window.toggleConsoleNetLog = async function (enabled) {
+  try {
+    const r = await fetch('/api/config/console-log', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ monitor_network: !!enabled }),
+    });
+    const d = await r.json();
+    if (window.setStatus) setStatus(d && d.monitor_network ? 'Monitoramento de rede no console ativado.' : 'Console de rede silenciado.');
+  } catch (e) { /* ignore */ }
+};

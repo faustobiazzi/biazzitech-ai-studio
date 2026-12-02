@@ -57,19 +57,27 @@ def _perp_dist(pt, a, b):
 def _rdp(pts, eps):
     if len(pts) < 3 or eps <= 0:
         return pts
-    dmax = 0.0
-    idx = 0
-    end = len(pts) - 1
-    for i in range(1, end):
-        d = _perp_dist(pts[i], pts[0], pts[end])
-        if d > dmax:
-            dmax = d
-            idx = i
-    if dmax > eps:
-        left = _rdp(pts[: idx + 1], eps)
-        right = _rdp(pts[idx:], eps)
-        return left[:-1] + right
-    return [pts[0], pts[end]]
+    keep = bytearray(len(pts))
+    keep[0] = 1
+    keep[-1] = 1
+    stack = [(0, len(pts) - 1)]
+    while stack:
+        s, e = stack.pop()
+        if e - s < 2:
+            continue
+        dmax = 0.0
+        idx = s
+        a, b = pts[s], pts[e]
+        for i in range(s + 1, e):
+            d = _perp_dist(pts[i], a, b)
+            if d > dmax:
+                dmax = d
+                idx = i
+        if dmax > eps:
+            keep[idx] = 1
+            stack.append((s, idx))
+            stack.append((idx, e))
+    return [pts[i] for i in range(len(pts)) if keep[i]]
 
 
 def _simplify_closed(pts, eps):
@@ -216,7 +224,7 @@ def vectorize_color(rgba_bytes, width, height, max_colors=8, smoothness=1.4):
         loops = _trace_directed_loops(mask, w, h)
         d_parts = []
         for lp in loops:
-            if len(lp) < 4:
+            if len(lp) < 8:
                 continue
             d_str = _loop_to_bezier_d(_simplify_closed(lp, eps))
             if d_str:
