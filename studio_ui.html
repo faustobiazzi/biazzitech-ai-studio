@@ -457,7 +457,7 @@
             <span class="ed-sep"></span>
             <button class="mini-btn" onclick="edRemoveBgCorners()" title="Remove o fundo conectado aos cantos usando a tolerância abaixo">✂ Remover fundo</button>
             <button class="mini-btn" onclick="edCleanSelectionBg()" title="Remove o fundo apenas dentro da seleção/laço atual usando a tolerância">🧹 Limpar Fundo (Seleção)</button>
-            <button class="mini-btn" onclick="edAiCleanSelection()" title="Assistente inteligente/IA para limpar o fundo apenas do trecho selecionado">✨ Limpar Trecho (IA)</button>
+            <button class="mini-btn ai-only" onclick="edAiCleanSelection()" title="Assistente inteligente/IA para limpar o fundo apenas do trecho selecionado">✨ Limpar Trecho (IA)</button>
             <button class="mini-btn" onclick="edInvertColors()" title="Inverter cores da seleção ou imagem (Ctrl+I)">◐ Inverter (Ctrl+I)</button>
             <button class="mini-btn" onclick="edOpenVectorizeModal()" title="Vetorizar / Arte-Final em .SVG (P&amp;B ou Blocos de Cores)">✒️ Vetorizar (.SVG)</button>
             <button class="mini-btn key-save" id="ed-return-kf-btn2" style="display:none" onclick="edReturnToKeyframe()" title="Devolver este desenho para o Keyframe do Estúdio 2D">↩ Aplicar no Keyframe</button>
@@ -498,6 +498,7 @@
       </div>
       <button class="ed-tool" data-tool="select" onclick="edSetTool('select')" title="Seleção retangular (Ctrl+A seleciona tudo, Delete limpa, Ctrl+I inverte)">⬚</button>
       <button class="ed-tool" data-tool="lasso" onclick="edSetTool('lasso')" title="Laço Magnético (aproxima nas bordas; clique ou arraste; duplo clique fecha; Shift desliga ímã)">🧲</button>
+      <button class="ed-tool" data-tool="lasso_free" onclick="edSetTool('lasso_free')" title="Seleção mão livre (arraste para contornar e solte para fechar a seleção)">➰</button>
       <button class="ed-tool" data-tool="frame" onclick="edSetTool('frame')" title="Demarcar frame de spritesheet (arraste sobre um sprite)">🎞</button>
       <button class="ed-tool" data-tool="pan" onclick="edSetTool('pan')" title="Mover visualização (ou segure Espaço)">✋</button>
       <div class="ed-tool-opts">

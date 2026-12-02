@@ -1636,6 +1636,15 @@
         return;
       }
 
+      if (state.tool === 'lasso_free') {
+        state.lassoPts = [{ x: pt.x, y: pt.y }];
+        state.polySelection = null;
+        state.selection = null;
+        state.drawing = true;
+        renderAll();
+        return;
+      }
+
       if (state.tool === 'lasso') {
         if (state.lassoPts.length >= 3) {
           const p0 = state.lassoPts[0];
@@ -1647,7 +1656,8 @@
             return;
           }
         }
-        const snapped = e.shiftKey ? pt : snapToEdge(pt.x, pt.y, 6);
+        const rad = (state.zoom >= 4 || Math.max(state.w, state.h) <= 128) ? 2 : 5;
+        const snapped = e.shiftKey ? pt : snapToEdge(pt.x, pt.y, rad);
         state.drawing = true;
         state.lassoPts.push(snapped);
         renderAll();
@@ -1738,10 +1748,13 @@
         renderAll();
         return;
       }
-      if (state.tool === 'lasso' && state.drawing) {
-        const snapped = e.shiftKey ? pt : snapToEdge(pt.x, pt.y, 6);
+      if ((state.tool === 'lasso' || state.tool === 'lasso_free') && state.drawing) {
+        const isFree = state.tool === 'lasso_free';
+        const isPx = state.zoom >= 4 || Math.max(state.w, state.h) <= 128;
+        const snapped = (isFree || e.shiftKey) ? { x: pt.x, y: pt.y } : snapToEdge(pt.x, pt.y, isPx ? 2 : 5);
         const last = state.lassoPts[state.lassoPts.length - 1];
-        if (!last || Math.hypot(snapped.x - last.x, snapped.y - last.y) >= 3) {
+        const minStep = (isFree || isPx) ? 1 : 2;
+        if (!last || Math.hypot(snapped.x - last.x, snapped.y - last.y) >= minStep) {
           state.lassoPts.push(snapped);
           renderAll();
         }
@@ -1819,6 +1832,12 @@
         }
         state.shapePreview = null;
         state.shapeStart = null;
+      } else if (state.drawing && state.tool === 'lasso_free') {
+        if (state.lassoPts.length >= 3) {
+          state.polySelection = state.lassoPts.slice();
+          state.selection = null;
+        }
+        state.lassoPts = [];
       } else if (state.drawing && SHAPE_TOOLS.has(state.tool) && state.shapeStart) {
         const end = state.lastPt || state.shapeStart;
         const style = $('ed-shape-style')?.value || 'outline';
@@ -1858,7 +1877,7 @@
         renderAll();
       }
       if (e.key === 'Escape' && state.tool === 'polygon' && state.polyPts.length) { e.preventDefault(); state.polyPts = []; state.shapePreview = null; renderAll(); }
-      if (e.key === 'Escape' && state.tool === 'lasso' && state.lassoPts.length) { e.preventDefault(); state.lassoPts = []; renderAll(); }
+      if (e.key === 'Escape' && (state.tool === 'lasso' || state.tool === 'lasso_free') && state.lassoPts.length) { e.preventDefault(); state.lassoPts = []; renderAll(); }
       if (e.key === 'Enter' && state.pendingShape) { e.preventDefault(); edAnchorShape(); }
       if (e.key === 'Escape' && state.pendingShape) { e.preventDefault(); edCancelShape(); }
       if (e.key === 'Escape' && !state.pendingShape && (state.selection || state.polySelection)) { e.preventDefault(); state.selection = null; state.polySelection = null; renderAll(); }
@@ -2484,21 +2503,24 @@
   function snapToEdge(px, py, radius) {
     const l = curLayer();
     if (!l || l.isGroup) return { x: px, y: py };
-    const r = radius || 6;
+    const r = radius || 4;
     const x0 = Math.max(1, px - r), y0 = Math.max(1, py - r);
     const x1 = Math.min(state.w - 2, px + r), y1 = Math.min(state.h - 2, py + r);
     if (x1 <= x0 || y1 <= y0) return { x: px, y: py };
     const gw = x1 - x0 + 3, gh = y1 - y0 + 3;
     const data = l.ctx.getImageData(x0 - 1, y0 - 1, gw, gh).data;
-    const lum = (ix, iy) => {
+    const edgeSample = (ix, iy) => {
       const o = ((iy - (y0 - 1)) * gw + (ix - (x0 - 1))) * 4;
-      return (data[o] + data[o + 1] + data[o + 2]) * (data[o + 3] / 255);
+      const a = data[o + 3];
+      return [(data[o] + data[o + 1] + data[o + 2]) * (a / 255), a];
     };
-    let bestX = px, bestY = py, bestG = 28; // limiar minimo para nao puxar em area lisa
+    let bestX = px, bestY = py, bestG = 24;
     for (let y = y0; y <= y1; y++) {
       for (let x = x0; x <= x1; x++) {
-        const g = Math.abs(lum(x + 1, y) - lum(x - 1, y)) + Math.abs(lum(x, y + 1) - lum(x, y - 1));
-        const distPen = Math.hypot(x - px, y - py) * 4;
+        const [lx1, ax1] = edgeSample(x + 1, y), [lx0, ax0] = edgeSample(x - 1, y);
+        const [ly1, ay1] = edgeSample(x, y + 1), [ly0, ay0] = edgeSample(x, y - 1);
+        const g = Math.abs(lx1 - lx0) + Math.abs(ly1 - ly0) + (Math.abs(ax1 - ax0) + Math.abs(ay1 - ay0)) * 1.5;
+        const distPen = Math.hypot(x - px, y - py) * 6;
         if (g - distPen > bestG) { bestG = g - distPen; bestX = x; bestY = y; }
       }
     }
