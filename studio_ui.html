@@ -501,10 +501,13 @@
       <button class="ed-tool" data-tool="frame" onclick="edSetTool('frame')" title="Demarcar frame de spritesheet (arraste sobre um sprite)">🎞</button>
       <button class="ed-tool" data-tool="pan" onclick="edSetTool('pan')" title="Mover visualização (ou segure Espaço)">✋</button>
       <div class="ed-tool-opts">
-        <label title="Tamanho do pincel/borracha">Tam: <strong id="ed-size-lbl">1</strong>px
+        <label data-tool-opt="size" title="Tamanho do pincel/borracha">Tam: <strong id="ed-size-lbl">1</strong>px
           <input id="ed-size" type="range" min="1" max="64" value="1" oninput="edSetSize(this.value)">
         </label>
-        <label title="Formato da ponta do pincel/lápis/borracha">Formato:
+        <label data-tool-opt="pressure" title="Pressão / Opacidade do pincel (5% a 100%)">Pressão: <strong id="ed-brush-op-lbl">100</strong>%
+          <input id="ed-brush-op" type="range" min="5" max="100" value="100" oninput="document.getElementById('ed-brush-op-lbl').textContent=this.value">
+        </label>
+        <label data-tool-opt="brush_shape" title="Formato da ponta do pincel/lápis/borracha">Formato:
           <select id="ed-shape" onchange="edSetShape(this.value)" style="width:100%;margin-top:2px">
             <option value="square" selected>■ Quadrado (pixel)</option>
             <option value="circle_px">● Redondo (pixel)</option>
@@ -513,15 +516,27 @@
             <option value="custom">★ Ponta importada</option>
           </select>
         </label>
-        <label class="mini-btn" style="cursor:pointer;text-align:center" title="Importar imagem PNG como ponta de pincel personalizada">🖌 Importar ponta (PNG)
+        <label data-tool-opt="brush_shape" class="mini-btn" style="cursor:pointer;text-align:center" title="Importar imagem PNG como ponta de pincel personalizada">🖌 Importar ponta (PNG)
           <input type="file" accept="image/png,image/*" style="display:none" onchange="edImportBrushStamp(this)">
         </label>
-        <label title="Tolerância do balde/varinha/remoção de fundo">Tol: <strong id="ed-tol-lbl">24</strong>
+        <label data-tool-opt="tol" title="Tolerância do balde/varinha/remoção de fundo">Tol: <strong id="ed-tol-lbl">24</strong>
           <input id="ed-tol" type="range" min="0" max="120" value="24" oninput="edSetTol(this.value)">
         </label>
-        <label class="ed-chk"><input id="ed-sym-x" type="checkbox"> Espelho X</label>
-        <label class="ed-chk"><input id="ed-sym-y" type="checkbox"> Espelho Y</label>
-        <label title="Estilo das formas (vazado, preenchido ou tracejado)">Estilo forma:
+        <label data-tool-opt="mirror" class="ed-chk"><input id="ed-sym-x" type="checkbox"> Espelho X</label>
+        <label data-tool-opt="mirror" class="ed-chk"><input id="ed-sym-y" type="checkbox"> Espelho Y</label>
+        <label data-tool-opt="geo_type" title="Escolha a forma geométrica para desenhar ao usar ▭">Tipo de forma:
+          <select id="ed-shape-type" onchange="edSelectShapeType(this.value)" style="width:100%;margin-top:2px">
+            <option value="rect" selected>▭ Retângulo</option>
+            <option value="ellipse">◯ Elipse / Círculo</option>
+            <option value="tri_iso">△ Tri. Isósceles</option>
+            <option value="tri_eq">▲ Tri. Equilátero</option>
+            <option value="tri_right">⊿ Tri. Retângulo</option>
+            <option value="diamond">◆ Losango</option>
+            <option value="star">★ Estrela (5 pontas)</option>
+            <option value="arrow">➡ Seta</option>
+          </select>
+        </label>
+        <label data-tool-opt="shape_style" title="Estilo das formas (vazado, preenchido ou tracejado)">Estilo forma:
           <select id="ed-shape-style" onchange="edUpdatePendingStyle()" style="width:100%;margin-top:2px">
             <option value="outline" selected>Vazado (Cor 1)</option>
             <option value="fill">Preenchido (Cor 1 + Cor 2)</option>
@@ -573,6 +588,7 @@
 
     <!-- Camadas (Layers) à direita -->
     <div class="ed-layers-panel" id="ed-layers-panel">
+      <div id="ed-layers-resizer" class="ed-layers-resizer" title="Arraste para alargar o painel de camadas (duplo clique restaura padrão)"></div>
       <div class="ed-layers-head ed-layers-head-col">
         <div class="ed-layers-title-row">
           <strong>Camadas</strong>
@@ -831,18 +847,37 @@
         <button class="mini-btn" onclick="vidSaveProject()" title="Salvar projeto completo de animação (.btvideo com camadas, keyframes e áudios)">💾 Salvar .btvideo</button>
         <label class="mini-btn" style="cursor:pointer" title="Abrir projeto salvo (.btvideo / .json)">📂 Abrir .btvideo<input type="file" accept=".btvideo,.json" style="display:none" onchange="vidLoadProject(this)"></label>
         <button class="mini-btn" onclick="vidOpenAiModal()" title="Pedir à IA para gerar ou ajustar keyframes e tweens na timeline">✨ IA Timeline</button>
+        <button class="mini-btn" onclick="vidOpenScriptModal()" title="Criar/animar keyframes por script simples (100% offline, sem IA)">📜 Script</button>
         <button class="mini-btn" onclick="vidExportWebm(false)" title="Exportar vídeo com áudio em .WEBM (nativo)">🎥 Exportar .WEBM</button>
         <button class="mini-btn key-save" onclick="vidExportWebm(true)" title="Exportar .MP4 (requer FFmpeg no PC)">🎞 Exportar .MP4</button>
       </div>
     </div>
     <div class="doc-ribbon-body">
       <div class="toolbar ed-toolbar doc-ribbon-pane" style="gap:6px;flex-wrap:wrap">
-        <button class="mini-btn" onclick="vidUndo()" title="Desfazer traço no keyframe (Ctrl+Z)">↶ Desfazer</button>
+        <button class="mini-btn" id="vid-undo-btn" onclick="vidUndo()" title="Desfazer ação no keyframe (Ctrl+Z)" disabled>↶ Desfazer</button>
+        <button class="mini-btn" id="vid-redo-btn" onclick="vidRedo()" title="Refazer ação no keyframe (Ctrl+Y / Ctrl+Shift+Z)" disabled>↷ Refazer</button>
         <span class="ed-sep"></span>
         <button class="mini-btn" id="vid-onion-btn" onclick="vidToggleOnion()" title="Papel vegetal: mostra frame anterior e próximo translúcidos">🧅 Onion Skin</button>
         <button class="mini-btn" onclick="vidInsertKeyframe()" title="Criar/duplicar Keyframe no frame atual (F6)">◆ +Keyframe</button>
         <button class="mini-btn" onclick="vidDeleteKeyframe()" title="Remover Keyframe do frame atual">◇ -Keyframe</button>
-        <button class="mini-btn" id="vid-tween-btn" onclick="vidToggleTween()" title="Interpolar posição, escala, rotação e opacidade até o próximo keyframe">✨ Tween</button>
+        <button class="mini-btn" id="vid-tween-btn" onclick="vidToggleTween()" title="Interpolar posição, escala, rotação, opacidade e juntas do Rig até o próximo keyframe">✨ Tween</button>
+        <button class="mini-btn" id="vid-morph-btn" onclick="vidToggleMorph()" title="Morph entre este keyframe e o próximo (vetoriza via /api/editor/vectorize-svg com fallback simples)">🦋 Morph</button>
+        <select id="vid-morph-mode" onchange="vidSetMorphMode(this.value)" title="Tipo de Morph" style="font-size:11px">
+          <option value="vector">Morph: Vetorial</option>
+          <option value="textured">Morph: Textura + Silhueta</option>
+          <option value="simple">Morph: Simples (Fade)</option>
+        </select>
+        <span class="vid-hint-wrap">
+          <button class="mini-btn" type="button" onclick="this.parentElement.classList.toggle('open')" aria-label="Ajuda sobre tipos de Morph">?</button>
+          <div class="vid-hintbox">
+            <strong>🦋 Tipos de Morph — Como funciona e o que esperar</strong>
+            <div><b>1. Vetorial:</b> vetoriza em até 8 cores e interpola contorno e cor. <i>Pode ocorrer:</i> texturas viram manchas chapadas (ideal para desenhos limpos).</div>
+            <div><b>2. Textura + Silhueta:</b> usa o contorno vetorial como máscara (<code>clip</code>) com as texturas originais dentro. <i>Pode ocorrer:</i> esticamento ou leve dupla transparência se as proporções mudarem muito.</div>
+            <div><b>3. Simples (Fade):</b> crossfade direto entre os bitmaps. <i>Pode ocorrer:</i> mantém 100% da textura, mas sem deformar a forma (efeito dissolve).</div>
+          </div>
+        </span>
+        <button class="mini-btn" id="vid-rig-btn" onclick="vidOpenRigWizard()" title="Wizard de Rig 2D: esqueleto, juntas (homem-palito ou por partes) e detecção de asset">🦴 Rig 2D</button>
+        <button class="mini-btn" onclick="vidRigToSpritesheet()" title="Renderizar animação da timeline para o Editor de Spritesheets">🎞️ → Spritesheet</button>
         <span class="ed-sep"></span>
         <label class="mini-btn" style="cursor:pointer" title="Inserir imagem do PC no Keyframe atual">📂 Imagem<input type="file" accept="image/*" style="display:none" onchange="vidImportImageFile(this)"></label>
         <button class="mini-btn" onclick="vidSendKfToFullEditor()" title="Opcional: editar este Keyframe no Editor de Imagens completo (camadas, laço magnético, vetorizador)">🎨 Editor Completo</button>
@@ -871,16 +906,32 @@
       <button class="ed-tool vid-tool" data-vtool="ellipse" onclick="vidSetTool('ellipse')" title="Elipse / Círculo">◯</button>
       <button class="ed-tool vid-tool" data-vtool="move" onclick="vidSetTool('move')" title="Mover posição (X/Y) do Keyframe no palco">✋</button>
       <button class="ed-tool vid-tool" data-vtool="rotate" onclick="vidSetTool('rotate')" title="Rotacionar objeto/keyframe no palco (arraste)">🔄</button>
+      <button class="ed-tool vid-tool" data-vtool="rig" onclick="vidSetTool('rig')" title="Mover juntas do Rig 2D no palco (Shift para girar só 1 osso)">🦴</button>
       <div class="ed-tool-opts">
-        <label>Tam: <strong id="vid-size-lbl">4</strong>px
+        <label data-tool-opt="size">Tam: <strong id="vid-size-lbl">4</strong>px
           <input id="vid-bsize" type="range" min="1" max="40" value="4" oninput="document.getElementById('vid-size-lbl').textContent=this.value">
         </label>
-        <label>Tol: <strong id="vid-tol-lbl">24</strong>
+        <label data-tool-opt="pressure" title="Pressão / Opacidade do pincel (5% a 100%)">Pressão: <strong id="vid-brush-op-lbl">100</strong>%
+          <input id="vid-brush-op" type="range" min="5" max="100" value="100" oninput="document.getElementById('vid-brush-op-lbl').textContent=this.value">
+        </label>
+        <label data-tool-opt="tol">Tol: <strong id="vid-tol-lbl">24</strong>
           <input id="vid-tol" type="range" min="0" max="120" value="24" oninput="document.getElementById('vid-tol-lbl').textContent=this.value">
         </label>
-        <label class="ed-chk"><input id="vid-sym-x" type="checkbox"> Espelho X</label>
-        <label class="ed-chk"><input id="vid-sym-y" type="checkbox"> Espelho Y</label>
-        <label>Estilo forma:
+        <label data-tool-opt="mirror" class="ed-chk"><input id="vid-sym-x" type="checkbox"> Espelho X</label>
+        <label data-tool-opt="mirror" class="ed-chk"><input id="vid-sym-y" type="checkbox"> Espelho Y</label>
+        <label data-tool-opt="geo_type" title="Escolha a forma geométrica para desenhar ao usar ▭">Tipo de forma:
+          <select id="vid-shape-type" onchange="vidSelectShapeType(this.value)" style="width:100%;margin-top:2px">
+            <option value="rect" selected>▭ Retângulo</option>
+            <option value="ellipse">◯ Elipse / Círculo</option>
+            <option value="tri_iso">△ Tri. Isósceles</option>
+            <option value="tri_eq">▲ Tri. Equilátero</option>
+            <option value="tri_right">⊿ Tri. Retângulo</option>
+            <option value="diamond">◆ Losango</option>
+            <option value="star">★ Estrela (5 pontas)</option>
+            <option value="arrow">➡ Seta</option>
+          </select>
+        </label>
+        <label data-tool-opt="shape_style">Estilo forma:
           <select id="vid-shape-style" style="width:100%;margin-top:2px">
             <option value="outline" selected>Vazado (Cor 1)</option>
             <option value="fill">Preenchido (Cor 1 + Cor 2)</option>
@@ -915,11 +966,30 @@
           <canvas id="vid-stage" width="800" height="600"></canvas>
         </div>
         <div id="vid-kf-props" class="vid-kf-props">
-          <span>Transformação do Keyframe:</span>
+          <label title="Selecione um objeto independente desta camada para editar X, Y, Escala, Rotação e Pivô sem afetar outros itens">Alvo:
+            <select id="vid-obj-select" style="width:auto;max-width:140px" onchange="vidSelectObj(this.value)">
+              <option value="">Camada inteira (Keyframe)</option>
+            </select>
+          </label>
+          <button type="button" class="btn-sec" style="padding:3px 7px;font-size:11px" onclick="vidConvertDrawingToObj()" title="Isola o desenho livre da camada em um objeto independente com pivô próprio">Desenho→Obj</button>
+          <button type="button" id="vid-obj-flatten-btn" class="btn-sec" style="padding:3px 7px;font-size:11px;display:none" onclick="vidFlattenSelectedObj()" title="Achata o objeto selecionado de volta para os pixels da camada">Achatar</button>
+          <button type="button" id="vid-obj-del-btn" class="btn-sec" style="padding:3px 7px;font-size:11px;display:none" onclick="vidDeleteSelectedObj()" title="Remove o objeto selecionado">Excluir Obj</button>
+          <span class="ed-sep"></span>
           <label>X: <input id="vid-kf-x" type="number" value="0" style="width:54px" oninput="vidUpdateKfProp('x', this.value)"></label>
           <label>Y: <input id="vid-kf-y" type="number" value="0" style="width:54px" oninput="vidUpdateKfProp('y', this.value)"></label>
           <label>Escala(%): <input id="vid-kf-sc" type="number" min="10" max="400" value="100" style="width:54px" oninput="vidUpdateKfProp('scale', this.value)"></label>
           <label>Rot(°): <input id="vid-kf-rot" type="number" min="-360" max="360" value="0" style="width:54px" oninput="vidUpdateKfProp('rot', this.value)"></label>
+          <span id="vid-obj-pivot-wrap" style="display:none;align-items:center;gap:4px">
+            <label title="Pivô X (%) do objeto (50 = centro). Também pode arrastar a mira ⊕ no palco">Pivô X%: <input id="vid-obj-px" type="number" min="-100" max="200" value="50" style="width:46px" oninput="vidUpdateKfProp('px', this.value)"></label>
+            <label title="Pivô Y (%) do objeto (50 = centro). Também pode arrastar a mira ⊕ no palco">Y%: <input id="vid-obj-py" type="number" min="-100" max="200" value="50" style="width:46px" oninput="vidUpdateKfProp('py', this.value)"></label>
+          </span>
+          <label title="Define se a ferramenta Rotacionar gira os pixels atuais (Objeto) ou a propriedade de rotação do Keyframe (Tween)">Rot. em:
+            <select id="vid-rot-target" style="width:auto">
+              <option value="object" selected>Objeto (padrão)</option>
+              <option value="keyframe">Keyframe (Tween)</option>
+            </select>
+          </label>
+          <button type="button" class="btn-sec" style="padding:3px 7px;font-size:11px" onclick="vidBakeKfRotation()" title="Aplica a rotação do keyframe diretamente aos pixels e zera Rot(°)">Aplicar Rot.</button>
           <label>Opac(%): <input id="vid-kf-op" type="number" min="0" max="100" value="100" style="width:50px" oninput="vidUpdateKfProp('opacity', this.value)"></label>
           <label>Transição:
             <select id="vid-kf-trans" onchange="vidUpdateKfProp('transIn', this.value)" title="Efeito de entrada da imagem neste keyframe">
@@ -981,7 +1051,18 @@
           <button class="mini-btn" onclick="vidDeleteSelectedClip()" title="Remover clipe selecionado">🗑️ Deletar</button>
         </div>
       </div>
-      <div class="vid-timeline-wrap">
+      <div class="vid-timeline-wrap" id="vid-timeline-wrap">
+        <div class="vid-tl-toolbar">
+          <span style="font-weight:600;color:var(--text)">Timeline</span>
+          <span style="flex:1"></span>
+          <label style="display:flex;align-items:center;gap:5px;font-size:11px" title="Zoom horizontal da timeline (amplia frames, clipes de vídeo e waveform de áudio)">
+            🔍 Zoom:
+            <button class="mini-btn" onclick="vidStepTimelineZoom(-6)" title="Diminuir zoom da timeline">−</button>
+            <input id="vid-tl-zoom" type="range" min="10" max="64" value="18" style="width:92px" oninput="vidSetTimelineZoom(this.value)">
+            <button class="mini-btn" onclick="vidStepTimelineZoom(6)" title="Aumentar zoom da timeline">+</button>
+            <span id="vid-tl-zoom-lbl" style="min-width:34px;text-align:right">100%</span>
+          </label>
+        </div>
         <div class="vid-tl-ruler" id="vid-tl-ruler"></div>
         <div class="vid-tl-rows" id="vid-tl-rows"></div>
       </div>
@@ -1030,6 +1111,53 @@
   </div>
 </div>
 
+<!-- MODAL: AJUDA DOS MODOS DE MORPH -->
+<div id="vid-morph-help-modal" class="overlay" style="display:none;z-index:120" onclick="if (event.target === this) this.style.display='none'">
+  <div class="login-box" style="width:min(540px,94vw);gap:10px">
+    <h3 style="margin:0;font-size:14px">🦋 Tipos de Morph — Como funciona e o que esperar</h3>
+    <div style="font-size:12px;line-height:1.5;display:flex;flex-direction:column;gap:8px">
+      <div style="background:rgba(255,255,255,0.04);padding:8px;border-radius:6px">
+        <strong>1. Vetorial (Formas Limpas)</strong><br>
+        Vetoriza os dois keyframes em até 8 cores e interpola os pontos do contorno e a cor.<br>
+        <span style="color:#ffd54f">O que pode ocorrer:</span> texturas e degrades viram manchas chapadas; ideal para desenhos, ícones e silhuetas simples.
+      </div>
+      <div style="background:rgba(255,255,255,0.04);padding:8px;border-radius:6px">
+        <strong>2. Textura + Silhueta (Contorno Vetorial + Bitmap)</strong><br>
+        Usa o contorno vetorial interpolado como máscara (<code>clip</code>) e desenha as texturas originais por dentro com crossfade proporcional ao tamanho.<br>
+        <span style="color:#ffd54f">O que pode ocorrer:</span> mantém a textura original, mas se as duas formas tiverem proporções muito diferentes, a textura pode esticar/comprimir ou mostrar leve transparência dupla no meio. <em>(Base pronta para futuro Mesh Warping por triângulos.)</em>
+      </div>
+      <div style="background:rgba(255,255,255,0.04);padding:8px;border-radius:6px">
+        <strong>3. Simples (Crossfade / Fade)</strong><br>
+        Mistura suavemente a opacidade entre o keyframe atual e o próximo sem deformar os contornos.<br>
+        <span style="color:#ffd54f">O que pode ocorrer:</span> preserva 100% da nitidez e textura, mas não transforma a forma (efeito "fantasma"/dissolve).
+      </div>
+    </div>
+    <div style="display:flex;justify-content:flex-end">
+      <button class="primary-btn" onclick="document.getElementById('vid-morph-help-modal').style.display='none'">Entendi</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL: SCRIPT MANUAL NA TIMELINE (SEM IA) -->
+<div id="vid-script-modal" class="overlay" style="display:none;z-index:120" onclick="if (event.target === this) this.style.display='none'">
+  <div class="login-box" style="width:min(520px,94vw);gap:10px">
+    <h3 style="margin:0;font-size:14px">📜 Script Manual da Timeline (100% Offline, sem IA)</h3>
+    <div class="ref-name" style="font-size:11.5px;line-height:1.45">
+      Escreva 1 comando por linha (linhas com <code>#</code> são comentários). Exemplo:<br>
+      <code>f1 x=-160 y=0 scale=100 rot=0 op=100 tween</code><br>
+      <code>f24 x=160 y=-20 scale=110 rot=12 op=100</code>
+    </div>
+    <textarea id="vid-script-input" rows="7" style="width:100%;font-family:monospace;font-size:12px"># Exemplo simples na camada ativa:
+f1 x=-160 y=0 rot=0 op=100 tween
+f24 x=160 y=-20 rot=12 op=100</textarea>
+    <div id="vid-script-msg" class="ref-name" style="font-size:11.5px"></div>
+    <div style="display:flex;gap:8px;justify-content:flex-end">
+      <button class="mini-btn" onclick="document.getElementById('vid-script-modal').style.display='none'">Fechar</button>
+      <button class="primary-btn" onclick="vidRunManualScript()">▶ Executar Script</button>
+    </div>
+  </div>
+</div>
+
 <!-- MODAL: IA NA TIMELINE DO ESTÚDIO 2D -->
 <div id="vid-ai-modal" class="overlay" style="display:none;z-index:120" onclick="if (event.target === this) this.style.display='none'">
   <div class="login-box" style="width:min(480px,94vw);gap:10px">
@@ -1050,6 +1178,18 @@
   <div class="toolbar cfg-tabs">
     <button class="mini-btn on" id="cfg-tab-providers" onclick="switchConfigTab('providers')">🔑 Provedores</button>
     <button class="mini-btn" id="cfg-tab-access" onclick="switchConfigTab('access')">🔒 Acesso &amp; Preferências</button>
+    <button class="mini-btn" id="cfg-tab-about" data-no-start="1" onclick="switchConfigTab('about')">ℹ️ Sobre / About</button>
+    <button class="mini-btn" id="cfg-theme-btn" style="margin-left:auto" onclick="btToggleLightMode()" title="Alternar entre tema escuro (padrão) e modo claro (fundo branco, texto preto)">💡 Modo Claro</button>
+  </div>
+  <div id="cfg-start-bar" class="toolbar" style="border-bottom:1px solid var(--border);gap:8px;flex-wrap:wrap;display:none">
+    <label style="font-size:12px;display:flex;align-items:center;gap:6px">
+      🏠 <strong>Tela inicial ao abrir:</strong>
+      <select id="cfg-start-tab" onchange="saveStartTabPref(this.value)"></select>
+    </label>
+    <label id="cfg-start-global-wrap" style="display:none;font-size:11.5px;color:var(--muted);align-items:center;gap:4px;cursor:pointer">
+      <input type="checkbox" id="cfg-start-global" onchange="saveStartTabPref(document.getElementById('cfg-start-tab')?.value || '')"> Fixar como padrão global (ADM / localhost)
+    </label>
+    <span id="cfg-start-msg" style="font-size:11.5px;color:var(--muted)"></span>
   </div>
   <div id="cfg-pane-providers" class="cfg-pane active">
     <div class="toolbar">
@@ -1064,6 +1204,53 @@
   </div>
   <div id="cfg-pane-access" class="cfg-pane" style="display:none">
     <div id="access-body" class="access-body"></div>
+  </div>
+  <div id="cfg-pane-about" class="cfg-pane" style="display:none;overflow-y:auto;padding:16px">
+    <div style="max-width:860px;margin:0 auto;display:flex;flex-direction:column;gap:16px">
+      <div style="display:flex;align-items:center;gap:18px;flex-wrap:wrap;background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:16px">
+        <img src="/ui/biazzitech_logo.jpg" alt="BiazziTech Logo" style="width:190px;max-width:100%;border-radius:8px;border:1px solid var(--border);background:#000">
+        <div style="flex:1;min-width:240px;display:flex;flex-direction:column;gap:8px">
+          <h2 style="margin:0;font-size:18px;color:var(--accent)">BiazziTech AI Studio</h2>
+          <p style="font-size:13px;line-height:1.55;margin:0">
+            Este projeto nasceu de problemas reais que o autor já enfrentou no dia a dia criando jogos, ilustrações, animações e documentos. Em vez de depender de dez programas diferentes (ou assinaturas caras), várias ferramentas que já vinham sendo desenvolvidas em paralelo foram <strong>aglutinadas com cola, fé e muita teimosia</strong> em uma única suíte local, rápida e extensível — funcionando tanto com IAs locais/em nuvem quanto 100% offline sem IA.
+          </p>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px">
+            <a class="mini-btn key-save" href="https://github.com/faustobiazzi/biazzitech-ai-studio#readme" target="_blank" rel="noopener">📖 Abrir README no GitHub</a>
+          </div>
+        </div>
+      </div>
+
+      <div style="background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:14px 16px">
+        <h3 style="margin:0 0 8px 0;font-size:14px;color:var(--accent)">📜 Licença (em português claro, sem tecniquês)</h3>
+        <p style="font-size:12.5px;line-height:1.55;margin:0;color:var(--text)">
+          Distribuído sob a licença livre <strong>GNU AGPL-3.0</strong>. Na prática:
+        </p>
+        <ul style="font-size:12.5px;line-height:1.6;margin:6px 0 0 18px;color:var(--muted)">
+          <li><strong>Pode usar à vontade:</strong> uso pessoal, estudos, projetos indie ou comerciais — sem pagar nada.</li>
+          <li><strong>Pode estudar e modificar:</strong> todo o código é aberto para você adaptar ou criar ferramentas novas.</li>
+          <li><strong>Regra da reciprocidade:</strong> se você alterar o programa e distribuir sua versão (ou colocar rodando em um servidor para outras pessoas acessarem), precisa manter o código dessas mudanças aberto sob a mesma licença e dar crédito aos autores originais.</li>
+          <li><strong>Sem garantias formais:</strong> o software é entregue "como está", sem responsabilidade por perdas.</li>
+        </ul>
+      </div>
+
+      <div style="background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:14px 16px">
+        <h3 style="margin:0 0 10px 0;font-size:14px;color:var(--accent)">🗂 Datalog de Alterações (Majors &amp; Minors)</h3>
+        <div style="display:flex;flex-direction:column;gap:8px;font-size:12.5px;line-height:1.5">
+          <div>
+            <strong>v1.5 (Atual)</strong> — Objetos independentes com pivô próprio por camada no Vídeo 2D; Rig 2D (wizard, mola/sanfona e acoplamento); Morph simples e vetorial com hintbox; pressão/opacidade do pincel e formas geométricas unificadas; modo Sem IA completo; Modo Claro opcional; tela inicial configurável por perfil e proteção de menus contextuais.
+          </div>
+          <div>
+            <strong>v1.4.1</strong> — Opacidade e modos de mesclagem por camada no vídeo, menu de contexto na timeline, projeto de exemplo <code>kael_teste.btvideo</code> e instalador integrado de FFmpeg / Ollama / SD Local.
+          </div>
+          <div>
+            <strong>v1.4.0</strong> — Story IDE (Projetos &amp; Universos), Editor de Documentos (<code>.DOCX</code> / <code>.PDF</code> com tabelas / <code>.MD</code>), Editor de Imagens/Pixel com exportação PSD/SVG e Estúdio 2D (importação <code>.SWF</code>, vídeo <code>.MP4/.AVI/.WMV</code>, split e transições).
+          </div>
+          <div>
+            <strong>v1.3.0</strong> — Busca na web, lugares próximos, modo demo, aplicativo instalável (PWA), suporte ao Android via Termux e empacotamento <code>.deb</code> para Linux.
+          </div>
+        </div>
+      </div>
+    </div>
   </div>
 </div>
 
@@ -1355,6 +1542,8 @@
 <script src="/ui/lore_studio.js"></script>
 <script src="/ui/doc_editor.js"></script>
 <script src="/ui/project_ide.js"></script>
+<script src="/ui/video_rig2d.js"></script>
+<script src="/ui/video_morph.js"></script>
 <script src="/ui/video_studio.js"></script>
 <script src="/ui/studio.js"></script>
 </body>

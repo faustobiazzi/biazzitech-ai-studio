@@ -208,9 +208,22 @@
     });
     const vp = $('ed-viewport');
     if (vp) vp.style.cursor = tool === 'pan' ? 'grab' : 'crosshair';
+    if (window.syncToolOptsVisibility) syncToolOptsVisibility('#ed-pane-image .ed-tool-opts', tool);
+  };
+
+  const SHAPE_ICONS = { rect: '▭', ellipse: '◯', tri_iso: '△', tri_eq: '▲', tri_right: '⊿', diamond: '◆', star: '★', arrow: '➡' };
+  window.edSelectShapeType = function (tool) {
+    const t = tool || 'rect';
+    const btn = $('ed-shape-tool-btn');
+    if (btn) {
+      btn.dataset.tool = t;
+      btn.innerHTML = `${SHAPE_ICONS[t] || '▭'}<span class="ed-fly-caret">▾</span>`;
+    }
+    window.edSetTool(t);
   };
 
   window.edPickShapeTool = function (tool, icon) {
+    if ($('ed-shape-type')) $('ed-shape-type').value = tool;
     const btn = $('ed-shape-tool-btn');
     if (btn) {
       btn.dataset.tool = tool;
@@ -718,16 +731,31 @@
     }
 
     if (shape === 'soft' && size > 2) {
+      const op = Math.max(0.05, Math.min(1, (Number($('ed-brush-op')?.value) || 100) / 100));
+      const r = size / 2;
       ctx.save();
+      ctx.globalAlpha = op;
       if (isErase) ctx.globalCompositeOperation = 'destination-out';
-      ctx.fillStyle = color;
+      const grad = ctx.createRadialGradient(x + 0.5, y + 0.5, 0, x + 0.5, y + 0.5, r);
+      if (isErase) {
+        grad.addColorStop(0, 'rgba(0,0,0,1)');
+        grad.addColorStop(1, 'rgba(0,0,0,0)');
+      } else {
+        const [cr, cg, cb] = hexToRgba(color);
+        grad.addColorStop(0, `rgba(${cr},${cg},${cb},1)`);
+        grad.addColorStop(1, `rgba(${cr},${cg},${cb},0)`);
+      }
+      ctx.fillStyle = grad;
       ctx.beginPath();
-      ctx.arc(x + 0.5, y + 0.5, size / 2, 0, Math.PI * 2);
+      ctx.arc(x + 0.5, y + 0.5, r, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
       return;
     }
 
+    const op = Math.max(0.05, Math.min(1, (Number($('ed-brush-op')?.value) || 100) / 100));
+    const prevAlpha = ctx.globalAlpha;
+    ctx.globalAlpha = op;
     const paint = (px, py) => {
       if (isErase) ctx.clearRect(px, py, 1, 1);
       else ctx.fillRect(px, py, 1, 1);
@@ -737,6 +765,7 @@
     if (shape === 'square' || size <= 1) {
       if (isErase) ctx.clearRect(x0, y0, size, size);
       else ctx.fillRect(x0, y0, size, size);
+      ctx.globalAlpha = prevAlpha;
       return;
     }
 
@@ -756,6 +785,7 @@
         }
       }
     }
+    ctx.globalAlpha = prevAlpha;
   }
 
   function applySymmetry(x, y, fn) {
@@ -1208,7 +1238,7 @@
     };
   }
 
-  const SHAPE_TOOLS = new Set(['line', 'rect', 'ellipse', 'tri_iso', 'tri_eq', 'tri_right']);
+  const SHAPE_TOOLS = new Set(['line', 'rect', 'ellipse', 'tri_iso', 'tri_eq', 'tri_right', 'diamond', 'star', 'arrow']);
 
   function shapeBounds(s) {
     if (s.tool === 'line') {
@@ -1362,6 +1392,24 @@
       pts = [{ x: x + Math.floor(w / 2), y: topY }, { x: x + w - 1, y: y + h - 1 }, { x, y: y + h - 1 }];
     } else if (s.tool === 'tri_right') {
       pts = [{ x, y }, { x: x + w - 1, y: y + h - 1 }, { x, y: y + h - 1 }];
+    } else if (s.tool === 'diamond') {
+      const mx = x + Math.floor(w / 2), my = y + Math.floor(h / 2);
+      pts = [{ x: mx, y }, { x: x + w - 1, y: my }, { x: mx, y: y + h - 1 }, { x, y: my }];
+    } else if (s.tool === 'star') {
+      const cx = x + w / 2, cy = y + h / 2;
+      const rx = Math.max(2, w / 2), ry = Math.max(2, h / 2);
+      for (let k = 0; k < 10; k++) {
+        const a = -Math.PI / 2 + (k * Math.PI) / 5;
+        const rMul = k % 2 === 0 ? 1 : 0.42;
+        pts.push({ x: Math.round(cx + Math.cos(a) * rx * rMul), y: Math.round(cy + Math.sin(a) * ry * rMul) });
+      }
+    } else if (s.tool === 'arrow') {
+      const yTop = y + Math.round(h * 0.28), yBot = y + Math.round(h * 0.72), xHead = x + Math.round(w * 0.58);
+      pts = [
+        { x, y: yTop }, { x: xHead, y: yTop }, { x: xHead, y },
+        { x: x + w - 1, y: y + Math.floor(h / 2) },
+        { x: xHead, y: y + h - 1 }, { x: xHead, y: yBot }, { x, y: yBot },
+      ];
     }
     if (pts.length) {
       if (fill) {
@@ -2729,12 +2777,49 @@
   window.edLoadImageUrl = loadImageUrlIntoEditor;
   window.edRender = renderAll;
 
+  function bindLayersResizer() {
+    const res = $('ed-layers-resizer');
+    const panel = $('ed-layers-panel');
+    const ws = document.querySelector('.ed-workspace');
+    if (!res || !panel || !ws) return;
+    const saved = parseInt(localStorage.getItem('bt_ed_layers_w') || '', 10);
+    if (saved >= 220) ws.style.setProperty('--ed-layers-w', Math.min(560, saved) + 'px');
+    let drag = null;
+    res.addEventListener('pointerdown', e => {
+      if (panel.classList.contains('collapsed')) return;
+      e.preventDefault();
+      drag = { startX: e.clientX, startW: Math.max(220, panel.getBoundingClientRect().width) };
+      res.classList.add('dragging');
+      document.body.style.cursor = 'ew-resize';
+    });
+    window.addEventListener('pointermove', e => {
+      if (!drag) return;
+      const maxW = Math.max(260, Math.min(560, Math.round(window.innerWidth * 0.55)));
+      const w = Math.max(220, Math.min(maxW, Math.round(drag.startW + (drag.startX - e.clientX))));
+      ws.style.setProperty('--ed-layers-w', w + 'px');
+    });
+    window.addEventListener('pointerup', () => {
+      if (!drag) return;
+      drag = null;
+      res.classList.remove('dragging');
+      document.body.style.cursor = '';
+      const cur = parseInt(ws.style.getPropertyValue('--ed-layers-w') || '220', 10);
+      if (cur >= 220) localStorage.setItem('bt_ed_layers_w', String(cur));
+    });
+    res.addEventListener('dblclick', () => {
+      ws.style.setProperty('--ed-layers-w', '220px');
+      localStorage.removeItem('bt_ed_layers_w');
+    });
+  }
+
   window.edInitOnce = function () {
     if (state.inited) { renderAll(); return; }
     state.inited = true;
     buildPalette();
     bindShapeFlyout();
     bindEvents();
+    bindLayersResizer();
     edNewCanvas(32, 32);
+    edSetTool(state.tool || 'pencil');
   };
 })();

@@ -20,8 +20,14 @@
     paintTransparent: false,
     previewData: null,
     undoStack: [],
+    redoStack: [],
     moveStart: null,
     rotStart: null,
+    pivotDrag: null,
+    selectedObjId: null,
+    rigDrag: null,
+    selectedBoneId: null,
+    exporting: false,
     allSelected: false,
     audioCtx: null,
     activeAudioSrcs: [],
@@ -30,7 +36,140 @@
     audioTracks: [],
     assets: [],
     selectedClip: null,
+    framePx: 18,
   };
+
+  function isTrackLocked(t) {
+    if (!t || !t.locked) return false;
+    if (window.setStatus) setStatus(`🔒 "${t.name || 'Camada'}" está bloqueada. Desmarque o cadeado para alterar.`);
+    return true;
+  }
+
+  function makeLockCheckbox(track, onToggle) {
+    const wrap = document.createElement('label');
+    wrap.className = 'vid-lock-chk';
+    wrap.title = track.locked ? 'Camada bloqueada (desmarque para liberar edição)' : 'Bloquear camada (impede alterações do usuário e do sistema)';
+    const chk = document.createElement('input');
+    chk.type = 'checkbox';
+    chk.checked = !!track.locked;
+    chk.onclick = e => e.stopPropagation();
+    chk.onchange = e => {
+      e.stopPropagation();
+      track.locked = !!chk.checked;
+      if (onToggle) onToggle(track.locked);
+      renderTimeline();
+      if (window.setStatus) setStatus(track.locked ? `🔒 "${track.name}" bloqueada.` : `🔓 "${track.name}" desbloqueada.`);
+    };
+    const ico = document.createElement('span');
+    ico.textContent = track.locked ? '🔒' : '🔓';
+    wrap.append(chk, ico);
+    return wrap;
+  }
+
+  window.vidSetTimelineZoom = function (px) {
+    const v = Math.max(10, Math.min(64, Math.round(Number(px) || 18)));
+    vidState.framePx = v;
+    const wrap = $('vid-timeline-wrap');
+    if (wrap) wrap.style.setProperty('--vid-frame-w', v + 'px');
+    if ($('vid-tl-zoom')) $('vid-tl-zoom').value = String(v);
+    if ($('vid-tl-zoom-lbl')) $('vid-tl-zoom-lbl').textContent = Math.round((v / 18) * 100) + '%';
+    renderTimeline();
+  };
+
+  window.vidStepTimelineZoom = function (delta) {
+    window.vidSetTimelineZoom((vidState.framePx || 18) + delta);
+  };
+
+  async function reapplyLayerMorphs(layer) {
+    if (!layer || !window.VidMorph) return;
+    const keys = Object.keys(layer.keyframes).map(Number).sort((a, b) => a - b);
+    for (let idx = 0; idx < keys.length; idx++) {
+      const k1 = keys[idx];
+      const kf1 = layer.keyframes[k1];
+      if (!kf1 || !kf1.morph || kf1.morph === 'none') continue;
+      kf1.morphData = null; // Desaplica cache anterior
+      const k2 = keys[idx + 1];
+      if (k2 != null && layer.keyframes[k2]) {
+        try {
+          const md = await window.VidMorph.computeVectorMorph(kf1, layer.keyframes[k2]);
+          kf1.morph = md.mode;
+          kf1.morphData = md;
+        } catch (e) {
+          kf1.morph = 'simple';
+          kf1.morphData = { mode: 'simple', pairs: [] };
+        }
+      }
+    }
+    renderStage();
+  }
+
+  function shiftLayerKeyframes(layer, atFrame, delta) {
+    if (!layer || layer.locked || !delta) return;
+    const newKfs = {};
+    const keys = Object.keys(layer.keyframes).map(Number).sort((a, b) => a - b);
+    keys.forEach(k => {
+      const kf = layer.keyframes[k];
+      if (kf && kf.morph && kf.morph !== 'none') kf.morphData = null;
+      if (delta > 0) {
+        newKfs[k >= atFrame ? k + delta : k] = kf;
+      } else {
+        const rmEnd = atFrame + Math.abs(delta) - 1;
+        if (k < atFrame) newKfs[k] = kf;
+        else if (k > rmEnd) newKfs[Math.max(1, k + delta)] = kf;
+        else if (k === 1) newKfs[1] = kf;
+      }
+    });
+    if (!Object.keys(newKfs).length) newKfs[1] = makeKfCanvas();
+    layer.keyframes = newKfs;
+  }
+
+  async function applyFrameDelta(layerIdx, atFrame, delta, allUnlocked) {
+    const targets = allUnlocked
+      ? vidState.layers.filter(l => !l.locked)
+      : (vidState.layers[layerIdx] && !vidState.layers[layerIdx].locked ? [vidState.layers[layerIdx]] : []);
+    if (!targets.length) {
+      if (window.setStatus) setStatus('🔒 Nenhuma camada desbloqueada para alterar.');
+      return;
+    }
+    targets.forEach(l => shiftLayerKeyframes(l, atFrame, delta));
+
+    if (allUnlocked) {
+      vidState.videoTracks.forEach(vt => {
+        if (vt.locked) return;
+        (vt.clips || []).forEach(c => {
+          if (c.startFrame >= atFrame) c.startFrame = Math.max(1, c.startFrame + delta);
+        });
+      });
+      vidState.audioTracks.forEach(tr => {
+        if (tr.locked) return;
+        ensureAudioClips(tr).forEach(c => {
+          if (c.startFrame >= atFrame) c.startFrame = Math.max(1, c.startFrame + delta);
+        });
+        tr.startFrame = (tr.clips[0] && tr.clips[0].startFrame) || 1;
+      });
+    }
+
+    if (delta > 0) {
+      const maxK = Math.max(vidState.totalFrames, ...targets.flatMap(l => Object.keys(l.keyframes).map(Number))) + (allUnlocked ? 0 : 0);
+      const nextTotal = Math.min(1200, Math.max(vidState.totalFrames + delta, maxK));
+      vidState.totalFrames = nextTotal;
+      if ($('vid-total-frames')) $('vid-total-frames').value = String(nextTotal);
+    } else {
+      vidState.totalFrames = Math.max(5, vidState.totalFrames + delta);
+      if (vidState.curFrame > vidState.totalFrames) vidState.curFrame = vidState.totalFrames;
+      if ($('vid-total-frames')) $('vid-total-frames').value = String(vidState.totalFrames);
+    }
+
+    renderTimeline();
+    renderStage();
+    for (const l of targets) {
+      await reapplyLayerMorphs(l);
+    }
+    if (window.setStatus) {
+      const scope = allUnlocked ? 'todas as camadas desbloqueadas' : targets[0].name;
+      setStatus(`${delta > 0 ? `+${delta}` : delta} frame(s) em ${scope}; Tween/Morph recalculados.`);
+    }
+  }
 
   function $(id) { return document.getElementById(id); }
 
@@ -45,11 +184,161 @@
     return vidState.audioCtx;
   }
 
+  function cloneKfObject(o) {
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, o.w || (o.canvas && o.canvas.width) || 1);
+    c.height = Math.max(1, o.h || (o.canvas && o.canvas.height) || 1);
+    if (o.canvas) c.getContext('2d').drawImage(o.canvas, 0, 0, c.width, c.height);
+    return {
+      id: o.id || ('obj_' + Math.random().toString(36).slice(2, 8)),
+      name: o.name || 'Objeto',
+      canvas: c,
+      w: c.width,
+      h: c.height,
+      x: o.x || 0,
+      y: o.y || 0,
+      px: o.px != null ? o.px : 0.5,
+      py: o.py != null ? o.py : 0.5,
+      rot: o.rot || 0,
+      scale: o.scale != null ? o.scale : 100,
+      opacity: o.opacity != null ? o.opacity : 100,
+      visible: o.visible !== false,
+    };
+  }
+
+  function makeObjFromImage(name, im, dw, dh, cx, cy) {
+    const w = Math.max(1, Math.round(dw)), h = Math.max(1, Math.round(dh));
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    c.getContext('2d').drawImage(im, 0, 0, w, h);
+    return {
+      id: 'obj_' + Math.random().toString(36).slice(2, 8),
+      name: name || 'Objeto',
+      canvas: c, w, h,
+      x: cx != null ? cx : vidState.w / 2,
+      y: cy != null ? cy : vidState.h / 2,
+      px: 0.5, py: 0.5,
+      rot: 0, scale: 100, opacity: 100, visible: true,
+    };
+  }
+
+  function trimCanvasToObject(srcCanvas, name) {
+    const w = srcCanvas.width, h = srcCanvas.height;
+    const data = srcCanvas.getContext('2d').getImageData(0, 0, w, h).data;
+    let minX = w, minY = h, maxX = -1, maxY = -1;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        if (data[(y * w + x) * 4 + 3] > 2) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+    if (maxX < minX || maxY < minY) return null;
+    const ow = maxX - minX + 1, oh = maxY - minY + 1;
+    const c = document.createElement('canvas');
+    c.width = ow; c.height = oh;
+    c.getContext('2d').drawImage(srcCanvas, minX, minY, ow, oh, 0, 0, ow, oh);
+    return {
+      id: 'obj_' + Math.random().toString(36).slice(2, 8),
+      name: name || 'Desenho',
+      canvas: c, w: ow, h: oh,
+      x: minX + ow * 0.5, y: minY + oh * 0.5,
+      px: 0.5, py: 0.5,
+      rot: 0, scale: 100, opacity: 100, visible: true,
+    };
+  }
+
+  function getSelectedObj(kf) {
+    if (!kf || !Array.isArray(kf.objects) || !vidState.selectedObjId) return null;
+    return kf.objects.find(o => o.id === vidState.selectedObjId) || null;
+  }
+
+  function setObjPivotKeepVisual(obj, newPx, newPy) {
+    const oldPx = obj.px != null ? obj.px : 0.5;
+    const oldPy = obj.py != null ? obj.py : 0.5;
+    const dxL = (newPx - oldPx) * obj.w;
+    const dyL = (newPy - oldPy) * obj.h;
+    const sc = (obj.scale != null ? obj.scale : 100) / 100;
+    const rad = ((obj.rot || 0) * Math.PI) / 180;
+    const c = Math.cos(rad), s = Math.sin(rad);
+    obj.x += (dxL * c - dyL * s) * sc;
+    obj.y += (dxL * s + dyL * c) * sc;
+    obj.px = newPx;
+    obj.py = newPy;
+  }
+
+  function hitTestKfObject(kf, ptLocal) {
+    if (!kf || !Array.isArray(kf.objects)) return null;
+    for (let i = kf.objects.length - 1; i >= 0; i--) {
+      const o = kf.objects[i];
+      if (!o || o.visible === false || !o.canvas) continue;
+      let dx = ptLocal.x - (o.x || 0), dy = ptLocal.y - (o.y || 0);
+      const rad = (-(o.rot || 0) * Math.PI) / 180;
+      const c = Math.cos(rad), s = Math.sin(rad);
+      const rx = dx * c - dy * s, ry = dx * s + dy * c;
+      const sc = (o.scale != null ? o.scale : 100) / 100 || 1;
+      const lx = rx / sc + (o.px != null ? o.px : 0.5) * o.w;
+      const ly = ry / sc + (o.py != null ? o.py : 0.5) * o.h;
+      if (lx >= 0 && lx <= o.w && ly >= 0 && ly <= o.h) return o;
+    }
+    return null;
+  }
+
+  function drawKfObjects(ctx, objects) {
+    if (!Array.isArray(objects) || !objects.length) return;
+    objects.forEach(o => {
+      if (!o || o.visible === false || !o.canvas) return;
+      ctx.save();
+      ctx.globalAlpha *= Math.max(0, Math.min(1, (o.opacity != null ? o.opacity : 100) / 100));
+      ctx.translate(o.x || 0, o.y || 0);
+      ctx.rotate(((o.rot || 0) * Math.PI) / 180);
+      const sc = (o.scale != null ? o.scale : 100) / 100;
+      ctx.scale(sc, sc);
+      ctx.drawImage(o.canvas, -(o.px != null ? o.px : 0.5) * o.w, -(o.py != null ? o.py : 0.5) * o.h, o.w, o.h);
+      ctx.restore();
+    });
+  }
+
+  function drawSelectedObjOverlay(ctx, rs, obj) {
+    if (!obj || !rs) return;
+    ctx.save();
+    ctx.translate(vidState.w / 2 + (rs.x || 0), vidState.h / 2 + (rs.y || 0));
+    ctx.rotate(((rs.rot || 0) * Math.PI) / 180);
+    const lsc = (rs.scale != null ? rs.scale : 100) / 100;
+    ctx.scale(lsc, lsc);
+    ctx.translate(-vidState.w / 2, -vidState.h / 2);
+
+    ctx.translate(obj.x || 0, obj.y || 0);
+    ctx.rotate(((obj.rot || 0) * Math.PI) / 180);
+    const osc = (obj.scale != null ? obj.scale : 100) / 100;
+    ctx.scale(osc, osc);
+    const ox = -(obj.px != null ? obj.px : 0.5) * obj.w;
+    const oy = -(obj.py != null ? obj.py : 0.5) * obj.h;
+    ctx.strokeStyle = '#38bdf8';
+    ctx.lineWidth = 1.5 / Math.max(0.2, lsc * osc);
+    ctx.setLineDash([5, 3]);
+    ctx.strokeRect(ox, oy, obj.w, obj.h);
+    ctx.setLineDash([]);
+    // Pivot crosshair (0,0 in object-pivot space)
+    const pr = 6 / Math.max(0.2, lsc * osc);
+    ctx.fillStyle = '#fbbf24';
+    ctx.strokeStyle = '#0f172a';
+    ctx.lineWidth = 1.5 / Math.max(0.2, lsc * osc);
+    ctx.beginPath();
+    ctx.arc(0, 0, pr, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+
   function makeKfCanvas() {
     const c = document.createElement('canvas');
     c.width = vidState.w;
     c.height = vidState.h;
-    return { canvas: c, ctx: c.getContext('2d'), x: 0, y: 0, scale: 100, rot: 0, opacity: 100, tween: false, transIn: 'none', transFrames: 10 };
+    return { canvas: c, ctx: c.getContext('2d'), x: 0, y: 0, scale: 100, rot: 0, opacity: 100, tween: false, transIn: 'none', transFrames: 10, morph: 'none', morphData: null, rigPose: null, objects: [] };
   }
 
   function cloneKf(kf) {
@@ -63,6 +352,10 @@
     n.tween = !!kf.tween;
     n.transIn = kf.transIn || 'none';
     n.transFrames = kf.transFrames != null ? kf.transFrames : 10;
+    n.morph = kf.morph || 'none';
+    n.morphData = kf.morphData || null;
+    n.rigPose = kf.rigPose ? JSON.parse(JSON.stringify(kf.rigPose)) : null;
+    n.objects = Array.isArray(kf.objects) ? kf.objects.map(cloneKfObject) : [];
     return n;
   }
 
@@ -88,23 +381,46 @@
     const transIn = kf1.transIn || 'none';
     const transFrames = Math.max(2, kf1.transFrames || 10);
     const transProg = transIn !== 'none' ? Math.min(1, (frame - k1Num + 1) / transFrames) : 1;
-    if (k1Num === frame || !kf1.tween) {
-      return { canvas: kf1.canvas, x: kf1.x, y: kf1.y, scale: kf1.scale, rot: kf1.rot, opacity: kf1.opacity, isKf: k1Num === frame, transIn, transProg };
+    if (k1Num === frame || (!kf1.tween && (!kf1.morph || kf1.morph === 'none'))) {
+      return { layer, kf1, kf2: null, t: 0, canvas: kf1.canvas, x: kf1.x, y: kf1.y, scale: kf1.scale, rot: kf1.rot, opacity: kf1.opacity, rigPose: kf1.rigPose || null, objects: kf1.objects || [], isKf: k1Num === frame, transIn, transProg };
     }
     const k2Num = getNextKfNum(layer, k1Num);
     if (k2Num == null) {
-      return { canvas: kf1.canvas, x: kf1.x, y: kf1.y, scale: kf1.scale, rot: kf1.rot, opacity: kf1.opacity, isKf: false, transIn, transProg };
+      return { layer, kf1, kf2: null, t: 0, canvas: kf1.canvas, x: kf1.x, y: kf1.y, scale: kf1.scale, rot: kf1.rot, opacity: kf1.opacity, rigPose: kf1.rigPose || null, objects: kf1.objects || [], isKf: false, transIn, transProg };
     }
     const kf2 = layer.keyframes[k2Num];
     const t = Math.max(0, Math.min(1, (frame - k1Num) / Math.max(1, k2Num - k1Num)));
     const lerp = (a, b) => a + (b - a) * t;
+    const interpRigPose = (layer.rig && layer.rig.enabled && window.VidRig2D)
+      ? window.VidRig2D.interpolatePose(layer.rig, kf1.rigPose, kf2.rigPose, t)
+      : null;
+    const interpObjects = Array.isArray(kf1.objects) ? kf1.objects.map(o1 => {
+      const o2 = Array.isArray(kf2.objects) ? kf2.objects.find(x => x.id === o1.id) : null;
+      if (!o2) return o1;
+      return {
+        ...o1,
+        x: lerp(o1.x || 0, o2.x || 0),
+        y: lerp(o1.y || 0, o2.y || 0),
+        px: lerp(o1.px != null ? o1.px : 0.5, o2.px != null ? o2.px : 0.5),
+        py: lerp(o1.py != null ? o1.py : 0.5, o2.py != null ? o2.py : 0.5),
+        scale: lerp(o1.scale != null ? o1.scale : 100, o2.scale != null ? o2.scale : 100),
+        rot: lerp(o1.rot || 0, o2.rot || 0),
+        opacity: lerp(o1.opacity != null ? o1.opacity : 100, o2.opacity != null ? o2.opacity : 100),
+      };
+    }) : [];
     return {
+      layer,
+      kf1,
+      kf2,
+      t,
       canvas: kf1.canvas,
       x: lerp(kf1.x, kf2.x),
       y: lerp(kf1.y, kf2.y),
       scale: lerp(kf1.scale, kf2.scale),
       rot: lerp(kf1.rot, kf2.rot),
       opacity: lerp(kf1.opacity, kf2.opacity),
+      rigPose: interpRigPose,
+      objects: interpObjects,
       isKf: false,
       isTween: true,
       transIn,
@@ -135,8 +451,45 @@
     ctx.rotate(((rs.rot || 0) * Math.PI) / 180);
     const sc = ((rs.scale != null ? rs.scale : 100) / 100) * trScale;
     ctx.scale(sc, sc);
-    ctx.drawImage(rs.canvas, -vidState.w / 2, -vidState.h / 2);
+    const didMorph = (rs.isTween && rs.kf1 && rs.kf1.morph && rs.kf1.morph !== 'none' && rs.kf2 && window.VidMorph)
+      ? window.VidMorph.renderMorphFrame(ctx, rs.kf1, rs.kf2, rs.t, vidState.w, vidState.h)
+      : false;
+    if (!didMorph) {
+      ctx.drawImage(rs.canvas, -vidState.w / 2, -vidState.h / 2);
+      if (Array.isArray(rs.objects) && rs.objects.length) {
+        ctx.save();
+        ctx.translate(-vidState.w / 2, -vidState.h / 2);
+        drawKfObjects(ctx, rs.objects);
+        ctx.restore();
+      }
+    }
     ctx.restore();
+    if (!vidState.playing && !vidState.exporting && vidState.layers[vidState.activeLayer] === rs.layer && (alphaMult == null || alphaMult > 0.5) && vidState.selectedObjId && Array.isArray(rs.objects)) {
+      const selObj = rs.objects.find(o => o.id === vidState.selectedObjId);
+      if (selObj) drawSelectedObjOverlay(ctx, rs, selObj);
+    }
+    if (rs.layer && rs.layer.rig && rs.layer.rig.enabled && window.VidRig2D) {
+      const isEditing = !vidState.playing && !vidState.exporting && vidState.layers[vidState.activeLayer] === rs.layer && (alphaMult == null || alphaMult > 0.5);
+      const effPose = resolveLinkedRigPose(rs.layer, rs.rigPose, vidState.curFrame, 0);
+      window.VidRig2D.drawRig(ctx, rs.layer.rig, effPose, {
+        showHandles: isEditing,
+        selectedBoneId: vidState.selectedBoneId,
+        onAssetLoad: () => renderStage(true),
+      });
+    }
+  }
+
+  function resolveLinkedRigPose(layer, pose, frame, depth) {
+    if (!layer || !layer.parentLink || !layer.parentLink.layerId || (depth || 0) > 4 || !window.VidRig2D) return pose;
+    const pLayer = vidState.layers.find(x => x.id === layer.parentLink.layerId);
+    if (!pLayer || !pLayer.rig || !pLayer.rig.enabled) return pose;
+    const pRs = getRenderStateForFrame(pLayer, frame);
+    if (!pRs) return pose;
+    const pPose = resolveLinkedRigPose(pLayer, pRs.rigPose, frame, (depth || 0) + 1);
+    const world = window.VidRig2D.computeWorldPose(pLayer.rig, pPose);
+    const wb = world[layer.parentLink.boneId];
+    if (!wb) return pose;
+    return { ...(pose || window.VidRig2D.createDefaultPose(layer.rig)), rootX: wb.x2, rootY: wb.y2 };
   }
 
   function clipFrameCount(clip) {
@@ -294,21 +647,44 @@
     const l = vidState.layers[vidState.activeLayer];
     const kNum = l ? getActiveKfNum(l, vidState.curFrame) : null;
     const kf = (l && kNum != null) ? l.keyframes[kNum] : null;
-    if ($('vid-kf-x')) $('vid-kf-x').value = kf ? Math.round(kf.x) : 0;
-    if ($('vid-kf-y')) $('vid-kf-y').value = kf ? Math.round(kf.y) : 0;
-    if ($('vid-kf-sc')) $('vid-kf-sc').value = kf ? Math.round(kf.scale) : 100;
-    if ($('vid-kf-rot')) $('vid-kf-rot').value = kf ? Math.round(kf.rot) : 0;
-    if ($('vid-kf-op')) $('vid-kf-op').value = kf ? Math.round(kf.opacity) : 100;
+    const objs = (kf && Array.isArray(kf.objects)) ? kf.objects : [];
+    const selObj = (kf && vidState.selectedObjId) ? (objs.find(o => o.id === vidState.selectedObjId) || null) : null;
+    if (!selObj && vidState.selectedObjId) vidState.selectedObjId = null;
+
+    const objSelEl = $('vid-obj-select');
+    if (objSelEl) {
+      const wantVal = selObj ? selObj.id : '';
+      objSelEl.innerHTML = '<option value="">Camada inteira (Keyframe)</option>' +
+        objs.map((o, idx) => `<option value="${o.id}">${o.name || ('Objeto ' + (idx + 1))}</option>`).join('');
+      objSelEl.value = wantVal;
+    }
+    if ($('vid-obj-flatten-btn')) $('vid-obj-flatten-btn').style.display = selObj ? '' : 'none';
+    if ($('vid-obj-del-btn')) $('vid-obj-del-btn').style.display = selObj ? '' : 'none';
+    if ($('vid-obj-pivot-wrap')) $('vid-obj-pivot-wrap').style.display = selObj ? 'inline-flex' : 'none';
+
+    const tgt = selObj || kf;
+    if ($('vid-kf-x')) $('vid-kf-x').value = tgt ? Math.round(tgt.x || 0) : 0;
+    if ($('vid-kf-y')) $('vid-kf-y').value = tgt ? Math.round(tgt.y || 0) : 0;
+    if ($('vid-kf-sc')) $('vid-kf-sc').value = tgt ? Math.round(tgt.scale != null ? tgt.scale : 100) : 100;
+    if ($('vid-kf-rot')) $('vid-kf-rot').value = tgt ? Math.round(tgt.rot || 0) : 0;
+    if ($('vid-kf-op')) $('vid-kf-op').value = tgt ? Math.round(tgt.opacity != null ? tgt.opacity : 100) : 100;
+    if (selObj) {
+      if ($('vid-obj-px')) $('vid-obj-px').value = Math.round((selObj.px != null ? selObj.px : 0.5) * 100);
+      if ($('vid-obj-py')) $('vid-obj-py').value = Math.round((selObj.py != null ? selObj.py : 0.5) * 100);
+    }
     if ($('vid-kf-trans')) $('vid-kf-trans').value = (kf && kf.transIn) || 'none';
     if ($('vid-kf-trans-f')) $('vid-kf-trans-f').value = (kf && kf.transFrames) || 10;
     if ($('vid-layer-op')) $('vid-layer-op').value = l && l.opacity != null ? Math.round(l.opacity) : 100;
     if ($('vid-layer-blend')) $('vid-layer-blend').value = (l && l.blend) || 'source-over';
     if ($('vid-tween-btn')) $('vid-tween-btn').classList.toggle('on', !!(kf && kf.tween));
+    if ($('vid-morph-btn')) $('vid-morph-btn').classList.toggle('on', !!(kf && kf.morph && kf.morph !== 'none'));
+    if ($('vid-morph-mode') && kf && kf.morph && kf.morph !== 'none') $('vid-morph-mode').value = kf.morph;
+    if ($('vid-rig-btn')) $('vid-rig-btn').classList.toggle('on', !!(l && l.rig && l.rig.enabled));
   }
 
   window.vidSetLayerProp = function (prop, val) {
     const l = vidState.layers[vidState.activeLayer];
-    if (!l) return;
+    if (!l || isTrackLocked(l)) return;
     if (prop === 'opacity') l.opacity = Math.max(0, Math.min(100, Number(val) || 0));
     else if (prop === 'blend') l.blend = String(val || 'source-over');
     renderStage();
@@ -335,9 +711,20 @@
       b.onclick = e => { e.stopPropagation(); hideVidCtxMenu(); it.action(); };
       m.appendChild(b);
     });
-    m.style.left = Math.min(window.innerWidth - 205, x) + 'px';
-    m.style.top = Math.min(window.innerHeight - 160, y) + 'px';
+    m.style.left = '0px';
+    m.style.top = '0px';
+    m.style.visibility = 'hidden';
     m.style.display = 'flex';
+    const r = m.getBoundingClientRect();
+    const pad = 8;
+    const vw = window.innerWidth, vh = window.innerHeight;
+    let left = (x + r.width + pad > vw && x - r.width >= pad) ? (x - r.width) : x;
+    let top = (y + r.height + pad > vh && y - r.height >= pad) ? (y - r.height) : y;
+    left = Math.max(pad, Math.min(vw - r.width - pad, left));
+    top = Math.max(pad, Math.min(vh - r.height - pad, top));
+    m.style.left = Math.round(left) + 'px';
+    m.style.top = Math.round(top) + 'px';
+    m.style.visibility = 'visible';
   }
 
   function renderTimeline() {
@@ -358,7 +745,7 @@
     for (let i = vidState.layers.length - 1; i >= 0; i--) {
       const l = vidState.layers[i];
       const row = document.createElement('div');
-      row.className = 'vid-tl-row' + (i === vidState.activeLayer ? ' active' : '');
+      row.className = 'vid-tl-row' + (i === vidState.activeLayer ? ' active' : '') + (l.locked ? ' locked' : '');
       const lbl = document.createElement('div');
       lbl.className = 'vid-tl-label';
       lbl.onclick = () => { vidState.activeLayer = i; renderTimeline(); syncKfPropsInputs(); };
@@ -366,23 +753,26 @@
       eye.className = 'ed-layer-btn';
       eye.textContent = l.visible ? '👁' : '🚫';
       eye.onclick = e => { e.stopPropagation(); l.visible = !l.visible; renderTimeline(); renderStage(); };
+      const lockChk = makeLockCheckbox(l);
       const nm = document.createElement('span');
       nm.style.cssText = 'flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
       nm.textContent = l.name;
       const del = document.createElement('button');
       del.className = 'ed-layer-btn';
       del.textContent = '✕';
+      del.disabled = !!l.locked;
       del.onclick = e => {
         e.stopPropagation();
+        if (isTrackLocked(l)) return;
         if (vidState.layers.length <= 1) return;
         vidState.layers.splice(i, 1);
         vidState.activeLayer = Math.max(0, Math.min(vidState.activeLayer, vidState.layers.length - 1));
         renderTimeline();
         renderStage();
       };
-      lbl.append(eye, nm, del);
+      lbl.append(eye, lockChk, nm, del);
       lbl.oncontextmenu = e => {
-        if (vidState.layers.length <= 1) return;
+        if (vidState.layers.length <= 1 || l.locked) return;
         e.preventDefault();
         showVidCtxMenu(e.clientX, e.clientY, [
           { label: `🗑️ Excluir "${l.name}"`, action: () => del.click() },
@@ -405,16 +795,48 @@
           vidState.activeLayer = i;
           vidState.curFrame = f;
           const menuItems = [];
-          if (l.keyframes[f]) {
-            menuItems.push({ label: '🗑️ Excluir Keyframe', action: () => window.vidDeleteKeyframe() });
+          if (!l.locked) {
+            if (l.keyframes[f]) {
+              menuItems.push({ label: '🗑️ Excluir Keyframe', action: () => window.vidDeleteKeyframe() });
+              menuItems.push({
+                label: '🧹 Limpar desenho do Keyframe',
+                action: () => { pushVidUndo(l.keyframes[f]); l.keyframes[f].ctx.clearRect(0, 0, vidState.w, vidState.h); l.keyframes[f].usedAssets = []; renderStage(); }
+              });
+            } else {
+              menuItems.push({ label: '◆ Inserir Keyframe aqui', action: () => window.vidInsertKeyframe() });
+            }
+            menuItems.push({ label: '➕ Inserir Frame (+1)', action: () => applyFrameDelta(i, f, 1, false) });
             menuItems.push({
-              label: '🧹 Limpar desenho do Keyframe',
-              action: () => { pushVidUndo(l.keyframes[f]); l.keyframes[f].ctx.clearRect(0, 0, vidState.w, vidState.h); l.keyframes[f].usedAssets = []; renderStage(); }
+              label: '➕ Inserir Frames (N)...',
+              action: () => {
+                const n = parseInt(prompt('Quantos frames inserir a partir deste frame?', '5') || '0', 10);
+                if (n > 0) applyFrameDelta(i, f, n, false);
+              }
             });
-          } else {
-            menuItems.push({ label: '◆ Inserir Keyframe aqui', action: () => window.vidInsertKeyframe() });
+            menuItems.push({ label: '➖ Remover Frame (-1)', action: () => applyFrameDelta(i, f, -1, false) });
+            menuItems.push({
+              label: '➖ Remover Frames (N)...',
+              action: () => {
+                const n = parseInt(prompt('Quantos frames remover a partir deste frame?', '5') || '0', 10);
+                if (n > 0) applyFrameDelta(i, f, -n, false);
+              }
+            });
           }
-          if (vidState.layers.length > 1) {
+          menuItems.push({
+            label: '➕ Inserir Frame(s) em TODAS (não bloqueadas)...',
+            action: () => {
+              const n = parseInt(prompt('Quantos frames inserir em TODAS as camadas desbloqueadas?', '1') || '0', 10);
+              if (n > 0) applyFrameDelta(i, f, n, true);
+            }
+          });
+          menuItems.push({
+            label: '➖ Remover Frame(s) em TODAS (não bloqueadas)...',
+            action: () => {
+              const n = parseInt(prompt('Quantos frames remover em TODAS as camadas desbloqueadas?', '1') || '0', 10);
+              if (n > 0) applyFrameDelta(i, f, -n, true);
+            }
+          });
+          if (!l.locked && vidState.layers.length > 1) {
             menuItems.push({ label: `🗑️ Excluir "${l.name}"`, action: () => del.click() });
           }
           showVidCtxMenu(e.clientX, e.clientY, menuItems);
@@ -425,10 +847,11 @@
       rowsEl.appendChild(row);
     }
 
+    const fPx = vidState.framePx || 18;
     // Camadas de Vídeo importadas (com clipes arrastáveis e vínculo opcional com áudio)
     vidState.videoTracks.forEach((vt, vIdx) => {
       const row = document.createElement('div');
-      row.className = 'vid-tl-row';
+      row.className = 'vid-tl-row' + (vt.locked ? ' locked' : '');
       const lbl = document.createElement('div');
       lbl.className = 'vid-tl-label';
 
@@ -444,7 +867,8 @@
       muteBtn.title = vt.muted ? 'Áudio nativo do vídeo mutado (clique para ativar)' : 'Mutar áudio nativo do vídeo';
       muteBtn.onclick = e => { e.stopPropagation(); vt.muted = !vt.muted; if (vt.videoEl) vt.videoEl.muted = !!vt.muted; renderTimeline(); };
 
-      const btns = [eye, muteBtn];
+      const lockChk = makeLockCheckbox(vt);
+      const btns = [eye, lockChk, muteBtn];
       if (vt.linkGroupId) {
         const linkBtn = document.createElement('button');
         linkBtn.className = 'ed-layer-btn' + (vt.linked !== false ? ' link-on' : '');
@@ -461,13 +885,15 @@
       const del = document.createElement('button');
       del.className = 'ed-layer-btn';
       del.textContent = '✕';
+      del.disabled = !!vt.locked;
       del.title = 'Remover camada de vídeo';
       del.onclick = e => {
         e.stopPropagation();
+        if (isTrackLocked(vt)) return;
         if (vt.videoEl) vt.videoEl.pause();
         const lg = vt.linked !== false ? vt.linkGroupId : null;
         vidState.videoTracks.splice(vIdx, 1);
-        if (lg) vidState.audioTracks = vidState.audioTracks.filter(a => a.linkGroupId !== lg);
+        if (lg) vidState.audioTracks = vidState.audioTracks.filter(a => a.locked || a.linkGroupId !== lg);
         if (vidState.selectedClip && vidState.selectedClip.trackId === vt.id) vidState.selectedClip = null;
         renderTimeline();
         renderStage();
@@ -476,10 +902,10 @@
 
       const lane = document.createElement('div');
       lane.className = 'vid-track-lane';
-      lane.style.width = (vidState.totalFrames * 18) + 'px';
+      lane.style.width = (vidState.totalFrames * fPx) + 'px';
       lane.onclick = e => {
         const rect = lane.getBoundingClientRect();
-        const f = Math.max(1, Math.min(vidState.totalFrames, Math.floor((e.clientX - rect.left) / 18) + 1));
+        const f = Math.max(1, Math.min(vidState.totalFrames, Math.floor((e.clientX - rect.left) / fPx) + 1));
         window.vidGoFrame(f, true);
       };
 
@@ -488,8 +914,8 @@
         const isSel = vidState.selectedClip && vidState.selectedClip.kind === 'video' && vidState.selectedClip.trackId === vt.id && vidState.selectedClip.clipId === clip.id;
         cEl.className = 'vid-clip video-clip' + (isSel ? ' selected' : '');
         const durF = clipFrameCount(clip);
-        cEl.style.left = ((clip.startFrame - 1) * 18) + 'px';
-        cEl.style.width = Math.max(14, durF * 18) + 'px';
+        cEl.style.left = ((clip.startFrame - 1) * fPx) + 'px';
+        cEl.style.width = Math.max(14, durF * fPx) + 'px';
         const trTag = (clip.transitionIn && clip.transitionIn !== 'none') || (clip.transitionOut && clip.transitionOut !== 'none') ? ' ✨' : '';
         cEl.innerHTML = `<span class="vid-clip-title">${vt.name}${trTag}</span>`;
         attachClipInteractions(cEl, 'video', vt, clip);
@@ -504,7 +930,7 @@
     vidState.audioTracks.forEach((tr, tIdx) => {
       const clips = ensureAudioClips(tr);
       const row = document.createElement('div');
-      row.className = 'vid-tl-row';
+      row.className = 'vid-tl-row' + (tr.locked ? ' locked' : '');
       const lbl = document.createElement('div');
       lbl.className = 'vid-tl-label';
       const muteBtn = document.createElement('button');
@@ -512,7 +938,8 @@
       muteBtn.textContent = tr.muted ? '🔇' : '🔊';
       muteBtn.onclick = e => { e.stopPropagation(); tr.muted = !tr.muted; renderTimeline(); };
 
-      const btns = [muteBtn];
+      const lockChk = makeLockCheckbox(tr);
+      const btns = [lockChk, muteBtn];
       if (tr.linkGroupId) {
         const linkBtn = document.createElement('button');
         linkBtn.className = 'ed-layer-btn' + (tr.linked !== false ? ' link-on' : '');
@@ -528,13 +955,15 @@
       const del = document.createElement('button');
       del.className = 'ed-layer-btn';
       del.textContent = '✕';
+      del.disabled = !!tr.locked;
       del.onclick = e => {
         e.stopPropagation();
+        if (isTrackLocked(tr)) return;
         const lg = tr.linked !== false ? tr.linkGroupId : null;
         vidState.audioTracks.splice(tIdx, 1);
         if (lg) {
-          vidState.videoTracks.forEach(v => { if (v.linkGroupId === lg && v.videoEl) v.videoEl.pause(); });
-          vidState.videoTracks = vidState.videoTracks.filter(v => v.linkGroupId !== lg);
+          vidState.videoTracks.forEach(v => { if (!v.locked && v.linkGroupId === lg && v.videoEl) v.videoEl.pause(); });
+          vidState.videoTracks = vidState.videoTracks.filter(v => v.locked || v.linkGroupId !== lg);
         }
         if (vidState.selectedClip && vidState.selectedClip.trackId === tr.id) vidState.selectedClip = null;
         renderTimeline();
@@ -544,10 +973,10 @@
 
       const lane = document.createElement('div');
       lane.className = 'vid-track-lane';
-      lane.style.width = (vidState.totalFrames * 18) + 'px';
+      lane.style.width = (vidState.totalFrames * fPx) + 'px';
       lane.onclick = e => {
         const rect = lane.getBoundingClientRect();
-        const f = Math.max(1, Math.min(vidState.totalFrames, Math.floor((e.clientX - rect.left) / 18) + 1));
+        const f = Math.max(1, Math.min(vidState.totalFrames, Math.floor((e.clientX - rect.left) / fPx) + 1));
         window.vidGoFrame(f, true);
       };
 
@@ -556,8 +985,8 @@
         const isSel = vidState.selectedClip && vidState.selectedClip.kind === 'audio' && vidState.selectedClip.trackId === tr.id && vidState.selectedClip.clipId === clip.id;
         cEl.className = 'vid-clip audio-clip' + (isSel ? ' selected' : '');
         const durF = clipFrameCount(clip);
-        const wPx = Math.max(14, durF * 18);
-        cEl.style.left = ((clip.startFrame - 1) * 18) + 'px';
+        const wPx = Math.max(14, durF * fPx);
+        cEl.style.left = ((clip.startFrame - 1) * fPx) + 'px';
         cEl.style.width = wPx + 'px';
 
         const waveCv = document.createElement('canvas');
@@ -609,13 +1038,15 @@
       e.stopPropagation();
       vidState.selectedClip = { kind, trackId: track.id, clipId: clip.id };
       syncClipPropsBar();
-      const items = [
-        { label: '🗑️ Excluir Clipe', action: () => window.vidDeleteSelectedClip() },
-        { label: '✂️ Split no frame atual', action: () => window.vidSplitSelected() },
-      ];
+      const items = [];
+      if (!track.locked) {
+        items.push({ label: '🗑️ Excluir Clipe', action: () => window.vidDeleteSelectedClip() });
+        items.push({ label: '✂️ Split no frame atual', action: () => window.vidSplitSelected() });
+      }
       if (track.linkGroupId) {
         items.push({ label: track.linked !== false ? '⛓️ Desincronizar áudio/vídeo' : '🔗 Re-vincular áudio/vídeo', action: () => window.vidToggleSelectedLink() });
       }
+      if (!items.length) items.push({ label: '🔒 Trilha bloqueada', action: () => {} });
       showVidCtxMenu(e.clientX, e.clientY, items);
     };
     el.onmousedown = e => {
@@ -623,22 +1054,24 @@
       e.stopPropagation();
       vidState.selectedClip = { kind, trackId: track.id, clipId: clip.id };
       syncClipPropsBar();
+      if (isTrackLocked(track)) { renderTimeline(); return; }
+      const fPx = vidState.framePx || 18;
       const startX = e.clientX;
       const origStart = clip.startFrame;
       const sibTrack = findSiblingTrack(kind, track);
-      const sibClip = findMatchingSiblingClip(sibTrack, clip);
+      const sibClip = (sibTrack && !sibTrack.locked) ? findMatchingSiblingClip(sibTrack, clip) : null;
       const sibOrigStart = sibClip ? sibClip.startFrame : origStart;
       let moved = false;
 
       const onMove = ev => {
         const dx = ev.clientX - startX;
         if (Math.abs(dx) > 3) moved = true;
-        const deltaF = Math.round(dx / 18);
+        const deltaF = Math.round(dx / fPx);
         const minStart = sibClip ? Math.max(1 - origStart, 1 - sibOrigStart) : (1 - origStart);
         const clampedDelta = Math.max(minStart, deltaF);
         clip.startFrame = origStart + clampedDelta;
         if (sibClip) sibClip.startFrame = sibOrigStart + clampedDelta;
-        el.style.left = ((clip.startFrame - 1) * 18) + 'px';
+        el.style.left = ((clip.startFrame - 1) * fPx) + 'px';
       };
       const onUp = () => {
         window.removeEventListener('mousemove', onMove);
@@ -782,6 +1215,7 @@
   window.vidSplitSelected = function () {
     const ref = getSelectedClipRef();
     if (!ref) { alert('Selecione um clipe de vídeo ou áudio na timeline para cortar.'); return; }
+    if (isTrackLocked(ref.track)) return;
     const f = vidState.curFrame;
     const sibTrack = findSiblingTrack(ref.kind, ref.track);
     const sibClip = findMatchingSiblingClip(sibTrack, ref.clip);
@@ -799,6 +1233,7 @@
   window.vidDeleteSelectedClip = function () {
     const ref = getSelectedClipRef();
     if (!ref) { alert('Selecione um clipe de vídeo ou áudio na timeline para deletar.'); return; }
+    if (isTrackLocked(ref.track)) return;
     const sibTrack = findSiblingTrack(ref.kind, ref.track);
     const sibClip = findMatchingSiblingClip(sibTrack, ref.clip);
     const idx = ref.clips.indexOf(ref.clip);
@@ -845,6 +1280,7 @@
 
   function startPlayingAudio(fromFrame, destNode) {
     stopAllPlayingAudio();
+    vidState.exporting = false;
     const ctx = ensureAudioCtx();
     if (!ctx) return;
     const tSec = (fromFrame - 1) / vidState.fps;
@@ -888,6 +1324,7 @@
       vidState.playing = false;
       clearInterval(vidState.playTimer);
       stopAllPlayingAudio();
+    vidState.exporting = false;
       vidState.videoTracks.forEach(vt => { if (vt.videoEl) vt.videoEl.pause(); });
       if ($('vid-play-btn')) $('vid-play-btn').textContent = '▶ Play';
       renderStage();
@@ -934,9 +1371,24 @@
     }
   };
 
+  const VID_GEO_SHAPES = new Set(['rect', 'ellipse', 'tri_iso', 'tri_eq', 'tri_right', 'diamond', 'star', 'arrow']);
+
+  window.vidSelectShapeType = function (val) {
+    window.vidSetTool(val || 'rect');
+  };
+
   window.vidSetTool = function (tool) {
+    if (tool === 'rect' && $('vid-shape-type')) {
+      tool = $('vid-shape-type').value || 'rect';
+    } else if (VID_GEO_SHAPES.has(tool) && $('vid-shape-type')) {
+      $('vid-shape-type').value = tool;
+    }
     vidState.tool = tool;
-    document.querySelectorAll('.vid-tool').forEach(b => b.classList.toggle('on', b.dataset.vtool === tool));
+    document.querySelectorAll('.vid-tool').forEach(b => {
+      const match = b.dataset.vtool === tool || (b.dataset.vtool === 'rect' && VID_GEO_SHAPES.has(tool));
+      b.classList.toggle('on', match);
+    });
+    if (window.syncToolOptsVisibility) syncToolOptsVisibility('#ed-pane-video .ed-tool-opts', tool);
   };
 
   window.vidToggleOnion = function () {
@@ -947,7 +1399,7 @@
 
   window.vidInsertKeyframe = function () {
     const l = vidState.layers[vidState.activeLayer];
-    if (!l) return;
+    if (!l || isTrackLocked(l)) return;
     if (l.keyframes[vidState.curFrame]) return;
     const prevK = getActiveKfNum(l, vidState.curFrame);
     l.keyframes[vidState.curFrame] = prevK != null ? cloneKf(l.keyframes[prevK]) : makeKfCanvas();
@@ -957,7 +1409,7 @@
 
   window.vidDeleteKeyframe = function () {
     const l = vidState.layers[vidState.activeLayer];
-    if (!l || !l.keyframes[vidState.curFrame]) return;
+    if (!l || isTrackLocked(l) || !l.keyframes[vidState.curFrame]) return;
     if (vidState.curFrame === 1 && Object.keys(l.keyframes).length <= 1) {
       l.keyframes[1].ctx.clearRect(0, 0, vidState.w, vidState.h);
     } else {
@@ -969,7 +1421,7 @@
 
   window.vidToggleTween = function () {
     const l = vidState.layers[vidState.activeLayer];
-    if (!l) return;
+    if (!l || isTrackLocked(l)) return;
     const kNum = getActiveKfNum(l, vidState.curFrame);
     if (kNum == null) return;
     l.keyframes[kNum].tween = !l.keyframes[kNum].tween;
@@ -977,12 +1429,75 @@
     renderStage();
   };
 
-  window.vidUpdateKfProp = function (prop, val) {
+  window.vidSelectObj = function (objId) {
+    vidState.selectedObjId = objId || null;
+    renderStage();
+  };
+
+  window.vidConvertDrawingToObj = function () {
     const l = vidState.layers[vidState.activeLayer];
-    if (!l) return;
+    if (!l || isTrackLocked(l)) return;
     const kNum = getActiveKfNum(l, vidState.curFrame);
     if (kNum == null) return;
-    l.keyframes[kNum][prop] = (prop === 'transIn') ? String(val || 'none') : (Number(val) || 0);
+    const kf = l.keyframes[kNum];
+    const obj = trimCanvasToObject(kf.canvas, `Desenho ${(kf.objects ? kf.objects.length : 0) + 1}`);
+    if (!obj) {
+      if (window.setStatus) setStatus('Não há desenho livre na camada para converter em objeto.');
+      return;
+    }
+    pushVidUndo(kf);
+    kf.ctx.clearRect(0, 0, vidState.w, vidState.h);
+    kf.objects = kf.objects || [];
+    kf.objects.push(obj);
+    vidState.selectedObjId = obj.id;
+    renderStage();
+    if (window.setStatus) setStatus(`Objeto "${obj.name}" criado com pivô próprio!`);
+  };
+
+  window.vidFlattenSelectedObj = function () {
+    const l = vidState.layers[vidState.activeLayer];
+    if (!l || isTrackLocked(l)) return;
+    const kNum = getActiveKfNum(l, vidState.curFrame);
+    if (kNum == null) return;
+    const kf = l.keyframes[kNum];
+    const idx = (kf.objects || []).findIndex(o => o.id === vidState.selectedObjId);
+    if (idx < 0) return;
+    pushVidUndo(kf);
+    const [obj] = kf.objects.splice(idx, 1);
+    drawKfObjects(kf.ctx, [obj]);
+    vidState.selectedObjId = null;
+    renderStage();
+  };
+
+  window.vidDeleteSelectedObj = function () {
+    const l = vidState.layers[vidState.activeLayer];
+    if (!l || isTrackLocked(l)) return;
+    const kNum = getActiveKfNum(l, vidState.curFrame);
+    if (kNum == null) return;
+    const kf = l.keyframes[kNum];
+    const idx = (kf.objects || []).findIndex(o => o.id === vidState.selectedObjId);
+    if (idx < 0) return;
+    pushVidUndo(kf);
+    kf.objects.splice(idx, 1);
+    vidState.selectedObjId = null;
+    renderStage();
+  };
+
+  window.vidUpdateKfProp = function (prop, val) {
+    const l = vidState.layers[vidState.activeLayer];
+    if (!l || isTrackLocked(l)) return;
+    const kNum = getActiveKfNum(l, vidState.curFrame);
+    if (kNum == null) return;
+    const kf = l.keyframes[kNum];
+    const selObj = getSelectedObj(kf);
+    if (selObj && ['x', 'y', 'scale', 'rot', 'opacity', 'px', 'py'].includes(prop)) {
+      if (prop === 'px') setObjPivotKeepVisual(selObj, (Number(val) || 0) / 100, selObj.py != null ? selObj.py : 0.5);
+      else if (prop === 'py') setObjPivotKeepVisual(selObj, selObj.px != null ? selObj.px : 0.5, (Number(val) || 0) / 100);
+      else selObj[prop] = Number(val) || 0;
+      renderStage();
+      return;
+    }
+    kf[prop] = (prop === 'transIn') ? String(val || 'none') : (Number(val) || 0);
     renderStage();
   };
 
@@ -995,6 +1510,31 @@
     renderStage();
   };
 
+  function drawUprightOnKf(kf, im, dx, dy, dw, dh) {
+    const rot = kf && (kf.rot || 0);
+    if (!rot) {
+      kf.ctx.drawImage(im, dx, dy, dw, dh);
+      return;
+    }
+    kf.ctx.save();
+    kf.ctx.translate(vidState.w / 2, vidState.h / 2);
+    kf.ctx.rotate((-rot * Math.PI) / 180);
+    kf.ctx.translate(-vidState.w / 2, -vidState.h / 2);
+    kf.ctx.drawImage(im, dx, dy, dw, dh);
+    kf.ctx.restore();
+  }
+
+  function addImageAsKfObject(kf, name, im) {
+    const sc = Math.min(vidState.w / im.naturalWidth, vidState.h / im.naturalHeight, 1);
+    const dw = im.naturalWidth * sc, dh = im.naturalHeight * sc;
+    const obj = makeObjFromImage(name, im, dw, dh, vidState.w / 2, vidState.h / 2);
+    if (kf.rot) obj.rot = -kf.rot;
+    kf.objects = kf.objects || [];
+    kf.objects.push(obj);
+    vidState.selectedObjId = obj.id;
+    return { obj, dx: (vidState.w - dw) / 2, dy: (vidState.h - dh) / 2, dw, dh };
+  }
+
   window.vidImportImageFile = function (input) {
     const file = input.files && input.files[0];
     if (!file) return;
@@ -1006,10 +1546,8 @@
         if (!l) return;
         if (!l.keyframes[vidState.curFrame]) window.vidInsertKeyframe();
         const kf = l.keyframes[vidState.curFrame];
-        const sc = Math.min(vidState.w / im.naturalWidth, vidState.h / im.naturalHeight, 1);
-        const dw = im.naturalWidth * sc, dh = im.naturalHeight * sc;
-        const dx = (vidState.w - dw) / 2, dy = (vidState.h - dh) / 2;
-        kf.ctx.drawImage(im, dx, dy, dw, dh);
+        pushVidUndo(kf);
+        const { dx, dy, dw, dh } = addImageAsKfObject(kf, file.name, im);
         addAssetItem(file.name, reader.result);
         const added = vidState.assets.find(x => x.data_url === reader.result);
         if (added) {
@@ -1336,16 +1874,13 @@
   window.vidInsertAssetIntoKf = function (assetId) {
     const a = vidState.assets.find(x => x.id === assetId);
     const l = vidState.layers[vidState.activeLayer];
-    if (!a || !l) return;
+    if (!a || !l || isTrackLocked(l)) return;
     if (!l.keyframes[vidState.curFrame]) window.vidInsertKeyframe();
     const kf = l.keyframes[vidState.curFrame];
     const im = new Image();
     im.onload = () => {
       pushVidUndo(kf);
-      const sc = Math.min(vidState.w / im.naturalWidth, vidState.h / im.naturalHeight, 1);
-      const dw = im.naturalWidth * sc, dh = im.naturalHeight * sc;
-      const dx = (vidState.w - dw) / 2, dy = (vidState.h - dh) / 2;
-      kf.ctx.drawImage(im, dx, dy, dw, dh);
+      const { dx, dy, dw, dh } = addImageAsKfObject(kf, a.name || 'Asset', im);
       kf.usedAssets = kf.usedAssets || [];
       kf.usedAssets.push({ assetId: a.id, dx, dy, dw, dh });
       renderStage();
@@ -1365,12 +1900,23 @@
         id: l.id,
         name: l.name,
         visible: !!l.visible,
+        locked: !!l.locked,
         opacity: l.opacity != null ? l.opacity : 100,
         blend: l.blend || 'source-over',
+        rig: l.rig || null,
+        parentLink: l.parentLink || null,
         keyframes: Object.fromEntries(
           Object.entries(l.keyframes).map(([f, kf]) => [f, {
             x: kf.x, y: kf.y, scale: kf.scale, rot: kf.rot, opacity: kf.opacity, tween: !!kf.tween,
             transIn: kf.transIn || 'none', transFrames: kf.transFrames || 10,
+            morph: kf.morph || 'none', morphData: kf.morphData || null,
+            rigPose: kf.rigPose || null,
+            objects: Array.isArray(kf.objects) ? kf.objects.map(o => ({
+              id: o.id, name: o.name, w: o.w, h: o.h,
+              x: o.x, y: o.y, px: o.px, py: o.py,
+              rot: o.rot, scale: o.scale, opacity: o.opacity, visible: o.visible !== false,
+              data_url: o.canvas ? o.canvas.toDataURL('image/png') : ''
+            })) : [],
             data_url: kf.canvas.toDataURL('image/png')
           }])
         )
@@ -1381,6 +1927,7 @@
         assetId: vt.assetId || '',
         videoUrl: vt.videoUrl,
         visible: !!vt.visible,
+        locked: !!vt.locked,
         muted: !!vt.muted,
         opacity: vt.opacity != null ? vt.opacity : 100,
         blend: vt.blend || 'source-over',
@@ -1393,6 +1940,7 @@
         name: tr.name,
         startFrame: tr.startFrame,
         volume: tr.volume,
+        locked: !!tr.locked,
         muted: !!tr.muted,
         linkGroupId: tr.linkGroupId || '',
         linked: tr.linked !== false,
@@ -1426,7 +1974,7 @@
 
       const newLayers = [];
       for (const lData of (data.layers || [])) {
-        const nl = { id: lData.id || Math.random().toString(36).slice(2, 8), name: lData.name || 'Camada', visible: lData.visible !== false, opacity: lData.opacity != null ? lData.opacity : 100, blend: lData.blend || 'source-over', keyframes: {} };
+        const nl = { id: lData.id || Math.random().toString(36).slice(2, 8), name: lData.name || 'Camada', visible: lData.visible !== false, locked: !!lData.locked, opacity: lData.opacity != null ? lData.opacity : 100, blend: lData.blend || 'source-over', rig: lData.rig || null, parentLink: lData.parentLink || null, keyframes: {} };
         for (const [fKey, kfData] of Object.entries(lData.keyframes || {})) {
           const kf = makeKfCanvas();
           kf.x = kfData.x || 0; kf.y = kfData.y || 0;
@@ -1435,6 +1983,37 @@
           kf.tween = !!kfData.tween;
           kf.transIn = kfData.transIn || 'none';
           kf.transFrames = kfData.transFrames || 10;
+          kf.morph = kfData.morph || 'none';
+          kf.morphData = kfData.morphData || null;
+          kf.rigPose = kfData.rigPose || null;
+          kf.objects = [];
+          if (Array.isArray(kfData.objects)) {
+            for (const oData of kfData.objects) {
+              const oc = document.createElement('canvas');
+              oc.width = Math.max(1, Number(oData.w) || 1);
+              oc.height = Math.max(1, Number(oData.h) || 1);
+              if (oData.data_url) {
+                await new Promise(res => {
+                  const im = new Image();
+                  im.onload = () => { oc.getContext('2d').drawImage(im, 0, 0, oc.width, oc.height); res(); };
+                  im.onerror = res;
+                  im.src = oData.data_url;
+                });
+              }
+              kf.objects.push({
+                id: oData.id || ('obj_' + Math.random().toString(36).slice(2, 8)),
+                name: oData.name || 'Objeto',
+                canvas: oc, w: oc.width, h: oc.height,
+                x: oData.x || 0, y: oData.y || 0,
+                px: oData.px != null ? oData.px : 0.5,
+                py: oData.py != null ? oData.py : 0.5,
+                rot: oData.rot || 0,
+                scale: oData.scale != null ? oData.scale : 100,
+                opacity: oData.opacity != null ? oData.opacity : 100,
+                visible: oData.visible !== false,
+              });
+            }
+          }
           if (kfData.data_url) {
             await new Promise(res => {
               const im = new Image();
@@ -1462,6 +2041,7 @@
           assetId: vtData.assetId || '',
           videoUrl: vtData.videoUrl || '',
           visible: vtData.visible !== false,
+          locked: !!vtData.locked,
           muted: !!vtData.muted,
           opacity: vtData.opacity != null ? vtData.opacity : 100,
           blend: vtData.blend || 'source-over',
@@ -1595,12 +2175,56 @@
     if (window.setStatus) setStatus(`SWF importado: ${(s.images || []).length} img, ${(s.shapes || []).length} formas, ${(s.sounds || []).length} áudios.`);
   };
 
+  window.vidOpenScriptModal = function () {
+    const ov = $('vid-script-modal');
+    if (ov) { if ($('vid-script-msg')) $('vid-script-msg').textContent = ''; ov.style.display = 'flex'; }
+  };
+
+  window.vidRunManualScript = function () {
+    const l = vidState.layers[vidState.activeLayer];
+    if (!l || isTrackLocked(l)) return;
+    const raw = ($('vid-script-input')?.value || '').trim();
+    const msg = $('vid-script-msg');
+    if (!raw) return;
+    const lines = raw.split(/\r?\n/).map(s => s.trim()).filter(s => s && !s.startsWith('#'));
+    let applied = 0;
+    lines.forEach(ln => {
+      const fm = /^f(\d+)\b/i.exec(ln);
+      if (!fm) return;
+      const f = Math.max(1, Math.min(1200, parseInt(fm[1], 10)));
+      if (f > vidState.totalFrames) {
+        vidState.totalFrames = f;
+        if ($('vid-total-frames')) $('vid-total-frames').value = String(f);
+      }
+      if (!l.keyframes[f]) {
+        const prevK = getActiveKfNum(l, f);
+        l.keyframes[f] = prevK != null ? cloneKf(l.keyframes[prevK]) : makeKfCanvas();
+      }
+      const kf = l.keyframes[f];
+      const getNum = key => { const m = new RegExp(`\\b${key}=(-?\\d+(?:\\.\\d+)?)`, 'i').exec(ln); return m ? Number(m[1]) : null; };
+      const vx = getNum('x'), vy = getNum('y'), vsc = getNum('scale'), vrot = getNum('rot'), vop = getNum('op');
+      if (vx != null) kf.x = vx;
+      if (vy != null) kf.y = vy;
+      if (vsc != null) kf.scale = vsc;
+      if (vrot != null) kf.rot = vrot;
+      if (vop != null) kf.opacity = Math.max(0, Math.min(100, vop));
+      if (/\btween\b/i.test(ln)) kf.tween = true;
+      applied++;
+    });
+    renderTimeline();
+    renderStage();
+    if (msg) msg.textContent = `✓ ${applied} keyframe(s) aplicado(s) em "${l.name}".`;
+    if (applied > 0 && $('vid-script-modal')) $('vid-script-modal').style.display = 'none';
+  };
+
   window.vidOpenAiModal = function () {
+    if (window.btAiDisabled && window.btAiDisabled()) { window.vidOpenScriptModal(); return; }
     const ov = $('vid-ai-modal');
     if (ov) { if ($('vid-ai-msg')) $('vid-ai-msg').textContent = ''; ov.style.display = 'flex'; }
   };
 
   window.vidRunAiAssist = async function () {
+    if (window.btAiDisabled && window.btAiDisabled()) { alert('Recursos de IA desativados nas Configurações.'); return; }
     const goal = ($('vid-ai-prompt')?.value || '').trim();
     if (!goal) return;
     const btn = $('vid-ai-go'), msg = $('vid-ai-msg');
@@ -1674,6 +2298,7 @@
     rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
 
     if (window.showLoading) showLoading(convertToMp4 ? 'Renderizando e convertendo para .MP4...' : 'Renderizando vídeo .WEBM...', 25, `${vidState.totalFrames} frames @ ${vidState.fps}fps`);
+    vidState.exporting = true;
     rec.start();
     vidState.curFrame = 1;
     renderStage();
@@ -1700,6 +2325,7 @@
       await new Promise(r => setTimeout(r, 1000 / vidState.fps));
     }
     stopAllPlayingAudio();
+    vidState.exporting = false;
 
     const webmBlob = await new Promise(resolve => {
       rec.onstop = () => resolve(new Blob(chunks, { type: 'video/webm' }));
@@ -1743,14 +2369,56 @@
     }
   };
 
-  function pushVidUndo(kf) {
-    if (!kf) return;
+  function syncUndoRedoButtons() {
+    const u = $('vid-undo-btn');
+    const r = $('vid-redo-btn');
+    if (u) u.disabled = vidState.undoStack.length === 0;
+    if (r) r.disabled = vidState.redoStack.length === 0;
+  }
+
+  function captureKfSnapshot(kf) {
     const snap = document.createElement('canvas');
     snap.width = vidState.w;
     snap.height = vidState.h;
     snap.getContext('2d').drawImage(kf.canvas, 0, 0);
-    vidState.undoStack.push({ layer: vidState.activeLayer, frame: vidState.curFrame, canvas: snap });
-    if (vidState.undoStack.length > 25) vidState.undoStack.shift();
+    return {
+      layer: vidState.activeLayer,
+      frame: vidState.curFrame,
+      canvas: snap,
+      x: kf.x || 0,
+      y: kf.y || 0,
+      scale: kf.scale != null ? kf.scale : 100,
+      rot: kf.rot || 0,
+      opacity: kf.opacity != null ? kf.opacity : 100,
+      tween: !!kf.tween,
+      transIn: kf.transIn || 'none',
+      transFrames: kf.transFrames != null ? kf.transFrames : 10,
+      rigPose: kf.rigPose ? JSON.parse(JSON.stringify(kf.rigPose)) : null,
+      objects: Array.isArray(kf.objects) ? kf.objects.map(cloneKfObject) : [],
+    };
+  }
+
+  function applyKfSnapshot(kf, item) {
+    kf.ctx.clearRect(0, 0, vidState.w, vidState.h);
+    kf.ctx.drawImage(item.canvas, 0, 0);
+    kf.x = item.x;
+    kf.y = item.y;
+    kf.scale = item.scale;
+    kf.rot = item.rot;
+    kf.opacity = item.opacity;
+    kf.tween = item.tween;
+    kf.transIn = item.transIn;
+    kf.transFrames = item.transFrames;
+    kf.rigPose = item.rigPose ? JSON.parse(JSON.stringify(item.rigPose)) : null;
+    kf.objects = Array.isArray(item.objects) ? item.objects.map(cloneKfObject) : [];
+  }
+
+  function pushVidUndo(kf, keepRedo) {
+    if (!kf) return;
+    vidState.undoStack.push(captureKfSnapshot(kf));
+    if (vidState.undoStack.length > 35) vidState.undoStack.shift();
+    if (!keepRedo) vidState.redoStack = [];
+    syncUndoRedoButtons();
   }
 
   window.vidUndo = function () {
@@ -1759,13 +2427,32 @@
     const l = vidState.layers[item.layer];
     const kf = l && l.keyframes[item.frame];
     if (kf) {
-      kf.ctx.clearRect(0, 0, vidState.w, vidState.h);
-      kf.ctx.drawImage(item.canvas, 0, 0);
       vidState.activeLayer = item.layer;
       vidState.curFrame = item.frame;
+      vidState.redoStack.push(captureKfSnapshot(kf));
+      if (vidState.redoStack.length > 35) vidState.redoStack.shift();
+      applyKfSnapshot(kf, item);
       renderTimeline();
       renderStage();
     }
+    syncUndoRedoButtons();
+  };
+
+  window.vidRedo = function () {
+    const item = vidState.redoStack.pop();
+    if (!item) return;
+    const l = vidState.layers[item.layer];
+    const kf = l && l.keyframes[item.frame];
+    if (kf) {
+      vidState.activeLayer = item.layer;
+      vidState.curFrame = item.frame;
+      vidState.undoStack.push(captureKfSnapshot(kf));
+      if (vidState.undoStack.length > 35) vidState.undoStack.shift();
+      applyKfSnapshot(kf, item);
+      renderTimeline();
+      renderStage();
+    }
+    syncUndoRedoButtons();
   };
 
   window.vidSendKfToFullEditor = function () {
@@ -1898,6 +2585,33 @@
       ctx.ellipse(cx, cy, Math.max(1, rx), Math.max(1, ry), 0, 0, Math.PI * 2);
       if (isFill) ctx.fill();
       ctx.stroke();
+    } else if (VID_GEO_SHAPES.has(tool)) {
+      const x = Math.min(p1.x, p2.x), y = Math.min(p1.y, p2.y);
+      const w = Math.abs(p2.x - p1.x), h = Math.abs(p2.y - p1.y);
+      let pts = [];
+      if (tool === 'tri_iso') pts = [[x + w / 2, y], [x + w, y + h], [x, y + h]];
+      else if (tool === 'tri_eq') {
+        const eqH = w * Math.sqrt(3) / 2;
+        pts = [[x + w / 2, y + Math.max(0, h - eqH)], [x + w, y + h], [x, y + h]];
+      } else if (tool === 'tri_right') pts = [[x, y], [x + w, y + h], [x, y + h]];
+      else if (tool === 'diamond') pts = [[x + w / 2, y], [x + w, y + h / 2], [x + w / 2, y + h], [x, y + h / 2]];
+      else if (tool === 'star') {
+        const cx = x + w / 2, cy = y + h / 2, rx = w / 2, ry = h / 2;
+        for (let k = 0; k < 10; k++) {
+          const a = -Math.PI / 2 + (k * Math.PI) / 5;
+          const rm = k % 2 === 0 ? 1 : 0.42;
+          pts.push([cx + Math.cos(a) * rx * rm, cy + Math.sin(a) * ry * rm]);
+        }
+      } else if (tool === 'arrow') {
+        const yt = y + h * 0.28, yb = y + h * 0.72, xh = x + w * 0.58;
+        pts = [[x, yt], [xh, yt], [xh, y], [x + w, y + h / 2], [xh, y + h], [xh, yb], [x, yb]];
+      }
+      if (pts.length) {
+        pts.forEach(([px, py], idx) => { if (idx === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py); });
+        ctx.closePath();
+        if (isFill) ctx.fill();
+        ctx.stroke();
+      }
     } else if ((tool === 'freeform' || tool === 'polygon') && freePts && freePts.length >= 2) {
       freePts.forEach((pt, k) => { if (k === 0) ctx.moveTo(pt.x, pt.y); else ctx.lineTo(pt.x, pt.y); });
       if (tool === 'freeform' || (p2 && p2.closed)) ctx.closePath();
@@ -1917,25 +2631,81 @@
         y: Math.round(((e.clientY - rect.top) / rect.height) * vidState.h),
       };
     };
-    const stampOnKf = (kf, x, y) => {
+    function toKfLocalPt(kf, pt) {
+      const w = vidState.w, h = vidState.h;
+      const cx = w / 2 + (kf.x || 0), cy = h / 2 + (kf.y || 0);
+      let dx = pt.x - cx, dy = pt.y - cy;
+      const rot = kf.rot || 0;
+      if (rot) {
+        const rad = (-rot * Math.PI) / 180;
+        const c = Math.cos(rad), s = Math.sin(rad);
+        const rx = dx * c - dy * s;
+        const ry = dx * s + dy * c;
+        dx = rx; dy = ry;
+      }
+      const sc = (kf.scale != null ? kf.scale : 100) / 100 || 1;
+      if (sc !== 1) { dx /= sc; dy /= sc; }
+      return { x: w / 2 + dx, y: h / 2 + dy };
+    }
+    function bakeKfRotationToCanvas(kf) {
+      const rot = kf && (kf.rot || 0);
+      if (!kf || !rot) return false;
+      const w = vidState.w, h = vidState.h;
+      const tmp = document.createElement('canvas');
+      tmp.width = w; tmp.height = h;
+      tmp.getContext('2d').drawImage(kf.canvas, 0, 0);
+      kf.ctx.save();
+      kf.ctx.clearRect(0, 0, w, h);
+      kf.ctx.translate(w / 2, h / 2);
+      kf.ctx.rotate((rot * Math.PI) / 180);
+      kf.ctx.drawImage(tmp, -w / 2, -h / 2);
+      kf.ctx.restore();
+      kf.rot = 0;
+      if ($('vid-kf-rot')) $('vid-kf-rot').value = 0;
+      return true;
+    }
+    window.vidBakeKfRotation = function () {
+      const l = vidState.layers[vidState.activeLayer];
+      const kf = l && l.keyframes[vidState.curFrame];
+      if (!kf || !(kf.rot || 0)) return;
+      pushVidUndo(kf);
+      if (bakeKfRotationToCanvas(kf)) renderStage();
+    };
+    const stampOnKf = (kf, x, y, ptrPressure) => {
       const sz = parseInt($('vid-bsize')?.value, 10) || 4;
+      const baseOp = Math.max(0.05, Math.min(1, (Number($('vid-brush-op')?.value) || 100) / 100));
+      const pMul = (ptrPressure != null && ptrPressure > 0 && ptrPressure < 1) ? ptrPressure : 1;
+      const op = Math.max(0.04, Math.min(1, baseOp * pMul));
       const col = $('vid-color')?.value || '#000000';
       const ctx = kf.ctx;
       const sx = $('vid-sym-x')?.checked, sy = $('vid-sym-y')?.checked;
-      const pts = [[x - (kf.x || 0), y - (kf.y || 0)]];
+      const lp = toKfLocalPt(kf, { x, y });
+      const pts = [[lp.x, lp.y]];
       if (sx) pts.push([vidState.w - pts[0][0], pts[0][1]]);
       if (sy) pts.push([pts[0][0], vidState.h - pts[0][1]]);
       if (sx && sy) pts.push([vidState.w - pts[0][0], vidState.h - pts[0][1]]);
+      const isErase = vidState.tool === 'eraser' || vidState.paintTransparent;
+      const isSoft = vidState.tool === 'brush';
       ctx.save();
-      if (vidState.tool === 'eraser' || vidState.paintTransparent) {
+      ctx.globalAlpha = op;
+      if (isErase) {
         ctx.globalCompositeOperation = 'destination-out';
         ctx.fillStyle = '#000000';
       } else {
         ctx.fillStyle = col;
       }
+      const r = Math.max(0.8, sz / 2);
       pts.forEach(([px, py]) => {
+        if (isSoft && !isErase && r > 1.2) {
+          const grad = ctx.createRadialGradient(px, py, 0, px, py, r);
+          const m = /^#?([0-9a-f]{6})$/i.exec(col);
+          const n = m ? parseInt(m[1], 16) : 0;
+          grad.addColorStop(0, `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},1)`);
+          grad.addColorStop(1, `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},0)`);
+          ctx.fillStyle = grad;
+        }
         ctx.beginPath();
-        ctx.arc(px, py, Math.max(0.8, sz / 2), 0, Math.PI * 2);
+        ctx.arc(px, py, r, 0, Math.PI * 2);
         ctx.fill();
       });
       ctx.restore();
@@ -1950,16 +2720,18 @@
         if ($('vid-color')) $('vid-color').value = '#' + [d[0], d[1], d[2]].map(v => v.toString(16).padStart(2, '0')).join('');
         return;
       }
+      if (isTrackLocked(l)) return;
       if (!l.keyframes[vidState.curFrame]) window.vidInsertKeyframe();
       const kf = l.keyframes[vidState.curFrame];
       if (vidState.tool === 'fill' || vidState.tool === 'wand') {
         pushVidUndo(kf);
-        vidFloodFill(kf.ctx, Math.round(pt.x - (kf.x || 0)), Math.round(pt.y - (kf.y || 0)), $('vid-color')?.value || '#000000', vidState.tool === 'wand' || vidState.paintTransparent);
+        const lp = toKfLocalPt(kf, pt);
+        vidFloodFill(kf.ctx, Math.round(lp.x), Math.round(lp.y), $('vid-color')?.value || '#000000', vidState.tool === 'wand' || vidState.paintTransparent);
         renderStage();
         return;
       }
       if (vidState.tool === 'polygon') {
-        const lp = { x: pt.x - (kf.x || 0), y: pt.y - (kf.y || 0) };
+        const lp = toKfLocalPt(kf, pt);
         if (!vidState.polyPts.length) {
           pushVidUndo(kf);
           vidState.previewData = kf.ctx.getImageData(0, 0, vidState.w, vidState.h);
@@ -1979,19 +2751,61 @@
       }
       vidState.drawing = true;
       vidState.lastPt = pt;
-      if (vidState.tool === 'move') {
-        vidState.moveStart = { pt, ox: kf.x || 0, oy: kf.y || 0 };
+      if (vidState.tool === 'rig' && l.rig && l.rig.enabled && window.VidRig2D) {
+        if (!kf.rigPose) kf.rigPose = window.VidRig2D.createDefaultPose(l.rig);
+        const hitId = window.VidRig2D.hitTestJoint(l.rig, kf.rigPose, pt.x, pt.y, 16);
+        if (hitId) {
+          pushVidUndo(kf);
+          const bone = l.rig.bones.find(b => b.id === hitId);
+          vidState.selectedBoneId = hitId;
+          vidState.rigDrag = { boneId: hitId, isRoot: !!(bone && bone.isRoot) };
+          renderStage(true);
+        } else {
+          vidState.drawing = false;
+        }
+      } else if (vidState.tool === 'move') {
+        const lp = toKfLocalPt(kf, pt);
+        const curSel = getSelectedObj(kf);
+        if (curSel && (e.altKey || Math.hypot(lp.x - curSel.x, lp.y - curSel.y) <= 10)) {
+          pushVidUndo(kf);
+          vidState.pivotDrag = { objId: curSel.id };
+          renderStage();
+        } else {
+          const hit = hitTestKfObject(kf, lp);
+          if (hit) {
+            pushVidUndo(kf);
+            vidState.selectedObjId = hit.id;
+            vidState.moveStart = { pt: lp, ox: hit.x || 0, oy: hit.y || 0, objId: hit.id };
+            renderStage();
+          } else {
+            vidState.selectedObjId = null;
+            pushVidUndo(kf);
+            vidState.moveStart = { pt, ox: kf.x || 0, oy: kf.y || 0, objId: null };
+            renderStage();
+          }
+        }
       } else if (vidState.tool === 'rotate') {
-        const cx = vidState.w / 2 + (kf.x || 0), cy = vidState.h / 2 + (kf.y || 0);
-        vidState.rotStart = { angle: Math.atan2(pt.y - cy, pt.x - cx), origRot: kf.rot || 0 };
-      } else if (vidState.tool === 'line' || vidState.tool === 'rect' || vidState.tool === 'ellipse' || vidState.tool === 'freeform') {
+        const lp = toKfLocalPt(kf, pt);
+        const hit = hitTestKfObject(kf, lp) || getSelectedObj(kf);
+        if (hit) {
+          pushVidUndo(kf);
+          vidState.selectedObjId = hit.id;
+          vidState.rotStart = { angle: Math.atan2(lp.y - (hit.y || 0), lp.x - (hit.x || 0)), origRot: hit.rot || 0, objId: hit.id };
+          renderStage();
+        } else {
+          pushVidUndo(kf);
+          const cx = vidState.w / 2 + (kf.x || 0), cy = vidState.h / 2 + (kf.y || 0);
+          vidState.rotStart = { angle: Math.atan2(pt.y - cy, pt.x - cx), origRot: kf.rot || 0, objId: null };
+        }
+      } else if (vidState.tool === 'line' || VID_GEO_SHAPES.has(vidState.tool) || vidState.tool === 'freeform') {
         pushVidUndo(kf);
-        vidState.shapeStart = { x: pt.x - (kf.x || 0), y: pt.y - (kf.y || 0) };
-        vidState.freePts = [{ x: pt.x - (kf.x || 0), y: pt.y - (kf.y || 0) }];
+        const lp = toKfLocalPt(kf, pt);
+        vidState.shapeStart = lp;
+        vidState.freePts = [lp];
         vidState.previewData = kf.ctx.getImageData(0, 0, vidState.w, vidState.h);
       } else {
         pushVidUndo(kf);
-        stampOnKf(kf, pt.x, pt.y);
+        stampOnKf(kf, pt.x, pt.y, e.pressure);
         renderStage();
       }
     });
@@ -2001,19 +2815,74 @@
       const kf = l && l.keyframes[vidState.curFrame];
       if (!kf) return;
       const pt = toStagePt(e);
-      if (vidState.tool === 'move' && vidState.moveStart) {
-        kf.x = vidState.moveStart.ox + (pt.x - vidState.moveStart.pt.x);
-        kf.y = vidState.moveStart.oy + (pt.y - vidState.moveStart.pt.y);
+      if (vidState.tool === 'rig' && vidState.rigDrag && l.rig && kf.rigPose && window.VidRig2D) {
+        const { boneId, isRoot } = vidState.rigDrag;
+        const bone = l.rig.bones.find(b => b.id === boneId);
+        if (isRoot) {
+          kf.rigPose.rootX = Math.round(pt.x);
+          kf.rigPose.rootY = Math.round(pt.y);
+        } else if (bone && !e.shiftKey && window.VidRig2D.solveSpringChain && window.VidRig2D.solveSpringChain(l.rig, kf.rigPose, boneId, pt.x, pt.y)) {
+          // Sanfona / Mola distribuída automaticamente
+        } else if (bone && l.rig.ikEnabled && bone.ikEnd && !e.shiftKey && window.VidRig2D.solveTwoBoneIK(l.rig, kf.rigPose, boneId, pt.x, pt.y)) {
+          // IK aplicada automaticamente
+        } else if (bone) {
+          const world = window.VidRig2D.computeWorldPose(l.rig, kf.rigPose);
+          const wb = world[boneId];
+          const par = bone.parent ? world[bone.parent] : null;
+          if (wb) {
+            const worldAng = (Math.atan2(pt.y - wb.y1, pt.x - wb.x1) * 180) / Math.PI;
+            kf.rigPose.angles[boneId] = worldAng - (par ? par.worldAngle : 0);
+          }
+        }
+        renderStage(true);
+      } else if (vidState.tool === 'move' && vidState.pivotDrag) {
+        const obj = (kf.objects || []).find(o => o.id === vidState.pivotDrag.objId);
+        if (obj) {
+          const lp = toKfLocalPt(kf, pt);
+          const dx = lp.x - (obj.x || 0), dy = lp.y - (obj.y || 0);
+          const rad = (-(obj.rot || 0) * Math.PI) / 180;
+          const c = Math.cos(rad), s = Math.sin(rad);
+          const rx = dx * c - dy * s, ry = dx * s + dy * c;
+          const sc = (obj.scale != null ? obj.scale : 100) / 100 || 1;
+          const lx = rx / sc + (obj.px != null ? obj.px : 0.5) * obj.w;
+          const ly = ry / sc + (obj.py != null ? obj.py : 0.5) * obj.h;
+          setObjPivotKeepVisual(obj, Math.max(-1, Math.min(2, lx / obj.w)), Math.max(-1, Math.min(2, ly / obj.h)));
+          renderStage();
+        }
+      } else if (vidState.tool === 'move' && vidState.moveStart) {
+        if (vidState.moveStart.objId) {
+          const obj = (kf.objects || []).find(o => o.id === vidState.moveStart.objId);
+          if (obj) {
+            const lp = toKfLocalPt(kf, pt);
+            obj.x = Math.round(vidState.moveStart.ox + (lp.x - vidState.moveStart.pt.x));
+            obj.y = Math.round(vidState.moveStart.oy + (lp.y - vidState.moveStart.pt.y));
+          }
+        } else {
+          kf.x = vidState.moveStart.ox + (pt.x - vidState.moveStart.pt.x);
+          kf.y = vidState.moveStart.oy + (pt.y - vidState.moveStart.pt.y);
+        }
         renderStage();
       } else if (vidState.tool === 'rotate' && vidState.rotStart) {
-        const cx = vidState.w / 2 + (kf.x || 0), cy = vidState.h / 2 + (kf.y || 0);
-        const curA = Math.atan2(pt.y - cy, pt.x - cx);
-        const deg = ((curA - vidState.rotStart.angle) * 180) / Math.PI;
-        kf.rot = Math.round(vidState.rotStart.origRot + deg);
+        if (vidState.rotStart.objId) {
+          const obj = (kf.objects || []).find(o => o.id === vidState.rotStart.objId);
+          if (obj) {
+            const lp = toKfLocalPt(kf, pt);
+            const curA = Math.atan2(lp.y - (obj.y || 0), lp.x - (obj.x || 0));
+            const deg = ((curA - vidState.rotStart.angle) * 180) / Math.PI;
+            obj.rot = Math.round(vidState.rotStart.origRot + deg);
+            if ($('vid-kf-rot')) $('vid-kf-rot').value = obj.rot;
+          }
+        } else {
+          const cx = vidState.w / 2 + (kf.x || 0), cy = vidState.h / 2 + (kf.y || 0);
+          const curA = Math.atan2(pt.y - cy, pt.x - cx);
+          const deg = ((curA - vidState.rotStart.angle) * 180) / Math.PI;
+          kf.rot = Math.round(vidState.rotStart.origRot + deg);
+          if ($('vid-kf-rot')) $('vid-kf-rot').value = kf.rot;
+        }
         renderStage();
-      } else if ((vidState.tool === 'line' || vidState.tool === 'rect' || vidState.tool === 'ellipse' || vidState.tool === 'freeform') && vidState.previewData) {
+      } else if ((vidState.tool === 'line' || VID_GEO_SHAPES.has(vidState.tool) || vidState.tool === 'freeform') && vidState.previewData) {
         kf.ctx.putImageData(vidState.previewData, 0, 0);
-        const lp = { x: pt.x - (kf.x || 0), y: pt.y - (kf.y || 0) };
+        const lp = toKfLocalPt(kf, pt);
         if (vidState.tool === 'freeform') vidState.freePts.push(lp);
         drawVidShape(kf.ctx, vidState.tool, vidState.shapeStart, lp, vidState.freePts);
         renderStage();
@@ -2022,16 +2891,24 @@
         for (let s = 1; s <= steps; s++) {
           const ix = vidState.lastPt.x + ((pt.x - vidState.lastPt.x) * s) / steps;
           const iy = vidState.lastPt.y + ((pt.y - vidState.lastPt.y) * s) / steps;
-          stampOnKf(kf, ix, iy);
+          stampOnKf(kf, ix, iy, e.pressure);
         }
         vidState.lastPt = pt;
         renderStage();
       }
     });
     window.addEventListener('pointerup', () => {
+      if (vidState.rotStart && !vidState.rotStart.objId) {
+        const l = vidState.layers[vidState.activeLayer];
+        const kf = l && l.keyframes[vidState.curFrame];
+        const mode = $('vid-rot-target')?.value || 'object';
+        if (mode === 'object' && kf && bakeKfRotationToCanvas(kf)) renderStage();
+      }
       vidState.drawing = false;
       vidState.moveStart = null;
       vidState.rotStart = null;
+      vidState.pivotDrag = null;
+      vidState.rigDrag = null;
       vidState.previewData = null;
       vidState.shapeStart = null;
       vidState.freePts = [];
@@ -2052,7 +2929,8 @@
       if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
       if (e.key === 'F6') { e.preventDefault(); window.vidInsertKeyframe(); }
       if (e.code === 'Space') { e.preventDefault(); window.vidTogglePlay(); }
-      if (e.ctrlKey && e.key.toLowerCase() === 'z') { e.preventDefault(); window.vidUndo(); }
+      if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === 'z') { e.preventDefault(); window.vidUndo(); }
+      if ((e.ctrlKey && e.key.toLowerCase() === 'y') || (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'z')) { e.preventDefault(); window.vidRedo(); }
       if (e.ctrlKey && e.key.toLowerCase() === 'a') {
         e.preventDefault();
         vidState.allSelected = true;
@@ -2068,7 +2946,7 @@
         e.preventDefault();
         const l = vidState.layers[vidState.activeLayer];
         const kf = l && l.keyframes[vidState.curFrame];
-        if (vidState.allSelected && kf) {
+        if (vidState.allSelected && kf && !isTrackLocked(l)) {
           pushVidUndo(kf);
           kf.ctx.clearRect(0, 0, vidState.w, vidState.h);
           kf.usedAssets = [];
@@ -2076,7 +2954,7 @@
           renderStage();
         } else if (vidState.selectedClip) {
           window.vidDeleteSelectedClip();
-        } else if (kf) {
+        } else if (kf && !isTrackLocked(l)) {
           pushVidUndo(kf);
           kf.ctx.clearRect(0, 0, vidState.w, vidState.h);
           kf.usedAssets = [];
@@ -2090,6 +2968,193 @@
     });
   }
 
+  window.vidOpenRigWizard = function () {
+    const l = vidState.layers[vidState.activeLayer];
+    if (!l || !window.VidRig2D) return;
+    if (!l.keyframes[vidState.curFrame]) window.vidInsertKeyframe();
+    window.VidRig2D.openWizard({
+      w: vidState.w,
+      h: vidState.h,
+      getActiveLayer: () => vidState.layers[vidState.activeLayer],
+      getActiveKeyframe: () => {
+        const al = vidState.layers[vidState.activeLayer];
+        return al ? al.keyframes[vidState.curFrame] : null;
+      },
+      getOtherLayerBones: () => {
+        const curL = vidState.layers[vidState.activeLayer];
+        const out = [];
+        vidState.layers.forEach(ol => {
+          if (ol === curL || !ol.rig || !ol.rig.enabled) return;
+          (ol.rig.bones || []).forEach(b => out.push({ layerId: ol.id, layerName: ol.name, boneId: b.id, boneName: b.name }));
+        });
+        return out;
+      },
+      applyRig: (rig, parentLink) => {
+        const al = vidState.layers[vidState.activeLayer];
+        if (!al || isTrackLocked(al)) return;
+        al.rig = rig;
+        al.parentLink = parentLink || null;
+        Object.values(al.keyframes).forEach(k => {
+          if (!k.rigPose) k.rigPose = window.VidRig2D.createDefaultPose(rig);
+        });
+        window.vidSetTool('rig');
+        renderStage();
+        if (window.setStatus) setStatus('Rig 2D aplicado! Arraste as juntas no palco (segure Shift para girar apenas 1 osso).');
+      },
+      removeRig: () => {
+        const al = vidState.layers[vidState.activeLayer];
+        if (!al || isTrackLocked(al)) return;
+        al.rig = null;
+        renderStage();
+        if (window.setStatus) setStatus('Rig 2D removido da camada.');
+      },
+    });
+  };
+
+  window.vidSetMorphMode = async function (modeVal) {
+    const l = vidState.layers[vidState.activeLayer];
+    if (!l || isTrackLocked(l)) return;
+    const k1Num = getActiveKfNum(l, vidState.curFrame);
+    const kf1 = k1Num != null ? l.keyframes[k1Num] : null;
+    if (!kf1 || !kf1.morph || kf1.morph === 'none') return;
+    kf1.morph = modeVal || 'vector';
+    if ((kf1.morph === 'vector' || kf1.morph === 'textured') && (!kf1.morphData || !kf1.morphData.pairs || !kf1.morphData.pairs.length)) {
+      const k2Num = getNextKfNum(l, k1Num);
+      const kf2 = k2Num != null ? l.keyframes[k2Num] : null;
+      if (kf2 && window.VidMorph) {
+        try { kf1.morphData = await window.VidMorph.computeVectorMorph(kf1, kf2, kf1.morph); } catch (e) {}
+      }
+    }
+    if (kf1.morphData) kf1.morphData.mode = kf1.morph;
+    renderTimeline();
+    renderStage();
+  };
+
+  window.vidToggleMorph = async function () {
+    const l = vidState.layers[vidState.activeLayer];
+    if (!l || isTrackLocked(l)) return;
+    if (!l.keyframes[vidState.curFrame]) window.vidInsertKeyframe();
+    const k1Num = getActiveKfNum(l, vidState.curFrame);
+    const kf1 = k1Num != null ? l.keyframes[k1Num] : null;
+    if (!kf1) return;
+    pushVidUndo(kf1);
+
+    if (kf1.morph && kf1.morph !== 'none') {
+      kf1.morph = 'none';
+      kf1.morphData = null;
+      renderTimeline();
+      renderStage();
+      if (window.setStatus) setStatus('Morph desativado neste keyframe.');
+      return;
+    }
+
+    const wantedMode = $('vid-morph-mode')?.value || 'vector';
+    const k2Num = getNextKfNum(l, k1Num);
+    const kf2 = k2Num != null ? l.keyframes[k2Num] : null;
+    if (!kf2 || wantedMode === 'simple') {
+      kf1.morph = wantedMode === 'simple' ? 'simple' : 'simple';
+      kf1.tween = true;
+      renderTimeline();
+      renderStage();
+      if (window.setStatus) setStatus(kf2 ? 'Morph simples (crossfade) ativado.' : 'Morph ativado (adicione um próximo Keyframe para interpolar).');
+      return;
+    }
+
+    kf1.tween = true;
+    if (window.VidMorph) {
+      try {
+        if (window.setStatus) setStatus('Vetorizando keyframes para Morph...');
+        const md = await window.VidMorph.computeVectorMorph(kf1, kf2, wantedMode);
+        kf1.morph = md.mode;
+        kf1.morphData = md;
+        if (window.setStatus) setStatus(md.mode === 'simple' ? 'Morph simples ativado (sem formas vetoriais detectadas).' : `Morph ${md.mode === 'textured' ? 'Textura + Silhueta' : 'Vetorial'} pronto (${md.pairs.length} formas)!`);
+      } catch (e) {
+        kf1.morph = 'simple';
+        kf1.morphData = { mode: 'simple', pairs: [] };
+        if (window.setStatus) setStatus('Morph simples ativado (fallback offline).');
+      }
+    } else {
+      kf1.morph = 'simple';
+    }
+    renderTimeline();
+    renderStage();
+  };
+
+  window.vidRigToSpritesheet = function () {
+    const visLayers = vidState.layers.filter(x => x.visible);
+    const layersToRender = visLayers.length ? visLayers : vidState.layers;
+    if (!layersToRender.length) return;
+    let maxKf = 1;
+    layersToRender.forEach(ly => {
+      const keys = Object.keys(ly.keyframes).map(Number);
+      if (keys.length) maxKf = Math.max(maxKf, ...keys);
+    });
+    const maxF = maxKf > 1 ? Math.min(vidState.totalFrames, maxKf) : Math.min(vidState.totalFrames, 12);
+    const frameCount = Math.max(1, maxF);
+    const cols = Math.min(8, frameCount);
+    const rows = Math.ceil(frameCount / cols);
+    const cellW = vidState.w, cellH = vidState.h;
+
+    const sheet = document.createElement('canvas');
+    sheet.width = cols * cellW;
+    sheet.height = rows * cellH;
+    const sctx = sheet.getContext('2d');
+
+    const prevExport = vidState.exporting;
+    const prevCur = vidState.curFrame;
+    vidState.exporting = true;
+    const rects = [];
+    for (let f = 1; f <= frameCount; f++) {
+      vidState.curFrame = f;
+      const idx = f - 1;
+      const gx = (idx % cols) * cellW;
+      const gy = Math.floor(idx / cols) * cellH;
+      sctx.save();
+      sctx.translate(gx, gy);
+      sctx.beginPath();
+      sctx.rect(0, 0, cellW, cellH);
+      sctx.clip();
+      layersToRender.forEach(ly => {
+        const rs = getRenderStateForFrame(ly, f);
+        if (rs) {
+          drawLayerTransformed(sctx, rs, (ly.opacity != null ? ly.opacity : 100) / 100, ly.blend || 'source-over');
+        }
+      });
+      sctx.restore();
+      rects.push({ x: gx, y: gy, w: cellW, h: cellH });
+    }
+    vidState.curFrame = prevCur;
+    vidState.exporting = prevExport;
+
+    const dataUrl = sheet.toDataURL('image/png');
+    if (window.edLoadImageUrl) {
+      if (window.edSwitchSubtab) window.edSwitchSubtab('imagem');
+      window.edLoadImageUrl(dataUrl, 'rig_spritesheet');
+      setTimeout(() => {
+        if (window.ssOpen) window.ssOpen();
+        if (window.ssClearFrames) window.ssClearFrames();
+        if (window.ssAddManualFrame) rects.forEach(r => window.ssAddManualFrame(r));
+        if (window.setStatus) setStatus(`Spritesheet gerado com ${rects.length} frames (${layersToRender.length} camada(s) visíveis)!`);
+      }, 150);
+    }
+  };
+
+  window.vidOpenImageUrl = function (url, name) {
+    if (!vidState.inited) window.vidInitOnce();
+    const im = new Image();
+    im.crossOrigin = 'anonymous';
+    im.onload = () => {
+      const c = document.createElement('canvas');
+      c.width = im.naturalWidth; c.height = im.naturalHeight;
+      c.getContext('2d').drawImage(im, 0, 0);
+      const du = c.toDataURL('image/png');
+      addAssetItem(name || 'imagem', du);
+      const asset = vidState.assets.find(x => x.data_url === du);
+      if (asset) window.vidInsertAssetIntoKf(asset.id);
+    };
+    im.src = url;
+  };
+
   window.vidInitOnce = function () {
     if (vidState.inited) { renderTimeline(); renderStage(); return; }
     vidState.inited = true;
@@ -2101,5 +3166,6 @@
     renderAssetsList();
     renderTimeline();
     renderStage();
+    vidSetTool(vidState.tool || 'pencil');
   };
 })();

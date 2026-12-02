@@ -29,6 +29,28 @@ function hideLoading() {
   if (ov) ov.style.display = 'none';
 }
 
+function syncToolOptsVisibility(rootSelector, tool) {
+  const root = document.querySelector(rootSelector);
+  if (!root) return;
+  const GEO = new Set(['rect', 'ellipse', 'tri_iso', 'tri_eq', 'tri_right', 'diamond', 'star', 'arrow']);
+  const DRAW = new Set(['pencil', 'brush', 'spray', 'eraser']);
+  const SHAPES = new Set(['line', 'freeform', 'polygon', ...GEO]);
+  const FILL = new Set(['fill', 'wand']);
+  const show = {
+    size: DRAW.has(tool) || SHAPES.has(tool),
+    pressure: DRAW.has(tool),
+    brush_shape: tool === 'pencil' || tool === 'brush' || tool === 'eraser',
+    tol: FILL.has(tool),
+    mirror: DRAW.has(tool) || SHAPES.has(tool),
+    geo_type: GEO.has(tool),
+    shape_style: tool === 'freeform' || tool === 'polygon' || GEO.has(tool),
+  };
+  root.querySelectorAll('[data-tool-opt]').forEach(el => {
+    const k = el.dataset.toolOpt;
+    if (k in show) el.style.display = show[k] ? '' : 'none';
+  });
+}
+
 function switchTab(name, btn) {
   document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
   document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
@@ -68,14 +90,13 @@ function switchEditorTab(sub) {
 }
 
 function switchConfigTab(sub) {
-  const isAcc = sub === 'access';
-  const pProv = document.getElementById('cfg-pane-providers');
-  const pAcc = document.getElementById('cfg-pane-access');
-  if (pProv) pProv.style.display = isAcc ? 'none' : '';
-  if (pAcc) pAcc.style.display = isAcc ? '' : 'none';
-  document.getElementById('cfg-tab-providers')?.classList.toggle('on', !isAcc);
-  document.getElementById('cfg-tab-access')?.classList.toggle('on', isAcc);
-  if (isAcc) loadAccess();
+  document.querySelectorAll('#view-config .cfg-pane').forEach(p => {
+    p.style.display = (p.id === 'cfg-pane-' + sub) ? '' : 'none';
+  });
+  document.querySelectorAll('#view-config [id^="cfg-tab-"]').forEach(b => {
+    b.classList.toggle('on', b.id === 'cfg-tab-' + sub);
+  });
+  if (sub === 'access') loadAccess();
 }
 
 // ================= CONVERSAS (guardadas no servidor, com memória) =================
@@ -704,9 +725,9 @@ function buildImageCard(data, prompt) {
   };
 
   // Usar esta imagem como referência / animar com a PixelLab
-  const bRef = el('button', 'mini-btn', 'Usar como referência');
+  const bRef = el('button', 'mini-btn ai-only', 'Usar como referência');
   bRef.onclick = () => setRef(src, data.file_name, data.file_name);
-  const bAnim = el('button', 'mini-btn', 'Animar');
+  const bAnim = el('button', 'mini-btn ai-only', 'Animar com IA');
   bAnim.title = 'Anima esta imagem com a PixelLab (precisa de chave da PixelLab)';
   bAnim.onclick = async () => {
     const action = prompt_('Qual ação animar? (ex.: walking, idle, attack, jump)', 'walking');
@@ -725,10 +746,10 @@ function buildImageCard(data, prompt) {
   };
 
   // Reutilizar o prompt / corrigir o que saiu errado
-  const bReuse = el('button', 'mini-btn', 'Reutilizar prompt');
+  const bReuse = el('button', 'mini-btn ai-only', 'Reutilizar prompt');
   bReuse.title = 'Volta o prompt e as configurações desta imagem para a caixa de geração';
   bReuse.onclick = () => reusePrompt(data);
-  const bFix = el('button', 'mini-btn', 'Corrigir');
+  const bFix = el('button', 'mini-btn ai-only', 'Corrigir');
   bFix.title = 'Diga o que saiu errado: o auxiliar olha a imagem e escreve um prompt corrigido';
   bFix.onclick = () => fixImagePrompt(data, bFix);
   if (!data.prompt) { bReuse.disabled = bFix.disabled = true; bReuse.title = bFix.title = 'Sem prompt registrado para esta imagem'; }
@@ -748,9 +769,19 @@ function buildImageCard(data, prompt) {
   bTag.title = 'Vincular esta imagem a um Universo / História para filtrar na galeria';
   bTag.onclick = () => { if (window.loreTagGalleryImage) loreTagGalleryImage(data, updateStoryBadge); };
 
+  const bAnimLocal = el('button', 'mini-btn', '🎬 Animar local');
+  bAnimLocal.title = 'Abre esta imagem no Editor de Animação / Vídeo (2D) sem usar IA';
+  bAnimLocal.onclick = () => {
+    const edBtn = document.querySelector('.tab-btn[data-tab="editors"]');
+    if (typeof switchTab === 'function') switchTab('editors', edBtn);
+    if (typeof switchEditorTab === 'function') switchEditorTab('video');
+    setTimeout(() => { if (window.vidOpenImageUrl) window.vidOpenImageUrl(src, data.label || data.file_name || 'imagem'); }, 80);
+  };
+
   if (!data.file_name) { bOpen.disabled = bDel.disabled = bAnim.disabled = bTag.disabled = true; }
   actions.appendChild(bOpen);
   actions.appendChild(bEdit);
+  actions.appendChild(bAnimLocal);
   actions.appendChild(bTag);
   actions.appendChild(bShare);
   actions.appendChild(bRef);
@@ -2775,6 +2806,59 @@ async function doLogout() {
   location.reload();
 }
 
+function populateStartTabOptions() {
+  const sel = document.getElementById('cfg-start-tab');
+  if (!sel) return;
+  const opts = [];
+  document.querySelectorAll('.tab-btn[data-tab]').forEach(b => {
+    if (b.style.display === 'none' || b.dataset.noStart === '1') return;
+    const tab = b.dataset.tab;
+    const label = b.textContent.trim();
+    opts.push({ value: tab === 'projects' ? '' : tab, label: tab === 'projects' ? `${label} (Padrão)` : label });
+    if (tab === 'editors') {
+      document.querySelectorAll('#view-editors [id^="ed-tab-"]').forEach(sb => {
+        if (sb.style.display === 'none' || sb.dataset.noStart === '1') return;
+        const sub = sb.id.replace('ed-tab-', '');
+        opts.push({ value: 'editors:' + sub, label: `Editores → ${sb.textContent.trim()}` });
+      });
+    }
+    if (tab === 'config') {
+      document.querySelectorAll('#view-config [id^="cfg-tab-"]').forEach(cb => {
+        if (cb.style.display === 'none' || cb.dataset.noStart === '1') return;
+        const sub = cb.id.replace('cfg-tab-', '');
+        opts.push({ value: 'config:' + sub, label: `Configurações → ${cb.textContent.trim()}` });
+      });
+    }
+  });
+  sel.innerHTML = opts.map(o => `<option value="${o.value}">${o.label}</option>`).join('');
+  sel.value = (me && me.start_tab && opts.some(o => o.value === me.start_tab)) ? me.start_tab : '';
+}
+
+async function saveStartTabPref(target) {
+  if (!me || (!me.user && !me.is_local)) return;
+  const globalChk = document.getElementById('cfg-start-global');
+  const msgEl = document.getElementById('cfg-start-msg');
+  const isGlobal = !!(globalChk && globalChk.checked);
+  try {
+    const r = await _origFetch('/api/auth/prefs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ start_tab: target || '', global_default: isGlobal }),
+    });
+    const d = await r.json();
+    if (d && d.ok) {
+      me.start_tab = d.start_tab || '';
+      const txt = me.start_tab
+        ? (d.global ? '✔ Tela inicial global salva (ADM/localhost).' : '✔ Tela inicial salva no seu perfil.')
+        : '✔ Restaurada para o padrão (Projetos).';
+      if (msgEl) msgEl.textContent = txt;
+      setStatus(txt);
+    }
+  } catch (e) {
+    if (msgEl) msgEl.textContent = 'Erro ao salvar preferência.';
+  }
+}
+
 async function loadMe() {
   setStatus('Pronto — Endpoint OpenAI em ' + location.origin + '/v1' + (window.isSecureContext ? '' : ' · ' + HTTPS_HINT));
   try { me = await (await _origFetch('/api/auth/me')).json(); } catch (e) { return; }
@@ -2820,14 +2904,32 @@ async function loadMe() {
   if (vis.chat || vis.image) refreshDemo();
   if (vis.image) loadGallery(false);
   if (vis.config) { loadProviders(true); setInterval(() => loadProviders(false), 15000); }
+  const startBar = document.getElementById('cfg-start-bar');
+  if (startBar) startBar.style.display = (me.user || me.is_local) ? '' : 'none';
+  const globalWrap = document.getElementById('cfg-start-global-wrap');
+  if (globalWrap) globalWrap.style.display = (me.is_admin || me.is_local) ? 'inline-flex' : 'none';
+  populateStartTabOptions();
   // ?tab=editor|image|chat|config|providers|access abre direto numa aba
   const want = new URLSearchParams(location.search).get('tab');
   if (want === 'providers' || want === 'access') {
     const cb = document.querySelector('.tab-btn[data-tab="config"]');
     if (cb && cb.style.display !== 'none') { cb.click(); switchConfigTab(want); }
-  } else {
-    const wb = want && document.querySelector(`.tab-btn[data-tab="${want}"]`);
+  } else if (want) {
+    const wb = document.querySelector(`.tab-btn[data-tab="${want}"]`);
     if (wb && wb.style.display !== 'none') wb.click();
+  } else if ((me.user || me.is_local) && me.start_tab) {
+    if (me.start_tab.startsWith('editors:')) {
+      const sub = me.start_tab.split(':')[1];
+      const eb = document.querySelector('.tab-btn[data-tab="editors"]');
+      if (eb && eb.style.display !== 'none') { eb.click(); switchEditorTab(sub); }
+    } else if (me.start_tab.startsWith('config:')) {
+      const sub = me.start_tab.split(':')[1];
+      const cb = document.querySelector('.tab-btn[data-tab="config"]');
+      if (cb && cb.style.display !== 'none' && sub !== 'about') { cb.click(); switchConfigTab(sub); }
+    } else {
+      const sb = document.querySelector(`.tab-btn[data-tab="${me.start_tab}"]`);
+      if (sb && sb.style.display !== 'none') sb.click();
+    }
   }
 }
 
@@ -3046,6 +3148,22 @@ async function loadAccess() {
   }
   box.appendChild(us);
 
+  // ---- Modo Sem IA (Offline / Tradicional)
+  const aiS = section('Recursos de IA (Modo Offline / Tradicional)');
+  const aiLbl = el('label', 'prov-row');
+  const aiChk = el('input');
+  aiChk.type = 'checkbox';
+  aiChk.checked = window.btAiDisabled ? window.btAiDisabled() : false;
+  aiChk.onchange = () => {
+    localStorage.setItem('bt_ai_disabled', aiChk.checked ? '1' : '0');
+    if (window.btApplyAiMode) window.btApplyAiMode();
+    setStatus(aiChk.checked ? '🚫 Recursos de IA desativados (modo tradicional/offline).' : '✨ Recursos de IA reativados.');
+  };
+  aiLbl.appendChild(aiChk);
+  aiLbl.appendChild(document.createTextNode(' Desejo desativar os recursos de IA (oculta chat, geradores e assistentes de IA)'));
+  aiS.appendChild(aiLbl);
+  box.appendChild(aiS);
+
   // ---- Motores Locais & Utilitários (FFmpeg, Ollama, Stable Diffusion)
   const toolsS = section('Motores Locais & Utilitários (FFmpeg, Ollama, Stable Diffusion)');
   const toolsList = el('div', 'prov-row', 'Verificando ferramentas instaladas...');
@@ -3126,7 +3244,46 @@ async function loadAccess() {
   refreshLocalTools();
 }
 
+window.btAiDisabled = function () {
+  return localStorage.getItem('bt_ai_disabled') === '1';
+};
+
+window.btApplyAiMode = function () {
+  const off = window.btAiDisabled();
+  document.body.classList.toggle('no-ai-mode', off);
+  if (off) {
+    const activeChat = document.querySelector('#view-chat.active');
+    if (activeChat) {
+      const edBtn = document.querySelector('.tab-btn[data-tab="editors"]');
+      if (edBtn) switchTab('editors', edBtn);
+    }
+    const provOn = document.getElementById('cfg-tab-providers')?.classList.contains('on');
+    if (provOn && typeof switchConfigTab === 'function') switchConfigTab('access');
+  }
+};
+
+window.btIsLightMode = function () {
+  return localStorage.getItem('bt_light_mode') === '1';
+};
+
+window.btApplyThemeMode = function () {
+  const light = window.btIsLightMode();
+  document.body.classList.toggle('light-mode', light);
+  const btn = document.getElementById('cfg-theme-btn');
+  if (btn) {
+    btn.classList.toggle('on', light);
+    btn.textContent = light ? '💡 Modo Claro (Ativo)' : '💡 Modo Claro';
+  }
+};
+
+window.btToggleLightMode = function () {
+  localStorage.setItem('bt_light_mode', window.btIsLightMode() ? '0' : '1');
+  window.btApplyThemeMode();
+};
+
 loadMe();
+window.btApplyAiMode();
+window.btApplyThemeMode();
 
 (function applyInitialViewParam() {
   const v = new URLSearchParams(window.location.search).get('view');

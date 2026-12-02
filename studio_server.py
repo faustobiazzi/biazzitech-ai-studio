@@ -46,6 +46,23 @@ import lore_universe
 _TOOLS_INSTALL_STATE = {"running": None, "last_msg": ""}
 
 
+def _load_custom_rigs() -> dict:
+    p = os.path.join(router.data_dir(), "custom_rigs.json")
+    try:
+        with open(p, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_custom_rigs(rigs: dict) -> None:
+    os.makedirs(router.data_dir(), exist_ok=True)
+    p = os.path.join(router.data_dir(), "custom_rigs.json")
+    with open(p, "w", encoding="utf-8") as f:
+        json.dump(rigs, f, ensure_ascii=False, indent=2)
+
+
 def _find_local_tool(name: str) -> str | None:
     import shutil
     found = shutil.which(name)
@@ -166,11 +183,14 @@ UI_FILES = {"studio.css": "text/css; charset=utf-8", "studio.js": "application/j
             "lore_studio.js": "application/javascript; charset=utf-8",
             "doc_editor.js": "application/javascript; charset=utf-8",
             "project_ide.js": "application/javascript; charset=utf-8",
+            "video_rig2d.js": "application/javascript; charset=utf-8",
+            "video_morph.js": "application/javascript; charset=utf-8",
             "video_studio.js": "application/javascript; charset=utf-8",
             # app instalável (PWA): manifesto, service worker e ícones
             "manifest.webmanifest": "application/manifest+json; charset=utf-8",
             "sw.js": "application/javascript; charset=utf-8", "icon-192.png": "image/png", "icon-512.png": "image/png",
-            "icon-maskable-512.png": "image/png", "apple-touch-icon.png": "image/png"}
+            "icon-maskable-512.png": "image/png", "apple-touch-icon.png": "image/png",
+            "biazzitech_logo.jpg": "image/jpeg"}
 ROOT_UI_FILES = {"/manifest.webmanifest": "manifest.webmanifest", "/sw.js": "sw.js",
                  "/apple-touch-icon.png": "apple-touch-icon.png", "/favicon.ico": "icon-192.png"}
 
@@ -986,12 +1006,17 @@ class StudioHandler(BaseHTTPRequestHandler):
         if parsed_path == "/api/auth/me":
             user = self._user()
             cfg = access.get_config()
+            owner_key = user["name"] if user else ("local" if self._is_local() else None)
+            user_st = conversations.get_prefs(owner_key).get("start_tab", "") if owner_key else ""
+            global_st = conversations.get_prefs("__global__").get("start_tab", "")
             self._send_json(200, {
                 "auth_enabled": access.has_users(),
                 "user": user["name"] if user else None,
                 "perms": self._effective_perms(),
                 "is_local": self._is_local(),
+                "is_admin": self._is_admin(),
                 "lan": cfg.get("lan"),
+                "start_tab": user_st or global_st,
             })
             return
 
@@ -1177,6 +1202,12 @@ class StudioHandler(BaseHTTPRequestHandler):
             self._send_json(200, _local_tools_status())
             return
 
+        if parsed_path == "/api/video/rigs":
+            if not self._guard("imagens"):
+                return
+            self._send_json(200, {"ok": True, "rigs": _load_custom_rigs()})
+            return
+
         if parsed_path.startswith("/imagens/"):
             if not self._guard("imagens"):
                 return
@@ -1287,6 +1318,25 @@ class StudioHandler(BaseHTTPRequestHandler):
                 return
             self._send_json_cookie(200, {"ok": True, "user": req.get("user")},
                                    self._session_cookie(token, access.SESSION_TTL))
+            return
+
+        if parsed_path == "/api/auth/prefs":
+            user = self._user()
+            is_loc = self._is_local()
+            if not user and not is_loc:
+                self._send_json(401, {"ok": False, "message": "Login necessário para salvar preferência de perfil."})
+                return
+            try:
+                req = json.loads(body.decode("utf-8") or "{}")
+            except Exception:
+                req = {}
+            st = str(req.get("start_tab") or "").strip()
+            if st in ("about", "config:about") or not re.fullmatch(r"[a-z0-9_:-]{0,64}", st):
+                self._send_json(400, {"ok": False, "message": "Tela inicial inválida."})
+                return
+            target_key = "__global__" if (req.get("global_default") and (self._is_admin() or is_loc)) else (user["name"] if user else "local")
+            prefs = conversations.set_prefs(target_key, start_tab=st)
+            self._send_json(200, {"ok": True, "start_tab": prefs.get("start_tab", ""), "global": target_key == "__global__"})
             return
 
         if parsed_path.startswith("/api/access/"):
@@ -1638,6 +1688,106 @@ class StudioHandler(BaseHTTPRequestHandler):
                 self._send_json(200, {"ok": True, "svg": svg, "paths": count, "engine": engine})
             except Exception as e:
                 self._send_json(400, {"ok": False, "message": f"Falha ao vetorizar: {e}"})
+            return
+
+        if parsed_path == "/api/video/rigs":
+            if not self._guard("imagens"):
+                return
+            req = self._read_json(body)
+            act = (req.get("action") or "save").lower()
+            rigs = _load_custom_rigs()
+            if act == "delete":
+                key = str(req.get("key") or "")
+                rigs.pop(key, None)
+                _save_custom_rigs(rigs)
+                self._send_json(200, {"ok": True, "rigs": rigs})
+                return
+            if act == "import":
+                incoming = req.get("rigs") or {}
+                if isinstance(incoming, dict):
+                    for k, v in incoming.items():
+                        if isinstance(v, dict) and isinstance(v.get("bones"), list):
+                            rigs[str(k)] = v
+                elif isinstance(req.get("rig"), dict) and isinstance(req["rig"].get("bones"), list):
+                    k = str(req.get("key") or f"custom_{int(time.time())}")
+                    rigs[k] = req["rig"]
+                _save_custom_rigs(rigs)
+                self._send_json(200, {"ok": True, "rigs": rigs})
+                return
+            key = str(req.get("key") or f"custom_{int(time.time())}")
+            rig = req.get("rig")
+            if not isinstance(rig, dict) or not isinstance(rig.get("bones"), list):
+                self._send_json(400, {"ok": False, "message": "Rig inválido."})
+                return
+            rigs[key] = rig
+            _save_custom_rigs(rigs)
+            self._send_json(200, {"ok": True, "rigs": rigs})
+            return
+
+        if parsed_path == "/api/video/rig-assist":
+            if not self._guard("imagens"):
+                return
+            req = self._read_json(body)
+            goal = (req.get("prompt") or "").strip()
+            if not goal:
+                self._send_json(400, {"ok": False, "message": "Descreva o Rig desejado."})
+                return
+            sys_prompt = (
+                "Você cria esqueletos 2D (Rig 2D) em JSON para animações. Responda APENAS JSON válido no formato:\n"
+                '{"label":"Nome curto","desc":"Resumo","bones":[{"id":"root","name":"Raiz","parent":null,"len":0,"angle":0,"isRoot":true,"isSpring":false,"ikEnd":false}, ...]}\n'
+                "Regras:\n"
+                "- O primeiro osso deve ter parent:null, len:0, isRoot:true.\n"
+                "- Cada osso filho aponta parent para o id de um osso anterior.\n"
+                "- angle é relativo ao pai (em graus, -180..180). Para cima=-90, direita=0, baixo=90, esquerda=180.\n"
+                "- Para partes flexíveis/sanfona/mola/cauda, use vários elos curtos (len 12..25) com isSpring:true.\n"
+                "- Para pontas de membros/segmentos móveis, marque ikEnd:true."
+            )
+            try:
+                resp_json, info = router.chat_completion({
+                    "model": "auto",
+                    "messages": [
+                        {"role": "system", "content": sys_prompt},
+                        {"role": "user", "content": f"Crie o Rig 2D para: {goal}"},
+                    ],
+                    "temperature": 0.2,
+                }, timeout=45)
+                raw_txt = (resp_json.get("choices") or [{}])[0].get("message", {}).get("content") or "{}"
+                m = re.search(r"\{[\s\S]*\}", raw_txt)
+                parsed = json.loads(m.group(0) if m else raw_txt)
+                bones_in = parsed.get("bones") or []
+                if not isinstance(bones_in, list) or len(bones_in) < 2:
+                    raise ValueError("A IA não retornou ossos suficientes.")
+                clean_bones = []
+                seen_ids = set()
+                for idx_b, b in enumerate(bones_in[:24]):
+                    bid = re.sub(r"[^\w]", "_", str(b.get("id") or f"b{idx_b}")).strip("_") or f"b{idx_b}"
+                    if bid in seen_ids:
+                        bid = f"{bid}_{idx_b}"
+                    seen_ids.add(bid)
+                    is_root = idx_b == 0 or bool(b.get("isRoot"))
+                    par = None if idx_b == 0 else (b.get("parent") if b.get("parent") in seen_ids else clean_bones[-1]["id"])
+                    clean_bones.append({
+                        "id": bid,
+                        "name": str(b.get("name") or bid)[:40],
+                        "parent": par,
+                        "len": 0 if idx_b == 0 else max(4, min(260, int(float(b.get("len") or 40)))),
+                        "angle": float(b.get("angle") or 0),
+                        "isRoot": bool(is_root and idx_b == 0),
+                        "isHead": bool(b.get("isHead")),
+                        "isSpring": bool(b.get("isSpring")),
+                        "ikEnd": bool(b.get("ikEnd")),
+                    })
+                self._send_json(200, {
+                    "ok": True,
+                    "rig": {
+                        "label": str(parsed.get("label") or goal)[:50],
+                        "desc": str(parsed.get("desc") or "")[:140],
+                        "bones": clean_bones,
+                    },
+                    "provider": info.get("provider"),
+                })
+            except Exception as e:
+                self._send_json(400, {"ok": False, "message": f"IA indisponível: {e}"})
             return
 
         if parsed_path == "/api/video/export-mp4":

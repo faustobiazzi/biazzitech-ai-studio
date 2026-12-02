@@ -1782,9 +1782,20 @@
     const menu = $('doc-toc-ctx');
     if (!menu) return;
     docState.tocCtxTarget = { pIdx, bIdx, kind };
-    menu.style.left = Math.min(window.innerWidth - 250, e.clientX) + 'px';
-    menu.style.top = Math.min(window.innerHeight - 90, e.clientY) + 'px';
+    menu.style.left = '0px';
+    menu.style.top = '0px';
+    menu.style.visibility = 'hidden';
     menu.style.display = 'flex';
+    const r = menu.getBoundingClientRect();
+    const pad = 8;
+    const vw = window.innerWidth, vh = window.innerHeight;
+    let left = (e.clientX + r.width + pad > vw && e.clientX - r.width >= pad) ? (e.clientX - r.width) : e.clientX;
+    let top = (e.clientY + r.height + pad > vh && e.clientY - r.height >= pad) ? (e.clientY - r.height) : e.clientY;
+    left = Math.max(pad, Math.min(vw - r.width - pad, left));
+    top = Math.max(pad, Math.min(vh - r.height - pad, top));
+    menu.style.left = Math.round(left) + 'px';
+    menu.style.top = Math.round(top) + 'px';
+    menu.style.visibility = 'visible';
   }
 
   window.docUpdateToc = function (mode) {
