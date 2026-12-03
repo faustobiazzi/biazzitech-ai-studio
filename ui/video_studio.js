@@ -795,6 +795,8 @@
     if (!obj) { box.innerHTML = ''; box.dataset.objId = ''; return; }
     if (box.dataset.objId === obj.id && box.contains(document.activeElement)) return;
     box.dataset.objId = obj.id;
+    const modelBtn = (t) => (window.EdGuide3DModels && window.EdGuide3DModels.list(t).length)
+      ? `<button class="mini-btn" style="padding:2px 6px" title="Escolher modelo com preview 3D" onclick="vidG3dOpenPicker('${t}')">🖼️</button>` : '';
     if (obj.type === 'cube') {
       box.innerHTML = `<label>L:<input type="range" min="0.4" max="3.5" step="0.1" value="${obj.w}" style="width:40px" oninput="vidG3dSetObjProp('w',this.value)"></label>
         <label>A:<input type="range" min="0.4" max="3.5" step="0.1" value="${obj.h}" style="width:40px" oninput="vidG3dSetObjProp('h',this.value)"></label>
@@ -805,7 +807,7 @@
     } else if (obj.type === 'sphere') {
       box.innerHTML = `<label>Raio:<input type="range" min="0.25" max="2.2" step="0.05" value="${obj.r}" style="width:50px" oninput="vidG3dSetObjProp('r',this.value)"></label>`;
     } else if (obj.type === 'mannequin') {
-      box.innerHTML = `<select style="width:auto" onchange="vidG3dSetPose(this.value)">
+      box.innerHTML = `${modelBtn('mannequin')}<select style="width:auto" onchange="vidG3dSetPose(this.value)">
           <option value="stand" ${obj.poseName==='stand'?'selected':''}>🧍 Em pé</option>
           <option value="walk" ${obj.poseName==='walk'?'selected':''}>🚶 Andando</option>
           <option value="run" ${obj.poseName==='run'?'selected':''}>🏃 Correndo</option>
@@ -814,7 +816,7 @@
         </select>
         ${window.EdGuide3D.buildRotHtml(obj, 'vidG3dSetObjProp')}`;
     } else if (obj.type === 'hand') {
-      box.innerHTML = `<select style="width:auto" onchange="vidG3dSetObjStr('side',this.value)">
+      box.innerHTML = `${modelBtn('hand')}<select style="width:auto" onchange="vidG3dSetObjStr('side',this.value)">
           <option value="right" ${obj.side!=='left'?'selected':''}>🤚 Direita</option>
           <option value="left" ${obj.side==='left'?'selected':''}>✋ Esquerda</option>
         </select>
@@ -827,9 +829,21 @@
         </select>
         ${window.EdGuide3D.buildRotHtml(obj, 'vidG3dSetObjProp')}`;
     } else if (obj.type === 'bust') {
-      box.innerHTML = `${window.EdGuide3D.buildRotHtml(obj, 'vidG3dSetObjProp')}
+      box.innerHTML = `${modelBtn('bust')}${window.EdGuide3D.buildRotHtml(obj, 'vidG3dSetObjProp')}
         <label>Esc:<input type="range" min="0.6" max="2.2" step="0.1" value="${obj.scale||1.25}" style="width:42px" oninput="vidG3dSetObjProp('scale',this.value)"></label>`;
     }
+  }
+
+  window.vidG3dOpenPicker = function (type) {
+    if (!window.EdGuide3DModels || !window.EdGuide3DModels.openPicker) return;
+    const kf = getGuide3DKf();
+    const obj = kf && kf.guide3d && (kf.guide3d.objects || []).find(o => o.id === kf.guide3d.selectedObjId);
+    window.EdGuide3DModels.openPicker(type, obj && obj.modelId, id => {
+      if (obj) { obj.modelId = id; renderStage(); }
+    });
+  };
+  if (window.EdGuide3DModels) {
+    window.EdGuide3DModels.onChange(() => { if (getGuide3DKf()) { renderStage(); } });
   }
 
   window.vidAddGuide3D = function (kind) {
@@ -3037,8 +3051,29 @@
       if (sx && sy) pts.push([vidState.w - pts[0][0], vidState.h - pts[0][1]]);
       const isErase = vidState.tool === 'eraser' || vidState.paintTransparent;
       const isSoft = vidState.tool === 'brush';
+      const isSpray = vidState.tool === 'spray';
       ctx.save();
       ctx.globalAlpha = op;
+      if (isSpray && !isErase) {
+        const rad = Math.max(4, sz * 1.8);
+        const count = Math.max(10, Math.min(48, Math.round(rad * 2.2)));
+        const dot = Math.max(1.2, Math.min(3, sz * 0.14));
+        pts.forEach(([px, py]) => {
+          for (let i = 0; i < count; i++) {
+            const ang = Math.random() * Math.PI * 2;
+            const dist = Math.sqrt(Math.random()) * rad;
+            const dx = px + Math.cos(ang) * dist;
+            const dy = py + Math.sin(ang) * dist;
+            const hue = Math.floor(Math.random() * 360);
+            ctx.fillStyle = `hsl(${hue}, 88%, 58%)`;
+            ctx.beginPath();
+            ctx.arc(dx, dy, dot, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        });
+        ctx.restore();
+        return;
+      }
       if (isErase) {
         ctx.globalCompositeOperation = 'destination-out';
         ctx.fillStyle = '#000000';

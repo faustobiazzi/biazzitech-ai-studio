@@ -1,0 +1,35 @@
+{
+  "_comment": "Template de referência para modelos JSON em ui/models/ ou na pasta externa configurável. Arquivos começando com '_' são ignorados na listagem.",
+  "id": "exemplo_modelo_json",
+  "name": "Exemplo JSON (Referência)",
+  "type": "bust",
+  "version": "1.0.0",
+  "rootKey": "hip",
+  "defaultColor": "#e2e8f0",
+  "smooth": true,
+  "joints": {
+    "hip": [0, 0.12, 0],
+    "chest": [0, 0.56, 0],
+    "head": [0, 1.0, 0]
+  },
+  "bones": [
+    { "a": "hip", "b": "chest", "r": 0.18, "poseKey": "spine" },
+    { "a": "chest", "b": "head", "r": 0.10, "poseKey": "head" }
+  ],
+  "vertices": [
+    [-0.2, 0.0, 0.1],
+    [0.2, 0.0, 0.1],
+    [0.2, 0.5, 0.1],
+    [-0.2, 0.5, 0.1]
+  ],
+  "vertexPoseKeys": ["spine", "spine", "spine", "spine"],
+  "faces": [
+    [0, 1, 2, 3]
+  ],
+  "morphs": {
+    "chestVolume": [
+      [2, 0.03, 0.0, 0.05],
+      [3, -0.03, 0.0, 0.05]
+    ]
+  }
+}

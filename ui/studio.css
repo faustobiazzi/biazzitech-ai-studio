@@ -12,11 +12,13 @@
   --danger: #f85149;
 }
 * { box-sizing: border-box; margin: 0; padding: 0; }
+html { height: 100%; }
 body {
   font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
   background: var(--bg);
   color: var(--text);
   height: 100vh;
+  height: 100dvh;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -900,6 +902,8 @@ body.light-mode .tab-btn.active {
 #ed-display, #vid-stage { touch-action: none; }
 
 @media (max-width: 768px) {
+  body { height: 100dvh; max-height: -webkit-fill-available; }
+  main, #view-editors { min-height: 0; }
   header { padding: 6px 8px; gap: 6px; position: relative; }
   .brand { width: 100%; font-size: 13px; flex-wrap: wrap; }
   #mob-nav-btn { display: inline-flex; margin-left: auto; }
@@ -927,7 +931,8 @@ body.light-mode .tab-btn.active {
 
   body.in-editors-tab #mob-ed-dock {
     display: flex; align-items: center; justify-content: center; gap: 6px;
-    padding: 5px 8px; background: var(--panel); border-top: 1px solid var(--border); flex-shrink: 0;
+    padding: 5px 8px calc(5px + env(safe-area-inset-bottom, 0px));
+    background: var(--panel); border-top: 1px solid var(--border); flex-shrink: 0;
   }
   body.mob-pane-ribbon #view-editors .cfg-pane.active .doc-ribbon {
     display: flex !important; flex-direction: column; position: fixed; left: 8px; right: 8px; top: 82px; z-index: 90;
@@ -959,13 +964,13 @@ body.light-mode .tab-btn.active {
     flex-wrap: wrap !important; max-height: 36vh; overflow-y: auto;
   }
 
-  .vid-stage-area { min-height: 150px; padding: 6px; }
-  #vid-stage { max-height: 38vh; }
+  .vid-stage-area { min-height: 96px; padding: 6px; }
+  #vid-stage { max-height: 32vh; }
   .vid-kf-props, #vid-guide3d-bar {
     flex-wrap: wrap !important; overflow-x: visible !important; white-space: normal !important;
-    max-width: 100%; gap: 5px; padding: 4px 6px; max-height: 28vh; overflow-y: auto;
+    max-width: 100%; gap: 5px; padding: 4px 6px; max-height: 24vh; overflow-y: auto;
   }
-  .vid-timeline-wrap { height: 150px; }
+  .vid-timeline-wrap { height: 118px; }
 
   .ss-split { grid-template-columns: 1fr; }
   .modal-box, .login-box { max-width: 96vw !important; max-height: 92vh; }

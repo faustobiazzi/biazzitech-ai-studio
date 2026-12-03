@@ -178,6 +178,12 @@ POLLINATIONS_IMAGE_MAP = {
 load_env = router.load_env  # um só leitor de ~/.env
 
 UI_FILES = {"studio.css": "text/css; charset=utf-8", "studio.js": "application/javascript; charset=utf-8",
+            "guide_3d_models.js": "application/javascript; charset=utf-8",
+            "models/bust_anatomical.js": "application/javascript; charset=utf-8",
+            "models/bust_lowpoly.js": "application/javascript; charset=utf-8",
+            "models/mannequin_anatomical.js": "application/javascript; charset=utf-8",
+            "models/mannequin_lowpoly.js": "application/javascript; charset=utf-8",
+            "models/hand_anatomical.js": "application/javascript; charset=utf-8",
             "guide_3d.js": "application/javascript; charset=utf-8",
             "icon_pack.js": "application/javascript; charset=utf-8",
             "pixel_editor.js": "application/javascript; charset=utf-8",
@@ -226,6 +232,77 @@ def get_output_images_dir() -> str:
     out_dir = os.environ.get("BIAZZITECH_IMAGES") or os.path.join(router.data_dir(), "imagens")
     os.makedirs(out_dir, exist_ok=True)
     return out_dir
+
+
+def get_default_models3d_dir() -> str:
+    return os.path.join(router.data_dir(), "models3d")
+
+
+def get_models3d_dir() -> str:
+    env_dir = (os.environ.get("BIAZZITECH_MODELS3D") or "").strip()
+    if env_dir:
+        return env_dir
+    try:
+        custom = (conversations.get_prefs("__global__").get("models3d_dir") or "").strip()
+        if custom:
+            return custom
+    except Exception:
+        pass
+    return get_default_models3d_dir()
+
+
+def _valid_model_filename(name: str) -> bool:
+    if not name or "/" in name or "\\" in name or ".." in name:
+        return False
+    if name.startswith("_") or name.startswith("."):
+        return False
+    low = name.lower()
+    return low.endswith(".js") or low.endswith(".json")
+
+
+def list_guide3d_models() -> dict:
+    """Lista modelos 3D embutidos (ui/models) e externos (pasta configurável)."""
+    found = {}
+    for base in _ui_candidates(os.path.join("ui", "models")):
+        if os.path.isdir(base):
+            for fn in sorted(os.listdir(base)):
+                if _valid_model_filename(fn) and os.path.isfile(os.path.join(base, fn)):
+                    found[fn] = {
+                        "name": fn,
+                        "url": f"/ui/models/{urllib.parse.quote(fn)}",
+                        "source": "builtin",
+                        "format": "json" if fn.lower().endswith(".json") else "js",
+                    }
+    ext_dir = get_models3d_dir()
+    if ext_dir and os.path.isdir(ext_dir):
+        for fn in sorted(os.listdir(ext_dir)):
+            if _valid_model_filename(fn) and os.path.isfile(os.path.join(ext_dir, fn)):
+                found[fn] = {
+                    "name": fn,
+                    "url": f"/ui/models/{urllib.parse.quote(fn)}",
+                    "source": "custom",
+                    "format": "json" if fn.lower().endswith(".json") else "js",
+                }
+    return {"dir": ext_dir, "default_dir": get_default_models3d_dir(), "models": list(found.values())}
+
+
+def read_guide3d_model(filename: str):
+    """Lê um modelo 3D (prioriza a pasta externa configurada, depois os embutidos)."""
+    fn = os.path.basename(filename or "")
+    if not _valid_model_filename(fn):
+        return None, None
+    ext_dir = get_models3d_dir()
+    candidates = []
+    if ext_dir:
+        candidates.append(os.path.join(ext_dir, fn))
+    for base in _ui_candidates(os.path.join("ui", "models")):
+        candidates.append(os.path.join(base, fn))
+    for p in candidates:
+        if os.path.isfile(p):
+            with open(p, "rb") as f:
+                ctype = "application/json; charset=utf-8" if fn.lower().endswith(".json") else "application/javascript; charset=utf-8"
+                return f.read(), ctype
+    return None, None
 
 
 IMAGE_NAME_RE = re.compile(r"^[\w.-]+\.(png|jpe?g|webp|gif)$", re.IGNORECASE)
@@ -989,6 +1066,21 @@ class StudioHandler(BaseHTTPRequestHandler):
             self.wfile.write(html)
             return
 
+        if parsed_path.startswith("/ui/models/"):
+            fn = urllib.parse.unquote(parsed_path[len("/ui/models/"):])
+            data, ctype = read_guide3d_model(fn)
+            if data is None:
+                self._send_json(404, {"error": "Modelo 3D nao encontrado"})
+                return
+            self.send_response(200)
+            self._security_headers()
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            self.wfile.write(data)
+            return
+
         if parsed_path.startswith("/ui/") or parsed_path in ROOT_UI_FILES:
             # o service worker precisa ser servido na raiz para controlar o painel inteiro
             name = ROOT_UI_FILES.get(parsed_path) or parsed_path[len("/ui/"):]
@@ -1007,6 +1099,19 @@ class StudioHandler(BaseHTTPRequestHandler):
 
         if parsed_path == "/healthz":
             self._send_json(200, {"status": "ok", "port": self.server.server_port, "app": "biazzitech"})
+            return
+
+        if parsed_path == "/api/guide3d/models":
+            info = list_guide3d_models()
+            self._send_json(200, {"ok": True, **info})
+            return
+
+        if parsed_path == "/api/guide3d/config":
+            self._send_json(200, {
+                "ok": True,
+                "models_dir": get_models3d_dir(),
+                "default_dir": get_default_models3d_dir(),
+            })
             return
 
         if parsed_path == "/api/auth/me":
@@ -1359,6 +1464,30 @@ class StudioHandler(BaseHTTPRequestHandler):
                 req = {}
             globals()["MONITOR_NETWORK"] = bool(req.get("monitor_network"))
             self._send_json(200, {"ok": True, "monitor_network": globals()["MONITOR_NETWORK"]})
+            return
+
+        if parsed_path == "/api/guide3d/config":
+            if not self._is_local() and not self._is_admin():
+                self._send_json(403, {"ok": False, "message": "Acesso negado."})
+                return
+            try:
+                req = json.loads(body.decode("utf-8") or "{}")
+            except Exception:
+                req = {}
+            new_dir = str(req.get("models_dir") or "").strip()
+            if new_dir:
+                new_dir = os.path.abspath(os.path.expanduser(new_dir))
+                try:
+                    os.makedirs(new_dir, exist_ok=True)
+                except Exception as e:
+                    self._send_json(400, {"ok": False, "message": f"Não foi possível acessar a pasta: {e}"})
+                    return
+            conversations.set_prefs("__global__", models3d_dir=new_dir)
+            self._send_json(200, {
+                "ok": True,
+                "models_dir": get_models3d_dir(),
+                "default_dir": get_default_models3d_dir(),
+            })
             return
 
         if parsed_path.startswith("/api/access/"):

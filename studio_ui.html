@@ -495,6 +495,7 @@
       </div>
       <button class="ed-tool active" data-tool="pencil" onclick="edSetTool('pencil')" title="Lápis pixel (1:1)">✏️</button>
       <button class="ed-tool" data-tool="brush" onclick="edSetTool('brush')" title="Pincel macio">🖌️</button>
+      <button class="ed-tool" data-tool="spray" onclick="edSetTool('spray')" title="Spray / Respingo com pontos coloridos aleatórios">💨</button>
       <button class="ed-tool" data-tool="eraser" onclick="edSetTool('eraser')" title="Borracha">🧽</button>
       <button class="ed-tool" data-tool="fill" onclick="edSetTool('fill')" title="Balde de tinta">🪣</button>
       <button class="ed-tool" data-tool="wand" onclick="edSetTool('wand')" title="Varinha: clique para remover cor/fundo">🪄</button>
@@ -543,6 +544,20 @@
         </label>
         <label data-tool-opt="mirror" class="ed-chk"><input id="ed-sym-x" type="checkbox"> Espelho X</label>
         <label data-tool-opt="mirror" class="ed-chk"><input id="ed-sym-y" type="checkbox"> Espelho Y</label>
+        <label data-tool-opt="mirror" title="Barra de simetria deslocável no canvas (arraste o ponto central azul)">Eixo Simetria:
+          <select id="ed-sym-axis" onchange="edSetSymAxis(this.value)" style="width:100%;margin-top:2px">
+            <option value="off">Desligado</option>
+            <option value="vertical">Vertical (|)</option>
+            <option value="horizontal">Horizontal (—)</option>
+            <option value="angle">Ângulo livre (╱)</option>
+          </select>
+        </label>
+        <div id="ed-sym-angle-wrap" data-tool-opt="mirror" style="display:none;flex-direction:column;gap:3px">
+          <label>Ângulo: <strong id="ed-sym-angle-lbl">45°</strong>
+            <input id="ed-sym-angle" type="range" min="-90" max="90" value="45" oninput="edSetSymAngle(this.value)">
+          </label>
+          <button class="mini-btn" onclick="edResetSymAxis()" title="Centralizar barra de simetria na tela">↺ Centralizar barra</button>
+        </div>
         <label data-tool-opt="geo_type" title="Escolha a forma geométrica para desenhar ao usar ▭">Tipo de forma:
           <select id="ed-shape-type" onchange="edSelectShapeType(this.value)" style="width:100%;margin-top:2px">
             <option value="rect" selected>▭ Retângulo</option>
@@ -1118,6 +1133,7 @@
       </div>
       <button class="ed-tool active vid-tool" data-vtool="pencil" onclick="vidSetTool('pencil')" title="Lápis pixel (1:1)">✏️</button>
       <button class="ed-tool vid-tool" data-vtool="brush" onclick="vidSetTool('brush')" title="Pincel macio">🖌️</button>
+      <button class="ed-tool vid-tool" data-vtool="spray" onclick="vidSetTool('spray')" title="Spray / Respingo com pontos coloridos aleatórios">💨</button>
       <button class="ed-tool vid-tool" data-vtool="eraser" onclick="vidSetTool('eraser')" title="Borracha">🧽</button>
       <button class="ed-tool vid-tool" data-vtool="fill" onclick="vidSetTool('fill')" title="Balde de tinta">🪣</button>
       <button class="ed-tool vid-tool" data-vtool="wand" onclick="vidSetTool('wand')" title="Varinha: clique para remover cor/fundo do keyframe">🪄</button>
@@ -1453,9 +1469,21 @@
   <div class="login-box" style="width:min(520px,94vw);gap:10px">
     <h3 style="margin:0;font-size:14px">📜 Script Manual da Timeline (100% Offline, sem IA)</h3>
     <div class="ref-name" style="font-size:11.5px;line-height:1.45">
-      Escreva 1 comando por linha (linhas com <code>#</code> são comentários). Exemplo:<br>
+      Mini-linguagem de comandos por linha (não é JS; linhas com <code>#</code> são comentários):<br>
       <code>f1 x=-160 y=0 scale=100 rot=0 op=100 tween</code><br>
       <code>f24 x=160 y=-20 scale=110 rot=12 op=100</code>
+      <details style="margin-top:6px;background:var(--panel-alt);border:1px solid var(--border);border-radius:6px;padding:5px 8px">
+        <summary style="cursor:pointer;color:var(--accent);font-weight:600">📖 Referência rápida dos parâmetros (clique para abrir)</summary>
+        <div style="margin-top:5px;font-size:11px;line-height:1.5">
+          • <code>f&lt;N&gt;</code>: frame de <code>1</code> a <code>1200</code> (expande a timeline se precisar).<br>
+          • <code>x=&lt;px&gt;</code> / <code>y=&lt;px&gt;</code>: deslocamento em pixels (<code>0</code> = centro; <code>-y</code> sobe).<br>
+          • <code>scale=&lt;%&gt;</code>: escala em % (<code>100</code> = normal).<br>
+          • <code>rot=&lt;graus&gt;</code>: rotação em graus (ex: <code>-45</code>, <code>360</code>).<br>
+          • <code>op=&lt;0..100&gt;</code>: opacidade em %.<br>
+          • <code>tween</code>: interpola suavemente até o próximo keyframe.<br>
+          Manual completo em <code>docs/MANUAL_SCRIPT_ANIMACAO.md</code>.
+        </div>
+      </details>
     </div>
     <textarea id="vid-script-input" rows="7" style="width:100%;font-family:monospace;font-size:12px"># Exemplo simples na camada ativa:
 f1 x=-160 y=0 rot=0 op=100 tween
@@ -1550,7 +1578,13 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
         <h3 style="margin:0 0 10px 0;font-size:14px;color:var(--accent)">🗂 Datalog de Alterações (Majors &amp; Minors)</h3>
         <div style="display:flex;flex-direction:column;gap:8px;font-size:12.5px;line-height:1.5">
           <div>
-            <strong>v1.7.0 (Atual)</strong> — <b>Novos recursos:</b>
+            <strong>v1.7.1 (Atual)</strong> — <b>Novos recursos &amp; Correções:</b>
+            <b>Guia 3D modular:</b> modelos separados em <code>ui/models/</code> (Busto e Corpo Anatômico + versões Low-Poly + Mão articulada), suporte a pasta externa configurável (<code>📁</code> / <code>BIAZZITECH_MODELS3D</code>) para modelos <code>.js</code> e <code>.json</code> mesmo no <code>.exe</code>, e seletor visual com mini-preview 3D (<code>🖼️</code>).
+            <b>Editor de Imagens &amp; Vídeo:</b> barra de <b>Simetria deslocável</b> (Vertical, Horizontal e Ângulo livre arrastável no canvas), ferramenta <b>Spray / Respingo colorido (💨)</b> nos dois editores e manual offline do <b>Script da Timeline</b> (<code>docs/MANUAL_SCRIPT_ANIMACAO.md</code> + referência rápida no modal).
+            <b>Mobile:</b> correção do corte da barra inferior (<code>#mob-ed-dock</code>) em celulares Android/iOS usando <code>100dvh</code>.
+          </div>
+          <div>
+            <strong>v1.7.0</strong> — <b>Novos recursos:</b>
             <b>Editor de Imagens:</b> ferramenta de <b>Texto (T)</b>, <b>Gradiente</b>, <b>Filtros &amp; Cores</b> (brilho, contraste, saturação, matiz, blur, nitidez), <b>Espelhar H/V</b>, <b>Girar 90°</b>, <b>Recortar (Crop)</b>, <b>Transformação Livre / Distorção 4 cantos (Ctrl+T)</b>, arraste direto da área selecionada, <b>Copiar/Cortar/Colar flutuante (Ctrl+C/X/V)</b> e divisão da Ribbon em <i>Tela &amp; Visão</i> e <i>Edição &amp; Cores</i>.
             <b>Editor de Texto:</b> nova aba <b>Editar</b> (Desfazer, Refazer, Copiar, Recortar, Colar, <b>Colar Somente Texto</b>, <b>Colar Especial</b>, <b>Copiar Formatação</b>, Limpar Formatação, Selecionar Tudo e atalhos <code>Ctrl+C/X/V/Shift+V/Alt+V/Shift+C/A/B/I/U</code>), <b>Localizar &amp; Substituir (Ctrl+F/H)</b>, listas (<code>•</code> / <code>1.</code>), cor do texto, marca-texto, recuo e entrelinhas, modo <b>Selecionar Objeto</b>, disposição <b>Justo (wrapTight)</b>, posição <code>X/Y</code> por arraste ou caixa de ajustes, ordem <code>Z</code> (frente/trás), controles de linha/coluna na aba <i>Inserir</i> e leitor <code>.docx</code> ampliado para imagens VML (molduras), <code>hyperlink</code>, cores, realce, listas e caixas de texto.
             <b>Estúdio de Animação:</b> Ribbon organizada + botão <b>📄 Novo</b>, curvas de <b>Easing</b> no Tween, <b>Câmera 2D animável</b>, <b>Texto animável (+Texto)</b>, <b>Loop de trecho (In–Out)</b>, volume e <b>Fade</b> por trilha de áudio e exportação offline em <b>.GIF</b>.
@@ -1920,6 +1954,12 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
   </div>
 </div>
 
+<script src="/ui/guide_3d_models.js"></script>
+<script src="/ui/models/bust_anatomical.js"></script>
+<script src="/ui/models/bust_lowpoly.js"></script>
+<script src="/ui/models/mannequin_anatomical.js"></script>
+<script src="/ui/models/mannequin_lowpoly.js"></script>
+<script src="/ui/models/hand_anatomical.js"></script>
 <script src="/ui/guide_3d.js"></script>
 <script src="/ui/pixel_editor.js"></script>
 <script src="/ui/spritesheet_studio.js"></script>

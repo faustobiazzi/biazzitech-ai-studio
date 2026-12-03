@@ -341,6 +341,15 @@
     return rotZ(p, (eulerDeg[2] || 0) * DEG);
   }
 
+  function buildArticulatedModel(obj) {
+    if (window.EdGuide3DModels) {
+      const built = window.EdGuide3DModels.build(obj);
+      if (built) return built;
+    }
+    // Fallback mínimo enquanto os modelos externos terminam de carregar
+    const s = buildSphereFaces({ x: obj.x || 0, y: (obj.y || 0) + 0.6, z: obj.z || 0, r: 0.25, color: obj.color || '#cbd5e1' });
+    return { joints: { hip: [obj.x || 0, obj.y || 0.6, obj.z || 0] }, bones: [], faces: s.faces, rootKey: 'hip' };
+  }
   function computeMannequinJoints(obj) {
     const pose = obj.pose || POSE_PRESETS.stand;
     const sc = obj.scale || 1.0;
@@ -663,7 +672,11 @@
           if (cp) jointOverlay.push({ objId: obj.id, joint: 'root', poseKey: 'root', x: cp.x, y: cp.y, isRoot: true });
         }
       } else if (obj.type === 'mannequin' || obj.type === 'hand' || obj.type === 'bust') {
-        built = obj.type === 'hand' ? buildHandFaces(obj) : (obj.type === 'bust' ? buildBustFaces(obj) : buildMannequinFaces(obj));
+        try {
+          built = buildArticulatedModel(obj);
+        } catch (e) {
+         built = obj.type === 'hand' ? buildHandFaces(obj) : (obj.type === 'bust' ? buildBustFaces(obj) : buildMannequinFaces(obj));
+        }
         if (drawHandles && scene.selectedObjId === obj.id) {
           built.bones.forEach(bn => {
             const p = projectPt(built.joints[bn.b], cam, basis, w, h);

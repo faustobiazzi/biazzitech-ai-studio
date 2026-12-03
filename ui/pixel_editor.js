@@ -36,6 +36,7 @@
     pendingShape: null,
     shapeDrag: null,
     customBrush: null,
+    sym: { mode: 'off', cx: null, cy: null, angle: 45, dragging: false },
     undoStack: [],
     redoStack: [],
     sourceName: '',
@@ -199,6 +200,40 @@
 
   window.edSetGridStep = function (val) {
     state.opts.gridStep = Math.max(1, parseInt(val, 10) || 1);
+    renderAll();
+  };
+
+  function getSymOrigin() {
+    return {
+      cx: state.sym.cx != null ? state.sym.cx : state.w / 2,
+      cy: state.sym.cy != null ? state.sym.cy : state.h / 2,
+    };
+  }
+
+  function getSymRad() {
+    if (state.sym.mode === 'vertical') return Math.PI / 2;
+    if (state.sym.mode === 'horizontal') return 0;
+    return ((state.sym.angle || 0) * Math.PI) / 180;
+  }
+
+  window.edSetSymAxis = function (mode) {
+    state.sym.mode = mode || 'off';
+    if (state.sym.cx == null) state.sym.cx = state.w / 2;
+    if (state.sym.cy == null) state.sym.cy = state.h / 2;
+    const aw = $('ed-sym-angle-wrap');
+    if (aw) aw.style.display = state.sym.mode === 'angle' ? 'flex' : 'none';
+    renderAll();
+  };
+
+  window.edSetSymAngle = function (deg) {
+    state.sym.angle = Number(deg) || 0;
+    if ($('ed-sym-angle-lbl')) $('ed-sym-angle-lbl').textContent = state.sym.angle + '°';
+    renderAll();
+  };
+
+  window.edResetSymAxis = function () {
+    state.sym.cx = state.w / 2;
+    state.sym.cy = state.h / 2;
     renderAll();
   };
 
@@ -415,6 +450,15 @@
     if (!obj) { box.innerHTML = ''; box.dataset.objId = ''; return; }
     if (box.dataset.objId === obj.id && box.contains(document.activeElement)) return;
     box.dataset.objId = obj.id;
+    const buildModelSelect = (type, curId) => {
+      if (!window.EdGuide3DModels) return '';
+      const list = window.EdGuide3DModels.list(type);
+      if (!list.length) return '';
+      const opts = list.map(m => `<option value="${m.id}" ${(curId === m.id || (!curId && m.isDefault)) ? 'selected' : ''}>${m.name}</option>`).join('');
+      return `<select style="width:auto;max-width:135px" title="Modelo 3D (${type})" onchange="edG3dSetObjStr('modelId',this.value)">${opts}</select>
+        <button class="mini-btn" style="padding:2px 6px" title="Escolher modelo com preview 3D" onclick="edG3dOpenPicker('${type}')">🖼️</button>
+        <button class="mini-btn" style="padding:2px 6px" title="Configurar pasta externa de modelos 3D" onclick="edG3dConfigModelsDir()">📁</button>`;
+    };
     if (obj.type === 'cube') {
       box.innerHTML = `<span style="opacity:0.4">|</span>
         <label>L: <input type="range" min="0.4" max="3.5" step="0.1" value="${obj.w}" style="width:42px" oninput="edG3dSetObjProp('w',this.value)"></label>
@@ -430,6 +474,7 @@
       const jk = sc.selectedJoint && sc.selectedJoint.objId === obj.id && sc.selectedJoint.poseKey !== 'root' ? sc.selectedJoint.poseKey : '';
       const jv = jk && obj.pose && obj.pose[jk] ? obj.pose[jk] : null;
       box.innerHTML = `<span style="opacity:0.4">|</span>
+        ${buildModelSelect('mannequin', obj.modelId)}
         <select style="width:auto" onchange="edG3dSetPose(this.value)">
           <option value="stand" ${obj.poseName === 'stand' ? 'selected' : ''}>🧍 Em pé</option>
           <option value="walk" ${obj.poseName === 'walk' ? 'selected' : ''}>🚶 Andando</option>
@@ -441,6 +486,7 @@
         ${jv ? `<label title="Rotação Z/Y da junta selecionada">Junta Y: <input type="range" min="-150" max="150" value="${jv[1] || 0}" style="width:44px" oninput="edG3dSetJointY(this.value)"></label>` : '<span style="color:var(--muted)">Arraste juntas azuis</span>'}`;
     } else if (obj.type === 'hand') {
       box.innerHTML = `<span style="opacity:0.4">|</span>
+        ${buildModelSelect('hand', obj.modelId)}
         <select style="width:auto" onchange="edG3dSetObjStr('side',this.value)">
           <option value="right" ${obj.side !== 'left' ? 'selected' : ''}>🤚 Direita</option>
           <option value="left" ${obj.side === 'left' ? 'selected' : ''}>✋ Esquerda</option>
@@ -456,6 +502,7 @@
         <label>Esc: <input type="range" min="0.5" max="2.5" step="0.1" value="${obj.scale || 1.35}" style="width:40px" oninput="edG3dSetObjProp('scale',this.value)"></label>`;
     } else if (obj.type === 'bust') {
       box.innerHTML = `<span style="opacity:0.4">|</span>
+        ${buildModelSelect('bust', obj.modelId)}
         ${window.EdGuide3D.buildRotHtml(obj, 'edG3dSetObjProp')}
         <label>Esc: <input type="range" min="0.6" max="2.2" step="0.1" value="${obj.scale || 1.25}" style="width:44px" oninput="edG3dSetObjProp('scale',this.value)"></label>
         <span style="color:var(--muted)">Arraste cabeça/ombros</span>`;
@@ -605,8 +652,39 @@
     const l = getGuide3DLayer();
     if (!l || !l.guide3d) return;
     const obj = (l.guide3d.objects || []).find(o => o.id === l.guide3d.selectedObjId);
-    if (obj) { obj[k] = String(v || ''); renderAll(); }
+    if (obj) { obj[k] = String(v || ''); renderAll(); updateGuide3DUi(); }
   };
+  window.edG3dOpenPicker = function (type) {
+    if (!window.EdGuide3DModels || !window.EdGuide3DModels.openPicker) return;
+    const l = getGuide3DLayer();
+    const obj = l && l.guide3d && (l.guide3d.objects || []).find(o => o.id === l.guide3d.selectedObjId);
+    window.EdGuide3DModels.openPicker(type, obj && obj.modelId, id => {
+      edG3dSetObjStr('modelId', id);
+    });
+  };
+  window.edG3dConfigModelsDir = async function () {
+    if (!window.EdGuide3DModels) return;
+    try {
+      const cfg = await window.EdGuide3DModels.getConfig();
+      const cur = (cfg && cfg.models_dir) || '';
+      const val = prompt('Pasta externa de modelos 3D (.js / .json):\n(Deixe vazio para usar o padrão)', cur);
+      if (val === null) return;
+      const res = await window.EdGuide3DModels.setCustomDir(val.trim());
+      if (res && res.ok) {
+        updateGuide3DUi();
+        renderAll();
+      } else {
+        alert((res && res.message) || 'Erro ao configurar pasta.');
+      }
+    } catch (e) {
+      alert('Falha ao consultar configurações de modelos 3D.');
+    }
+  };
+  if (window.EdGuide3DModels) {
+    window.EdGuide3DModels.onChange(() => {
+      if (getGuide3DLayer()) { updateGuide3DUi(); renderAll(); }
+    });
+  }
   window.edG3dSetHandPose = function (name) {
     const l = getGuide3DLayer();
     if (!l || !l.guide3d || !window.EdGuide3D) return;
@@ -1016,6 +1094,28 @@
     const isErase = tool === 'eraser' || state.paintTransparent;
     const shape = state.shape || 'square';
 
+    if (tool === 'spray' && !isErase) {
+      const op = Math.max(0.05, Math.min(1, (Number($('ed-brush-op')?.value) || 100) / 100));
+      const rad = Math.max(3, size * 1.6);
+      const count = Math.max(8, Math.min(48, Math.round(rad * 2.2)));
+      ctx.save();
+      ctx.globalAlpha = op;
+      for (let i = 0; i < count; i++) {
+        const ang = Math.random() * Math.PI * 2;
+        const dist = Math.sqrt(Math.random()) * rad;
+        const px = Math.round(x + Math.cos(ang) * dist);
+        const py = Math.round(y + Math.sin(ang) * dist);
+        const hue = Math.floor(Math.random() * 360);
+        const sat = 75 + Math.floor(Math.random() * 25);
+        const lig = 45 + Math.floor(Math.random() * 25);
+        ctx.fillStyle = `hsl(${hue}, ${sat}%, ${lig}%)`;
+        const dot = size >= 12 ? 2 : 1;
+        ctx.fillRect(px, py, dot, dot);
+      }
+      ctx.restore();
+      return;
+    }
+
     if (shape === 'custom' && state.customBrush) {
       const tmp = document.createElement('canvas');
       tmp.width = size; tmp.height = size;
@@ -1095,8 +1195,18 @@
 
   function applySymmetry(x, y, fn) {
     fn(x, y);
-    const sx = $('ed-sym-x').checked;
-    const sy = $('ed-sym-y').checked;
+    if (state.sym && state.sym.mode !== 'off') {
+      const { cx, cy } = getSymOrigin();
+      const th = getSymRad();
+      const ux = Math.cos(th), uy = Math.sin(th);
+      const dx = x - cx, dy = y - cy;
+      const dot = dx * ux + dy * uy;
+      const rx = Math.round(cx + 2 * dot * ux - dx);
+      const ry = Math.round(cy + 2 * dot * uy - dy);
+      if (rx !== x || ry !== y) fn(rx, ry);
+    }
+    const sx = $('ed-sym-x') && $('ed-sym-x').checked;
+    const sy = $('ed-sym-y') && $('ed-sym-y').checked;
     if (sx) fn(state.w - 1 - x, y);
     if (sy) fn(x, state.h - 1 - y);
     if (sx && sy) fn(state.w - 1 - x, state.h - 1 - y);
@@ -1426,6 +1536,33 @@
     ctx.strokeStyle = 'rgba(245, 166, 35, 0.55)';
     ctx.lineWidth = 1;
     ctx.strokeRect(ox + 0.5, oy + 0.5, drawW, drawH);
+
+    // Barra deslocável de simetria
+    if (state.sym && state.sym.mode !== 'off') {
+      const { cx, cy } = getSymOrigin();
+      const th = getSymRad();
+      const sx = ox + cx * state.zoom;
+      const sy = oy + cy * state.zoom;
+      const span = Math.max(vpW, vpH) * 1.5;
+      const dx = Math.cos(th) * span, dy = Math.sin(th) * span;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(0, 229, 255, 0.85)';
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      ctx.moveTo(sx - dx, sy - dy);
+      ctx.lineTo(sx + dx, sy + dy);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = state.sym.dragging ? '#ffec27' : '#00e5ff';
+      ctx.strokeStyle = '#0f1115';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(sx, sy, 6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
 
     // Retangulo de selecao ativo
     if (state.selection) {
@@ -1966,6 +2103,18 @@
       }
       if (e.button !== 0) return;
 
+      // Arraste da alça central da barra de simetria
+      if (state.sym && state.sym.mode !== 'off') {
+        const { cx, cy } = getSymOrigin();
+        const hsx = state.panX + cx * state.zoom;
+        const hsy = state.panY + cy * state.zoom;
+        if (Math.hypot(pt.sx - hsx, pt.sy - hsy) <= 12) {
+          state.sym.dragging = true;
+          renderAll();
+          return;
+        }
+      }
+
       if (state.pendingShape) {
         const hid = hitTestHandle(state.pendingShape, pt.sx, pt.sy);
         if (hid) {
@@ -2121,6 +2270,14 @@
     vp.addEventListener('pointermove', e => {
       const pt = screenToPixel(e.clientX, e.clientY);
       state.cursor = { x: pt.x, y: pt.y, inside: pt.x >= 0 && pt.y >= 0 && pt.x < state.w && pt.y < state.h };
+      if (state.sym && state.sym.dragging) {
+        const fx = (pt.sx - state.panX) / state.zoom;
+        const fy = (pt.sy - state.panY) / state.zoom;
+        state.sym.cx = Math.max(0, Math.min(state.w, Math.round(fx * 2) / 2));
+        state.sym.cy = Math.max(0, Math.min(state.h, Math.round(fy * 2) / 2));
+        renderAll();
+        return;
+      }
       if (state.freeTransform && state.freeTransform.drag) {
         handleFreeTransformMove(pt);
         return;
@@ -2281,6 +2438,11 @@
     });
 
     const endDraw = () => {
+      if (state.sym && state.sym.dragging) {
+        state.sym.dragging = false;
+        renderAll();
+        return;
+      }
       if (state.freeTransform && state.freeTransform.drag) {
         state.freeTransform.drag = null;
         renderAll();
