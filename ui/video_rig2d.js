@@ -71,6 +71,24 @@
         { id: 'rear', name: 'Módulo Traseiro', parent: 'sanf3', len: 78, angle: 0, ikEnd: true },
       ],
     },
+    hand: {
+      label: '🖐 Mão Articulada (5 dedos)',
+      desc: 'Pulso, palma e 5 dedos com 2 falanges cada para animação de gestos.',
+      bones: [
+        { id: 'wrist', name: 'Pulso (Raiz)', parent: null, len: 0, angle: 0, isRoot: true },
+        { id: 'palm', name: 'Palma', parent: 'wrist', len: 36, angle: -90 },
+        { id: 'thumb1', name: 'Polegar Base', parent: 'wrist', len: 24, angle: -145 },
+        { id: 'thumb2', name: 'Polegar Ponta', parent: 'thumb1', len: 20, angle: 20, ikEnd: true },
+        { id: 'idx1', name: 'Indicador Base', parent: 'palm', len: 28, angle: -24 },
+        { id: 'idx2', name: 'Indicador Ponta', parent: 'idx1', len: 22, angle: 5, ikEnd: true },
+        { id: 'mid1', name: 'Médio Base', parent: 'palm', len: 32, angle: -4 },
+        { id: 'mid2', name: 'Médio Ponta', parent: 'mid1', len: 24, angle: 2, ikEnd: true },
+        { id: 'rng1', name: 'Anelar Base', parent: 'palm', len: 28, angle: 16 },
+        { id: 'rng2', name: 'Anelar Ponta', parent: 'rng1', len: 22, angle: -2, ikEnd: true },
+        { id: 'pnk1', name: 'Mínimo Base', parent: 'palm', len: 22, angle: 34 },
+        { id: 'pnk2', name: 'Mínimo Ponta', parent: 'pnk1', len: 18, angle: -5, ikEnd: true },
+      ],
+    },
   };
 
   function loadCustomTemplates() {

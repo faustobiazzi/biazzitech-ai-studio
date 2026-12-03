@@ -29,6 +29,9 @@
     selectedBoneId: null,
     exporting: false,
     allSelected: false,
+    selection: null,
+    selInverted: false,
+    selStart: null,
     audioCtx: null,
     activeAudioSrcs: [],
     layers: [],
@@ -676,7 +679,7 @@
     }
 
     vidState.layers.forEach(l => {
-      if (!l.visible || (l.isGuide3D && vidState.exporting)) return;
+      if (!l.visible || (l.isGuide3D && !l.exportable && vidState.exporting)) return;
       const rs = getRenderStateForFrame(l, vidState.curFrame);
       if (rs) drawLayerTransformed(ctx, rs, (l.opacity != null ? l.opacity : 100) / 100, l.blend || 'source-over');
     });
@@ -688,6 +691,27 @@
       ctx.lineWidth = 2;
       ctx.setLineDash([6, 4]);
       ctx.strokeRect(2, 2, vidState.w - 4, vidState.h - 4);
+      ctx.restore();
+    } else if (vidState.selection && vidState.selection.w > 0 && vidState.selection.h > 0) {
+      const s = vidState.selection;
+      ctx.save();
+      if (vidState.selInverted) {
+        ctx.fillStyle = 'rgba(0,0,0,0.28)';
+        ctx.fillRect(s.x, s.y, s.w, s.h);
+        ctx.strokeStyle = '#000000';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(1, 1, vidState.w - 2, vidState.h - 2);
+        ctx.strokeStyle = '#00e5ff';
+        ctx.setLineDash([6, 4]);
+        ctx.strokeRect(1, 1, vidState.w - 2, vidState.h - 2);
+        ctx.setLineDash([]);
+      }
+      ctx.strokeStyle = '#000000';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(s.x + 0.5, s.y + 0.5, s.w, s.h);
+      ctx.strokeStyle = '#00e5ff';
+      ctx.setLineDash([6, 4]);
+      ctx.strokeRect(s.x + 0.5, s.y + 0.5, s.w, s.h);
       ctx.restore();
     }
 
@@ -757,6 +781,9 @@
     bar.style.display = 'flex';
     const sc = kf.guide3d;
     const focus = sc.editFocus || 'object';
+    if ($('vg3d-sketch-btn')) $('vg3d-sketch-btn').classList.toggle('on', !!sc.sketchMode);
+    if ($('vg3d-sketch-clr')) $('vg3d-sketch-clr').style.display = sc.sketchMode ? '' : 'none';
+    if ($('vg3d-exportable')) $('vg3d-exportable').checked = !!l.exportable;
     ['object', 'light', 'camera'].forEach(k => {
       const p = $('vg3d-pane-' + k);
       if (p) p.style.display = (k === focus) ? 'inline-flex' : 'none';
@@ -886,6 +913,67 @@
     if (window.setStatus) setStatus('💡 Camada Guia 3D selecionada (nunca exportada). Clique em "✕ Fechar (Desenhar)" para voltar à última camada.');
   };
 
+  window.vidG3dImportMesh = function (input) {
+    const file = input.files && input.files[0];
+    if (!file || !window.EdGuide3D || !window.EdGuide3D.parseMeshFile) return;
+    window.EdGuide3D.parseMeshFile(file, (err, meshData) => {
+      if (err || !meshData) { alert('Erro ao importar modelo 3D: ' + (err ? err.message : 'formato inválido')); return; }
+      const curL = vidState.layers[vidState.activeLayer];
+      if (curL && !curL.isGuide3D) vidState.lastNormalLayer = vidState.activeLayer;
+      let idx = vidState.layers.findIndex(x => x.isGuide3D);
+      if (idx < 0) {
+        const nl = { id: 'g3d_' + Math.random().toString(36).slice(2, 7), name: '💡🦴 Guia 3D', visible: true, opacity: 85, blend: 'source-over', isGuide3D: true, exportable: false, keyframes: {} };
+        const kf1 = makeKfCanvas();
+        kf1.guide3d = window.EdGuide3D.createDefaultScene();
+        kf1.guide3d.objects = [];
+        nl.keyframes[1] = kf1;
+        vidState.layers.unshift(nl);
+        if (vidState.lastNormalLayer != null) vidState.lastNormalLayer += 1;
+        idx = 0;
+      }
+      const gl = vidState.layers[idx];
+      if (!gl.keyframes[vidState.curFrame]) {
+        const pk = getActiveKfNum(gl, vidState.curFrame);
+        gl.keyframes[vidState.curFrame] = pk != null ? cloneKf(gl.keyframes[pk]) : makeKfCanvas();
+      }
+      const kf = gl.keyframes[vidState.curFrame];
+      if (!kf.guide3d) kf.guide3d = window.EdGuide3D.createDefaultScene();
+      pushVidUndo(kf);
+      const obj = window.EdGuide3D.makeCustomMeshObj(file.name.replace(/\.(obj|stl|bt3d|json)$/i, ''), meshData);
+      kf.guide3d.objects.push(obj);
+      kf.guide3d.selectedObjId = obj.id;
+      kf.guide3d.editFocus = 'object';
+      vidState.activeLayer = idx;
+      renderTimeline();
+      renderStage();
+      if (window.setStatus) setStatus(`📥 Modelo "${file.name}" importado na Guia 3D (apenas referência por padrão; marque "Exportar na cena" se desejar exportar).`);
+    });
+    input.value = '';
+  };
+
+  window.vidG3dToggleExportable = function (val) {
+    const l = vidState.layers.find(x => x.isGuide3D);
+    if (!l) return;
+    l.exportable = !!val;
+    renderTimeline();
+    renderStage();
+    if (window.setStatus) setStatus(l.exportable ? '✅ Guia 3D marcada como Exportável (sairá no vídeo/GIF final).' : '💡 Guia 3D voltou para modo Referência (não será exportada).');
+  };
+
+  window.vidG3dBakeToLayer = function () {
+    const kf3d = getVidGuide3DKf();
+    if (!kf3d || !kf3d.guide3d || !window.EdGuide3D) return;
+    const nl = { id: 'l_' + Math.random().toString(36).slice(2, 8), name: '🎬 3D na Cena', visible: true, opacity: 100, blend: 'source-over', keyframes: {} };
+    const kf = makeKfCanvas();
+    window.EdGuide3D.render(kf.ctx, kf3d.guide3d, vidState.w, vidState.h, { hideHandles: true });
+    nl.keyframes[vidState.curFrame] = kf;
+    vidState.layers.push(nl);
+    vidState.activeLayer = vidState.layers.length - 1;
+    renderTimeline();
+    renderStage();
+    if (window.setStatus) setStatus('🎬 Modelo 3D convertido em camada de animação editável na cena!');
+  };
+
   window.vidCloseGuide3D = function () {
     let target = vidState.lastNormalLayer;
     if (target == null || !vidState.layers[target] || vidState.layers[target].isGuide3D) {
@@ -898,6 +986,24 @@
     }
   };
   window.vidG3dSetFocus = function (f) { const kf = getVidGuide3DKf(); if (kf && kf.guide3d) { kf.guide3d.editFocus = f; syncVidGuide3DBar(); } };
+
+  window.vidG3dToggleSketch = function () {
+    const kf = getVidGuide3DKf();
+    if (!kf || !kf.guide3d) return;
+    kf.guide3d.sketchMode = !kf.guide3d.sketchMode;
+    syncVidGuide3DBar();
+    if (window.setStatus) {
+      setStatus(kf.guide3d.sketchMode ? 'Modo Rascunhar no 3D ativo: use Lápis/Pincel/Borracha, Cor e Tamanho para desenhar direto no modelo!' : 'Modo Rascunhar no 3D desativado.');
+    }
+  };
+
+  window.vidG3dClearSketch = function () {
+    const kf = getVidGuide3DKf();
+    if (!kf || !kf.guide3d) return;
+    const obj = (kf.guide3d.objects || []).find(o => o.id === kf.guide3d.selectedObjId);
+    if (obj) obj.strokes = [];
+    renderStage();
+  };
   window.vidG3dSelectObj = function (id) { const kf = getVidGuide3DKf(); if (kf && kf.guide3d) { kf.guide3d.selectedObjId = id; kf.guide3d.selectedJoint = null; renderStage(); } };
   window.vidG3dRemoveObj = function () {
     const kf = getVidGuide3DKf(); if (!kf || !kf.guide3d) return;
@@ -2266,6 +2372,7 @@
         rig: l.rig || null,
         parentLink: l.parentLink || null,
         isGuide3D: !!l.isGuide3D,
+        exportable: !!l.exportable,
         keyframes: Object.fromEntries(
           Object.entries(l.keyframes).map(([f, kf]) => [f, {
             x: kf.x, y: kf.y, scale: kf.scale, rot: kf.rot, opacity: kf.opacity, tween: !!kf.tween,
@@ -2336,7 +2443,7 @@
 
       const newLayers = [];
       for (const lData of (data.layers || [])) {
-        const nl = { id: lData.id || Math.random().toString(36).slice(2, 8), name: lData.name || 'Camada', visible: lData.visible !== false, locked: !!lData.locked, opacity: lData.opacity != null ? lData.opacity : 100, blend: lData.blend || 'source-over', rig: lData.rig || null, parentLink: lData.parentLink || null, isGuide3D: !!lData.isGuide3D, keyframes: {} };
+        const nl = { id: lData.id || Math.random().toString(36).slice(2, 8), name: lData.name || 'Camada', visible: lData.visible !== false, locked: !!lData.locked, opacity: lData.opacity != null ? lData.opacity : 100, blend: lData.blend || 'source-over', rig: lData.rig || null, parentLink: lData.parentLink || null, isGuide3D: !!lData.isGuide3D, exportable: !!lData.exportable, keyframes: {} };
         for (const [fKey, kfData] of Object.entries(lData.keyframes || {})) {
           const kf = makeKfCanvas();
           kf.x = kfData.x || 0; kf.y = kfData.y || 0;
@@ -2916,7 +3023,7 @@
     ctx.putImageData(img, 0, 0);
   }
 
-  function drawVidShape(ctx, tool, p1, p2, freePts) {
+  function drawVidShapeOnce(ctx, tool, p1, p2, freePts) {
     const col1 = $('vid-color')?.value || '#000000';
     const col2 = $('vid-color2')?.value || col1;
     const sz = parseInt($('vid-bsize')?.value, 10) || 4;
@@ -2984,6 +3091,22 @@
       ctx.stroke();
     }
     ctx.restore();
+  }
+
+  function drawVidShape(ctx, tool, p1, p2, freePts) {
+    drawVidShapeOnce(ctx, tool, p1, p2, freePts);
+    const sx = $('vid-sym-x')?.checked, sy = $('vid-sym-y')?.checked;
+    if (!sx && !sy) return;
+    const mirror = (mx, my) => {
+      ctx.save();
+      ctx.translate(mx ? vidState.w : 0, my ? vidState.h : 0);
+      ctx.scale(mx ? -1 : 1, my ? -1 : 1);
+      drawVidShapeOnce(ctx, tool, p1, p2, freePts);
+      ctx.restore();
+    };
+    if (sx) mirror(true, false);
+    if (sy) mirror(false, true);
+    if (sx && sy) mirror(true, true);
   }
 
   function bindStageEvents() {
@@ -3111,6 +3234,22 @@
       const kf = l.keyframes[vidState.curFrame];
       if (l.isGuide3D && kf && kf.guide3d && window.EdGuide3D) {
         vidState.drawing = true;
+        if (kf.guide3d.sketchMode && window.EdGuide3D.hitTestSurface) {
+          const sHit = window.EdGuide3D.hitTestSurface(kf.guide3d, pt.x, pt.y);
+          if (sHit) {
+            kf.guide3d.selectedObjId = sHit.objId;
+            const sz = parseInt($('vid-bsize')?.value, 10) || 4;
+            if (vidState.tool === 'eraser' || vidState.paintTransparent) {
+              window.EdGuide3D.eraseStrokeAt(kf.guide3d, sHit, Math.max(0.12, sz * 0.03));
+            } else {
+              const col = $('vid-color')?.value || '#111111';
+              window.EdGuide3D.addStrokePt(kf.guide3d, sHit, col, Math.max(1.5, sz * 0.8), true);
+            }
+            vidState.g3dDrag = { mode: 'sketch' };
+            renderStage();
+            return;
+          }
+        }
         const lHit = window.EdGuide3D.hitTestLight(kf.guide3d, pt.x, pt.y, 13);
         if (lHit) {
           kf.guide3d.selectedLightId = lHit.lightId;
@@ -3169,6 +3308,15 @@
       }
       vidState.drawing = true;
       vidState.lastPt = pt;
+      if (vidState.tool === 'select') {
+        const lp = toKfLocalPt(kf, pt);
+        vidState.selStart = { x: Math.round(lp.x), y: Math.round(lp.y) };
+        vidState.selection = { x: vidState.selStart.x, y: vidState.selStart.y, w: 0, h: 0 };
+        vidState.selInverted = false;
+        vidState.allSelected = false;
+        renderStage();
+        return;
+      }
       if (vidState.tool === 'rig' && l.rig && l.rig.enabled && window.VidRig2D) {
         if (!kf.rigPose) kf.rigPose = window.VidRig2D.createDefaultPose(l.rig);
         const hitId = window.VidRig2D.hitTestJoint(l.rig, kf.rigPose, pt.x, pt.y, 16);
@@ -3179,7 +3327,15 @@
           vidState.rigDrag = { boneId: hitId, isRoot: !!(bone && bone.isRoot) };
           renderStage(true);
         } else {
-          vidState.drawing = false;
+          if (vidState.tool === 'select' && vidState.selStart) {
+        if (vidState.selection && (vidState.selection.w < 2 || vidState.selection.h < 2)) {
+          vidState.selection = null;
+          vidState.selInverted = false;
+        }
+        vidState.selStart = null;
+        renderStage();
+      }
+      vidState.drawing = false;
         }
       } else if (vidState.tool === 'move') {
         const lp = toKfLocalPt(kf, pt);
@@ -3243,6 +3399,17 @@
         } else if (vidState.g3dDrag.mode === 'pan') {
           sc.camera.panX = Math.round((vidState.g3dDrag.origCam.panX || 0) + dx);
           sc.camera.panY = Math.round((vidState.g3dDrag.origCam.panY || 0) + dy);
+        } else if (vidState.g3dDrag.mode === 'sketch' && window.EdGuide3D.hitTestSurface) {
+          const sHit = window.EdGuide3D.hitTestSurface(sc, pt.x, pt.y);
+          if (sHit) {
+            const sz = parseInt($('vid-bsize')?.value, 10) || 4;
+            if (vidState.tool === 'eraser' || vidState.paintTransparent) {
+              window.EdGuide3D.eraseStrokeAt(sc, sHit, Math.max(0.12, sz * 0.03));
+            } else {
+              const col = $('vid-color')?.value || '#111111';
+              window.EdGuide3D.addStrokePt(sc, sHit, col, Math.max(1.5, sz * 0.8), false);
+            }
+          }
         } else if (vidState.g3dDrag.mode === 'light') {
           const lt = window.EdGuide3D.ensureLights(sc).find(x => x.id === vidState.g3dDrag.lightId);
           if (lt) {
@@ -3287,6 +3454,14 @@
           }
         }
         renderStage(true);
+      } else if (vidState.tool === 'select' && vidState.selStart) {
+        const lp = toKfLocalPt(kf, pt);
+        const x1 = Math.max(0, Math.min(vidState.w, Math.round(vidState.selStart.x)));
+        const y1 = Math.max(0, Math.min(vidState.h, Math.round(vidState.selStart.y)));
+        const x2 = Math.max(0, Math.min(vidState.w, Math.round(lp.x)));
+        const y2 = Math.max(0, Math.min(vidState.h, Math.round(lp.y)));
+        vidState.selection = { x: Math.min(x1, x2), y: Math.min(y1, y2), w: Math.abs(x2 - x1), h: Math.abs(y2 - y1) };
+        renderStage();
       } else if (vidState.tool === 'move' && vidState.pivotDrag) {
         const obj = (kf.objects || []).find(o => o.id === vidState.pivotDrag.objId);
         if (obj) {
@@ -3356,6 +3531,14 @@
         const mode = $('vid-rot-target')?.value || 'object';
         if (mode === 'object' && kf && bakeKfRotationToCanvas(kf)) renderStage();
       }
+      if (vidState.tool === 'select' && vidState.selStart) {
+        if (vidState.selection && (vidState.selection.w < 2 || vidState.selection.h < 2)) {
+          vidState.selection = null;
+          vidState.selInverted = false;
+        }
+        vidState.selStart = null;
+        renderStage();
+      }
       vidState.drawing = false;
       vidState.g3dDrag = null;
       vidState.moveStart = null;
@@ -3403,6 +3586,7 @@
           { label: '↷ Refazer', action: () => window.vidRedo && vidRedo() },
           { label: '◆ +Keyframe aqui (F6)', action: () => window.vidInsertKeyframe && vidInsertKeyframe() },
           { label: '✨ Alternar Tween', action: () => window.vidToggleTween && vidToggleTween() },
+          { label: '⇄ Inverter Seleção (Ctrl+Shift+I)', action: () => window.vidInvertSelection && vidInvertSelection() },
         ],
       });
       window.EdGuide3D.showCtxMenu(e.clientX, e.clientY, items);
@@ -3419,14 +3603,19 @@
       if (e.ctrlKey && e.key.toLowerCase() === 'c') { e.preventDefault(); window.vidCopySelection(); }
       if (e.ctrlKey && e.key.toLowerCase() === 'x') { e.preventDefault(); window.vidCutSelection(); }
       if (e.ctrlKey && e.key.toLowerCase() === 'v') { e.preventDefault(); window.vidPasteSelection(); }
+      if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'i') { e.preventDefault(); window.vidInvertSelection(); }
       if (e.ctrlKey && e.key.toLowerCase() === 'a') {
         e.preventDefault();
         vidState.allSelected = true;
+        vidState.selection = { x: 0, y: 0, w: vidState.w, h: vidState.h };
+        vidState.selInverted = false;
         renderStage();
         if (window.setStatus) setStatus('Tudo selecionado na canvas do Keyframe atual (Delete ou Backspace para apagar).');
       }
       if (e.key === 'Escape') {
         vidState.allSelected = false;
+        vidState.selection = null;
+        vidState.selInverted = false;
         hideVidCtxMenu();
         renderStage();
       }
@@ -3439,6 +3628,25 @@
           kf.ctx.clearRect(0, 0, vidState.w, vidState.h);
           kf.usedAssets = [];
           vidState.allSelected = false;
+          vidState.selection = null;
+          vidState.selInverted = false;
+          renderStage();
+        } else if (vidState.selection && vidState.selection.w > 0 && vidState.selection.h > 0 && kf && kf.ctx && !isTrackLocked(l)) {
+          pushVidUndo(kf);
+          const s = vidState.selection;
+          if (vidState.selInverted) {
+            kf.ctx.save();
+            kf.ctx.beginPath();
+            kf.ctx.rect(0, 0, vidState.w, vidState.h);
+            kf.ctx.rect(s.x, s.y, s.w, s.h);
+            kf.ctx.clip('evenodd');
+            kf.ctx.clearRect(0, 0, vidState.w, vidState.h);
+            kf.ctx.restore();
+          } else {
+            kf.ctx.clearRect(s.x, s.y, s.w, s.h);
+          }
+          vidState.selection = null;
+          vidState.selInverted = false;
           renderStage();
         } else if (vidState.selectedClip) {
           window.vidDeleteSelectedClip();
@@ -3937,6 +4145,24 @@
     if (window.setStatus) setStatus(`GIF exportado (${gw}×${gh}, ${total} frames).`);
   };
 
+  window.vidInvertSelection = function () {
+    if (vidState.allSelected) {
+      vidState.allSelected = false;
+      vidState.selection = null;
+      vidState.selInverted = false;
+      renderStage();
+      if (window.setStatus) setStatus('Seleção desmarcada.');
+      return;
+    }
+    if (!vidState.selection || vidState.selection.w <= 0 || vidState.selection.h <= 0) {
+      if (window.setStatus) setStatus('Faça uma seleção (⬚) no palco primeiro para inverter.');
+      return;
+    }
+    vidState.selInverted = !vidState.selInverted;
+    renderStage();
+    if (window.setStatus) setStatus(vidState.selInverted ? 'Seleção invertida (área externa selecionada).' : 'Seleção normal restaurada.');
+  };
+
   window.vidCopySelection = function () {
     const l = vidState.layers[vidState.activeLayer];
     if (!l || l.isGuide3D) return;
@@ -3945,7 +4171,25 @@
     if (!kf) return;
     const selObj = getSelectedObj(kf);
     let srcCanvas = null;
-    if (selObj && selObj.canvas) {
+    if (vidState.selection && vidState.selection.w > 0 && vidState.selection.h > 0 && kf.canvas) {
+      const s = vidState.selection;
+      const tmp = document.createElement('canvas');
+      if (vidState.selInverted) {
+        tmp.width = vidState.w; tmp.height = vidState.h;
+        const tctx = tmp.getContext('2d');
+        tctx.save();
+        tctx.beginPath();
+        tctx.rect(0, 0, vidState.w, vidState.h);
+        tctx.rect(s.x, s.y, s.w, s.h);
+        tctx.clip('evenodd');
+        tctx.drawImage(kf.canvas, 0, 0);
+        tctx.restore();
+      } else {
+        tmp.width = s.w; tmp.height = s.h;
+        tmp.getContext('2d').drawImage(kf.canvas, s.x, s.y, s.w, s.h, 0, 0, s.w, s.h);
+      }
+      srcCanvas = tmp;
+    } else if (selObj && selObj.canvas) {
       srcCanvas = selObj.canvas;
     } else if (kf.canvas) {
       const trimmed = trimCanvasToObject(kf.canvas, 'Copia');
@@ -3966,7 +4210,22 @@
     window.vidCopySelection();
     pushVidUndo(kf);
     const selObj = getSelectedObj(kf);
-    if (selObj && Array.isArray(kf.objects)) {
+    if (vidState.selection && vidState.selection.w > 0 && vidState.selection.h > 0 && kf.ctx) {
+      const s = vidState.selection;
+      if (vidState.selInverted) {
+        kf.ctx.save();
+        kf.ctx.beginPath();
+        kf.ctx.rect(0, 0, vidState.w, vidState.h);
+        kf.ctx.rect(s.x, s.y, s.w, s.h);
+        kf.ctx.clip('evenodd');
+        kf.ctx.clearRect(0, 0, vidState.w, vidState.h);
+        kf.ctx.restore();
+      } else {
+        kf.ctx.clearRect(s.x, s.y, s.w, s.h);
+      }
+      vidState.selection = null;
+      vidState.selInverted = false;
+    } else if (selObj && Array.isArray(kf.objects)) {
       kf.objects = kf.objects.filter(o => o.id !== selObj.id);
       vidState.selectedObjId = null;
       syncKfPropsInputs();

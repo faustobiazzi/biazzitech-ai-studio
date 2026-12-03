@@ -340,6 +340,11 @@
     p = rotY(p, (eulerDeg[1] || 0) * DEG);
     return rotZ(p, (eulerDeg[2] || 0) * DEG);
   }
+  function unapplyEuler(v, eulerDeg) {
+    let p = rotZ(v, -(eulerDeg[2] || 0) * DEG);
+    p = rotY(p, -(eulerDeg[1] || 0) * DEG);
+    return rotX(p, -(eulerDeg[0] || 0) * DEG);
+  }
 
   function buildArticulatedModel(obj) {
     if (window.EdGuide3DModels) {
@@ -671,6 +676,12 @@
           const cp = projectPt([obj.x || 0, (obj.y || 0) + (obj.r || 0.75), obj.z || 0], cam, basis, w, h);
           if (cp) jointOverlay.push({ objId: obj.id, joint: 'root', poseKey: 'root', x: cp.x, y: cp.y, isRoot: true });
         }
+      } else if (obj.type === 'mesh' && obj.mesh && Array.isArray(obj.mesh.verts) && Array.isArray(obj.mesh.faces)) {
+        built = buildCustomMeshFaces(obj);
+        if (drawHandles && scene.selectedObjId === obj.id) {
+          const cp = projectPt([obj.x || 0, obj.y || 0, obj.z || 0], cam, basis, w, h);
+          if (cp) jointOverlay.push({ objId: obj.id, joint: 'root', poseKey: 'root', x: cp.x, y: cp.y, isRoot: true });
+        }
       } else if (obj.type === 'mannequin' || obj.type === 'hand' || obj.type === 'bust') {
         try {
           built = buildArticulatedModel(obj);
@@ -706,6 +717,9 @@
         allFaces.push({
           proj,
           avgZ,
+          objId: obj.id,
+          wPts: f.pts,
+          wNorm: vNorm(normal),
           fill: shadeColor(f.rgb, normal, center, lightItems, scene.ambient),
           selected: scene.selectedObjId === obj.id,
           smooth: !!f.smooth,
@@ -741,6 +755,34 @@
       ctx.stroke();
     });
 
+    // 3b. 3D Surface Sketch Strokes (rascunhos desenhados direto nos objetos 3D)
+    (scene.objects || []).forEach(obj => {
+      if (!Array.isArray(obj.strokes) || !obj.strokes.length) return;
+      const rot = [obj.rotX || 0, obj.rotY || 0, obj.rotZ || 0];
+      const off = [obj.x || 0, obj.y || 0, obj.z || 0];
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      obj.strokes.forEach(tr => {
+        if (!tr.pts || tr.pts.length < 2) return;
+        ctx.strokeStyle = tr.color || '#111111';
+        ctx.lineWidth = tr.size || 2.5;
+        ctx.beginPath();
+        let started = false;
+        for (let i = 0; i < tr.pts.length; i++) {
+          const wp = vAdd(applyEuler(tr.pts[i], rot), off);
+          const wn = tr.norms && tr.norms[i] ? applyEuler(tr.norms[i], rot) : null;
+          if (wn && vDot(wn, vNorm(vSub(basis.pos, wp))) <= -0.15) { started = false; continue; }
+          const p2 = projectPt(wp, cam, basis, w, h);
+          if (!p2) { started = false; continue; }
+          if (!started) { ctx.moveTo(p2.x, p2.y); started = true; }
+          else ctx.lineTo(p2.x, p2.y);
+        }
+        ctx.stroke();
+      });
+      ctx.restore();
+    });
+
     // 4. Light direction gizmos & Mannequin joint handles
     if (drawHandles) {
       const orig = projectPt([0, 0.5, 0], cam, basis, w, h);
@@ -773,6 +815,70 @@
     scene._lastJoints = jointOverlay;
     scene._lastLights = lightOverlay;
     scene._lastBoxes = objBoxes;
+    scene._lastFaces = allFaces;
+  }
+
+  function ptInPoly2D(poly, x, y) {
+    let inside = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const xi = poly[i].x, yi = poly[i].y, xj = poly[j].x, yj = poly[j].y;
+      if (((yi > y) !== (yj > y)) && (x < ((xj - xi) * (y - yi)) / ((yj - yi) || 1e-9) + xi)) inside = !inside;
+    }
+    return inside;
+  }
+
+  function hitTestSurface(scene, sx, sy) {
+    const faces = scene && scene._lastFaces;
+    if (!faces || !faces.length) return null;
+    for (let i = faces.length - 1; i >= 0; i--) {
+      const f = faces[i];
+      if (!f.proj || f.proj.length < 3 || !ptInPoly2D(f.proj, sx, sy)) continue;
+      const obj = (scene.objects || []).find(o => o.id === f.objId);
+      if (!obj) continue;
+      const p0 = f.proj[0], p1 = f.proj[1], p2 = f.proj[2];
+      const den = (p1.y - p2.y) * (p0.x - p2.x) + (p2.x - p1.x) * (p0.y - p2.y) || 1e-6;
+      const b0 = Math.max(0, Math.min(1, ((p1.y - p2.y) * (sx - p2.x) + (p2.x - p1.x) * (sy - p2.y)) / den));
+      const b1 = Math.max(0, Math.min(1, ((p2.y - p0.y) * (sx - p2.x) + (p0.x - p2.x) * (sy - p2.y)) / den));
+      const b2 = Math.max(0, 1 - b0 - b1);
+      const w0 = f.wPts[0], w1 = f.wPts[1], w2 = f.wPts[2];
+      const worldPt = [
+        w0[0] * b0 + w1[0] * b1 + w2[0] * b2,
+        w0[1] * b0 + w1[1] * b1 + w2[1] * b2,
+        w0[2] * b0 + w1[2] * b1 + w2[2] * b2,
+      ];
+      const rot = [obj.rotX || 0, obj.rotY || 0, obj.rotZ || 0];
+      const off = [obj.x || 0, obj.y || 0, obj.z || 0];
+      const localPt = unapplyEuler(vSub(worldPt, off), rot);
+      const localNorm = unapplyEuler(f.wNorm, rot);
+      return { objId: obj.id, worldPt, localPt: vAdd(localPt, vScale(localNorm, 0.014)), localNorm };
+    }
+    return null;
+  }
+
+  function addStrokePt(scene, hit, color, size, newStroke) {
+    if (!scene || !hit) return null;
+    const obj = (scene.objects || []).find(o => o.id === hit.objId);
+    if (!obj) return null;
+    obj.strokes = obj.strokes || [];
+    let tr = (!newStroke && obj.strokes.length) ? obj.strokes[obj.strokes.length - 1] : null;
+    if (!tr || newStroke) {
+      tr = { color: color || '#111111', size: size || 2.5, pts: [], norms: [] };
+      obj.strokes.push(tr);
+    }
+    const last = tr.pts[tr.pts.length - 1];
+    if (!last || Math.hypot(hit.localPt[0] - last[0], hit.localPt[1] - last[1], hit.localPt[2] - last[2]) > 0.015) {
+      tr.pts.push(hit.localPt);
+      tr.norms.push(hit.localNorm);
+    }
+    return tr;
+  }
+
+  function eraseStrokeAt(scene, hit, rad) {
+    if (!scene || !hit) return;
+    const obj = (scene.objects || []).find(o => o.id === hit.objId);
+    if (!obj || !Array.isArray(obj.strokes)) return;
+    const r = rad || 0.18;
+    obj.strokes = obj.strokes.filter(tr => !tr.pts.some(p => Math.hypot(p[0] - hit.localPt[0], p[1] - hit.localPt[1], p[2] - hit.localPt[2]) <= r));
   }
 
   function hitTestLight(scene, sx, sy, radius) {
@@ -979,6 +1085,127 @@
     return items;
   }
 
+  function buildCustomMeshFaces(obj) {
+    const sc = obj.scale != null ? obj.scale : 1;
+    const ox = obj.x || 0, oy = obj.y || 0, oz = obj.z || 0;
+    const col = obj.color || '#cbd5e1';
+    const xform = p => {
+      const sp = [p[0] * sc, p[1] * sc, p[2] * sc];
+      const rp = applyEuler(sp, obj.rotX || 0, obj.rotY || 0, obj.rotZ || 0);
+      return [rp[0] + ox, rp[1] + oy, rp[2] + oz];
+    };
+    const tv = obj.mesh.verts.map(xform);
+    const faces = [];
+    for (const f of obj.mesh.faces) {
+      const a = tv[f[0]], b = tv[f[1]], c = tv[f[2]];
+      if (a && b && c) faces.push({ pts: [a, b, c], col });
+    }
+    return { faces };
+  }
+
+  function normalizeMeshData(verts, faces) {
+    if (!verts.length || !faces.length) return null;
+    let minX = Infinity, minY = Infinity, minZ = Infinity;
+    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    for (const v of verts) {
+      if (v[0] < minX) minX = v[0]; if (v[0] > maxX) maxX = v[0];
+      if (v[1] < minY) minY = v[1]; if (v[1] > maxY) maxY = v[1];
+      if (v[2] < minZ) minZ = v[2]; if (v[2] > maxZ) maxZ = v[2];
+    }
+    const cx = (minX + maxX) * 0.5, cy = (minY + maxY) * 0.5, cz = (minZ + maxZ) * 0.5;
+    const span = Math.max(maxX - minX, maxY - minY, maxZ - minZ) || 1;
+    const sc = 1.6 / span;
+    const nv = verts.map(v => [(v[0] - cx) * sc, (v[1] - cy) * sc, (v[2] - cz) * sc]);
+    return { verts: nv, faces };
+  }
+
+  function parseMeshFile(file, cb) {
+    if (!file) return;
+    const ext = file.name.split('.').pop().toLowerCase();
+    const r = new FileReader();
+    r.onload = () => {
+      try {
+        if (ext === 'bt3d' || ext === 'json') {
+          const d = JSON.parse(r.result);
+          const m = d && d.mesh && Array.isArray(d.mesh.verts) ? normalizeMeshData(d.mesh.verts, d.mesh.faces || []) : null;
+          cb(m ? null : new Error('Arquivo .bt3d sem malha válida.'), m);
+          return;
+        }
+        if (ext === 'obj') {
+          const verts = [], faces = [];
+          String(r.result).split(/\r?\n/).forEach(line => {
+            const s = line.trim();
+            if (!s || s.startsWith('#')) return;
+            const p = s.split(/\s+/);
+            if (p[0] === 'v' && p.length >= 4) {
+              verts.push([parseFloat(p[1]) || 0, parseFloat(p[2]) || 0, parseFloat(p[3]) || 0]);
+            } else if (p[0] === 'f' && p.length >= 4) {
+              const idx = p.slice(1).map(tok => {
+                const n = parseInt(tok.split('/')[0], 10);
+                return n < 0 ? verts.length + n : n - 1;
+              }).filter(n => n >= 0 && n < verts.length);
+              for (let i = 1; i + 1 < idx.length; i++) faces.push([idx[0], idx[i], idx[i + 1]]);
+            }
+          });
+          const m = normalizeMeshData(verts, faces);
+          cb(m ? null : new Error('Nenhuma geometria encontrada no .OBJ.'), m);
+          return;
+        }
+        // STL (ASCII ou Binário)
+        const buf = r.result;
+        const txt = new TextDecoder().decode(new Uint8Array(buf, 0, Math.min(256, buf.byteLength)));
+        const verts = [], faces = [], map = new Map();
+        const addV = (x, y, z) => {
+          const k = `${x.toFixed(4)}_${y.toFixed(4)}_${z.toFixed(4)}`;
+          if (map.has(k)) return map.get(k);
+          const idx = verts.length;
+          verts.push([x, y, z]);
+          map.set(k, idx);
+          return idx;
+        };
+        if (/^\s*solid\b/i.test(txt) && /facet\s+normal/i.test(new TextDecoder().decode(buf))) {
+          const full = new TextDecoder().decode(buf);
+          const re = /vertex\s+([^\s]+)\s+([^\s]+)\s+([^\s]+)/gi;
+          let tri = [], mt;
+          while ((mt = re.exec(full)) !== null) {
+            tri.push(addV(parseFloat(mt[1]) || 0, parseFloat(mt[2]) || 0, parseFloat(mt[3]) || 0));
+            if (tri.length === 3) { faces.push(tri); tri = []; }
+          }
+        } else {
+          const dv = new DataView(buf);
+          const count = dv.byteLength >= 84 ? dv.getUint32(80, true) : 0;
+          const maxTris = Math.min(count, Math.floor((dv.byteLength - 84) / 50));
+          for (let i = 0; i < maxTris; i++) {
+            const off = 84 + i * 50 + 12;
+            const a = addV(dv.getFloat32(off, true), dv.getFloat32(off + 4, true), dv.getFloat32(off + 8, true));
+            const b = addV(dv.getFloat32(off + 12, true), dv.getFloat32(off + 16, true), dv.getFloat32(off + 20, true));
+            const c = addV(dv.getFloat32(off + 24, true), dv.getFloat32(off + 28, true), dv.getFloat32(off + 32, true));
+            faces.push([a, b, c]);
+          }
+        }
+        const m = normalizeMeshData(verts, faces);
+        cb(m ? null : new Error('Nenhuma geometria encontrada no .STL.'), m);
+      } catch (err) {
+        cb(err, null);
+      }
+    };
+    if (ext === 'stl') r.readAsArrayBuffer(file);
+    else r.readAsText(file);
+  }
+
+  function makeCustomMeshObj(name, meshData) {
+    return {
+      id: 'm_' + Math.random().toString(36).slice(2, 7),
+      type: 'mesh',
+      name: name || 'Modelo 3D',
+      x: 0, y: 0.7, z: 0,
+      rotX: 0, rotY: 0, rotZ: 0,
+      scale: 1,
+      color: '#cbd5e1',
+      mesh: meshData,
+    };
+  }
+
   window.EdGuide3D = {
     POSE_PRESETS,
     HAND_PRESETS,
@@ -990,6 +1217,8 @@
     makeMannequinObj,
     makeHandObj,
     makeBustObj,
+    makeCustomMeshObj,
+    parseMeshFile,
     clonePose,
     interpolateScene,
     buildRotHtml,
@@ -1000,5 +1229,8 @@
     hitTestJoint,
     hitTestLight,
     hitTestObject,
+    hitTestSurface,
+    addStrokePt,
+    eraseStrokeAt,
   };
 })();

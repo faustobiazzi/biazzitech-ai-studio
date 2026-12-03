@@ -1,0 +1,2020 @@
+// BiazziTech Studio - Modelador 3D (Escultura estilo ZBrush + Código JS ao vivo + Rig 3D + Motor Duplo Canvas2D/WebGL2)
+(function () {
+  const DEG = Math.PI / 180;
+  const st = {
+    inited: false,
+    engine: 'canvas2d',
+    tool: 'orbit',
+    invertTool: false,
+    cam: { yaw: 30, pitch: 20, dist: 4.2, fov: 45 },
+    mesh: { verts: [], faces: [] }, // verts: [[x,y,z],...], faces: [[a,b,c],...]
+    objects: [], // { id, name, vertStart, vertCount, faceStart, faceCount, groupId }
+    selectedObjIds: [],
+    nextGroupNum: 1,
+    nextObjNum: 1,
+    normals: [],
+    adj: [],
+    joints: [], // { id, name, parentId, x, y, z, rx, ry, rz }
+    selectedJointId: null,
+    undo: [],
+    redo: [],
+    drag: null,
+    hoverHit: null,
+    gl: null,
+    glProg: null,
+    glPosBuf: null,
+    glNormBuf: null,
+    glUvBuf: null,
+    glTex: null,
+    uvs: [],
+    texCanvas: null,
+    texDirty: true,
+    strokes: [], // { color, size, pts: [[x,y,z],...] }
+    paintMode: 'strokes', // 'strokes' | 'uv'
+    multiView: false,
+    popups: new Map(),
+    views: [
+      { id: 'front', label: 'Frontal (Frente)', altLabel: 'Frontal (Costas)', flipped: false, yaw: 0, pitch: 0, dist: 4.2, closed: false, refUrl: '', refOp: 0.45 },
+      { id: 'side', label: 'Lateral (Direita)', altLabel: 'Lateral (Esquerda)', flipped: false, yaw: 90, pitch: 0, dist: 4.2, closed: false, refUrl: '', refOp: 0.45 },
+      { id: 'top', label: 'Superior (Topo)', altLabel: 'Inferior (Baixo)', flipped: false, yaw: 0, pitch: 89, dist: 4.2, closed: false, refUrl: '', refOp: 0.45 },
+      { id: 'iso', label: 'Isométrica', yaw: 45, pitch: 32, dist: 4.4, closed: false, refUrl: '', refOp: 0.45 },
+      { id: 'free', label: 'Livre', yaw: 30, pitch: 20, dist: 4.2, closed: false, refUrl: '', refOp: 0.45 },
+    ],
+    code: `// Programe seu modelo 3D em JS e aperte Ctrl+Enter
+const base = sphere(0.95, 16);
+return base;`,
+  };
+
+  function $(id) { return document.getElementById(id); }
+
+  // ---------------- Vetores & Câmera ----------------
+  const vAdd = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+  const vSub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+  const vScale = (a, s) => [a[0] * s, a[1] * s, a[2] * s];
+  const vDot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const vCross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const vNorm = a => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+
+  function camBasis(camObj) {
+    const c = camObj || st.cam;
+    const yaw = c.yaw * DEG, pitch = c.pitch * DEG;
+    const dist = c.dist || 4.2;
+    const eye = [
+      dist * Math.cos(pitch) * Math.sin(yaw),
+      dist * Math.sin(pitch),
+      dist * Math.cos(pitch) * Math.cos(yaw),
+    ];
+    const fwd = vNorm(vScale(eye, -1));
+    const right = vNorm(vCross(fwd, [0, 1, 0]));
+    const up = vCross(right, fwd);
+    return { eye, fwd, right, up };
+  }
+
+  function projectPt(p, w, h, basis) {
+    const b = basis || camBasis();
+    const rel = vSub(p, b.eye);
+    const x = vDot(rel, b.right);
+    const y = vDot(rel, b.up);
+    const z = vDot(rel, b.fwd);
+    if (z <= 0.08) return null;
+    const f = (h * 0.5) / Math.tan((st.cam.fov * 0.5) * DEG);
+    return { sx: w * 0.5 + (x / z) * f, sy: h * 0.5 - (y / z) * f, z };
+  }
+
+  function screenRay(sx, sy, w, h, camObj) {
+    const b = camBasis(camObj);
+    const f = (h * 0.5) / Math.tan((st.cam.fov * 0.5) * DEG);
+    const dx = (sx - w * 0.5) / f;
+    const dy = (h * 0.5 - sy) / f;
+    const dir = vNorm(vAdd(vAdd(vScale(b.right, dx), vScale(b.up, dy)), b.fwd));
+    return { orig: b.eye, dir };
+  }
+
+  function rayTriangle(orig, dir, v0, v1, v2) {
+    const e1 = vSub(v1, v0), e2 = vSub(v2, v0);
+    const h = vCross(dir, e2);
+    const a = vDot(e1, h);
+    if (Math.abs(a) < 1e-6) return null;
+    const f = 1 / a;
+    const s = vSub(orig, v0);
+    const u = f * vDot(s, h);
+    if (u < 0 || u > 1) return null;
+    const q = vCross(s, e1);
+    const v = f * vDot(dir, q);
+    if (v < 0 || u + v > 1) return null;
+    const t = f * vDot(e2, q);
+    return t > 0.05 ? t : null;
+  }
+
+  function pickSurface(sx, sy, wOpt, hOpt, camObj) {
+    const vp = $('m3d-viewport');
+    if (!vp && !wOpt) return null;
+    const w = wOpt || vp.clientWidth || 640, h = hOpt || vp.clientHeight || 480;
+    const { orig, dir } = screenRay(sx, sy, w, h, camObj);
+    const V = getDeformedVerts();
+    let bestT = Infinity, bestFace = -1;
+    for (let i = 0; i < st.mesh.faces.length; i++) {
+      const [ia, ib, ic] = st.mesh.faces[i];
+      const t = rayTriangle(orig, dir, V[ia], V[ib], V[ic]);
+      if (t !== null && t < bestT) { bestT = t; bestFace = i; }
+    }
+    if (bestFace < 0) return null;
+    const pt = vAdd(orig, vScale(dir, bestT));
+    const [ia, ib, ic] = st.mesh.faces[bestFace];
+    const n = vNorm(vCross(vSub(V[ib], V[ia]), vSub(V[ic], V[ia])));
+    // Coordenadas baricêntricas para mapeamento UV
+    const v0 = vSub(V[ib], V[ia]), v1 = vSub(V[ic], V[ia]), v2 = vSub(pt, V[ia]);
+    const d00 = vDot(v0, v0), d01 = vDot(v0, v1), d11 = vDot(v1, v1);
+    const d20 = vDot(v2, v0), d21 = vDot(v2, v1);
+    const denom = d00 * d11 - d01 * d01 || 1e-8;
+    const b1 = (d11 * d20 - d01 * d21) / denom;
+    const b2 = (d00 * d21 - d01 * d20) / denom;
+    const b0 = 1 - b1 - b2;
+    return { pt, normal: n, faceIdx: bestFace, dist: bestT, bary: [b0, b1, b2] };
+  }
+
+  // ---------------- Primitivas & Subdivisão ----------------
+  function weldMesh(rawVerts, rawFaces) {
+    const map = new Map();
+    const verts = [];
+    const idxMap = new Array(rawVerts.length);
+    for (let i = 0; i < rawVerts.length; i++) {
+      const v = rawVerts[i];
+      const k = `${Math.round(v[0] * 10000)},${Math.round(v[1] * 10000)},${Math.round(v[2] * 10000)}`;
+      if (map.has(k)) { idxMap[i] = map.get(k); }
+      else { const id = verts.length; map.set(k, id); verts.push([v[0], v[1], v[2]]); idxMap[i] = id; }
+    }
+    const faces = [];
+    for (const f of rawFaces) {
+      const a = idxMap[f[0]], b = idxMap[f[1]], c = idxMap[f[2]];
+      if (a !== b && b !== c && a !== c) faces.push([a, b, c]);
+    }
+    return { verts, faces };
+  }
+
+  function primSphere(r = 1, seg = 16) {
+    const verts = [], faces = [];
+    const lat = Math.max(6, seg), lon = Math.max(8, seg * 2);
+    for (let y = 0; y <= lat; y++) {
+      const th = (y / lat) * Math.PI;
+      for (let x = 0; x <= lon; x++) {
+        const ph = (x / lon) * Math.PI * 2;
+        verts.push([r * Math.sin(th) * Math.cos(ph), r * Math.cos(th), r * Math.sin(th) * Math.sin(ph)]);
+      }
+    }
+    for (let y = 0; y < lat; y++) {
+      for (let x = 0; x < lon; x++) {
+        const a = y * (lon + 1) + x, b = a + lon + 1;
+        faces.push([a, b, a + 1], [b, b + 1, a + 1]);
+      }
+    }
+    return weldMesh(verts, faces);
+  }
+
+  function primCube(size = 1.4, seg = 6) {
+    const s = size * 0.5, n = Math.max(1, seg);
+    const verts = [], faces = [];
+    const addFace = (uAxis, vAxis, wVal) => {
+      const base = verts.length;
+      for (let iy = 0; iy <= n; iy++) {
+        for (let ix = 0; ix <= n; ix++) {
+          const u = -s + (ix / n) * size, v = -s + (iy / n) * size;
+          const p = [0, 0, 0];
+          p[uAxis[0]] = u * uAxis[1]; p[vAxis[0]] = v * vAxis[1]; p[wVal[0]] = s * wVal[1];
+          verts.push(p);
+        }
+      }
+      for (let iy = 0; iy < n; iy++) {
+        for (let ix = 0; ix < n; ix++) {
+          const a = base + iy * (n + 1) + ix, b = a + n + 1;
+          faces.push([a, a + 1, b], [a + 1, b + 1, b]);
+        }
+      }
+    };
+    addFace([0, 1], [1, 1], [2, 1]);
+    addFace([0, -1], [1, 1], [2, -1]);
+    addFace([2, -1], [1, 1], [0, 1]);
+    addFace([2, 1], [1, 1], [0, -1]);
+    addFace([0, 1], [2, -1], [1, 1]);
+    addFace([0, 1], [2, 1], [1, -1]);
+    return weldMesh(verts, faces);
+  }
+
+  function primCylinder(r = 0.7, h = 1.6, seg = 16) {
+    const verts = [], faces = [], n = Math.max(6, seg), rings = 6;
+    for (let y = 0; y <= rings; y++) {
+      const yy = -h * 0.5 + (y / rings) * h;
+      for (let i = 0; i <= n; i++) {
+        const a = (i / n) * Math.PI * 2;
+        verts.push([r * Math.cos(a), yy, r * Math.sin(a)]);
+      }
+    }
+    for (let y = 0; y < rings; y++) {
+      for (let i = 0; i < n; i++) {
+        const a = y * (n + 1) + i, b = a + n + 1;
+        faces.push([a, b, a + 1], [b, b + 1, a + 1]);
+      }
+    }
+    const topC = verts.length; verts.push([0, h * 0.5, 0]);
+    const botC = verts.length; verts.push([0, -h * 0.5, 0]);
+    const topOff = rings * (n + 1);
+    for (let i = 0; i < n; i++) {
+      faces.push([topC, topOff + i + 1, topOff + i]);
+      faces.push([botC, i, i + 1]);
+    }
+    return weldMesh(verts, faces);
+  }
+
+  function primMove(m, dx, dy, dz) {
+    return { verts: m.verts.map(v => [v[0] + dx, v[1] + dy, v[2] + dz]), faces: m.faces.map(f => [...f]) };
+  }
+  function primScale(m, sx, sy, sz) {
+    return { verts: m.verts.map(v => [v[0] * sx, v[1] * sy, v[2] * sz]), faces: m.faces.map(f => [...f]) };
+  }
+  function primMerge(a, b) {
+    const off = a.verts.length;
+    return { verts: [...a.verts.map(v => [...v]), ...b.verts.map(v => [...v])], faces: [...a.faces.map(f => [...f]), ...b.faces.map(f => [f[0] + off, f[1] + off, f[2] + off])] };
+  }
+  function primBust() {
+    const head = primMove(primScale(primSphere(0.55, 14), 0.9, 1.15, 0.95), 0, 0.72, 0);
+    const neck = primMove(primCylinder(0.22, 0.45, 12), 0, 0.15, 0);
+    const torso = primMove(primScale(primSphere(0.75, 14), 1.25, 0.9, 0.72), 0, -0.45, 0);
+    return primMerge(primMerge(torso, neck), head);
+  }
+
+  function primHand() {
+    let m = primScale(primCube(0.85, 4), 1.0, 1.05, 0.35);
+    const fingerX = [-0.32, -0.11, 0.11, 0.32];
+    const fingerH = [0.68, 0.78, 0.72, 0.56];
+    fingerX.forEach((fx, i) => {
+      const fg = primMove(primCylinder(0.085, fingerH[i], 8), fx, 0.45 + fingerH[i] * 0.5, 0);
+      m = primMerge(m, fg);
+    });
+    const thumb = primMove(primScale(primCylinder(0.095, 0.52, 8), 1, 1, 1), -0.56, 0.15, 0.08);
+    return primMerge(m, thumb);
+  }
+
+  function primMannequin() {
+    let m = primMove(primScale(primSphere(0.32, 12), 0.85, 1.05, 0.9), 0, 1.05, 0); // Cabeça
+    m = primMerge(m, primMove(primScale(primCylinder(0.34, 0.82, 12), 1.15, 1, 0.65), 0, 0.32, 0)); // Tronco
+    m = primMerge(m, primMove(primScale(primCylinder(0.28, 0.34, 10), 1.05, 1, 0.65), 0, -0.25, 0)); // Quadril
+    [-1, 1].forEach(s => {
+      m = primMerge(m, primMove(primCylinder(0.11, 0.85, 8), s * 0.56, 0.25, 0)); // Braços
+      m = primMerge(m, primMove(primCylinder(0.14, 1.05, 8), s * 0.22, -0.92, 0)); // Pernas
+    });
+    return m;
+  }
+
+  function rebuildTopology() {
+    const n = st.mesh.verts.length;
+    const norms = Array.from({ length: n }, () => [0, 0, 0]);
+    const adj = Array.from({ length: n }, () => new Set());
+    for (const [ia, ib, ic] of st.mesh.faces) {
+      const a = st.mesh.verts[ia], b = st.mesh.verts[ib], c = st.mesh.verts[ic];
+      const fn = vCross(vSub(b, a), vSub(c, a));
+      norms[ia] = vAdd(norms[ia], fn);
+      norms[ib] = vAdd(norms[ib], fn);
+      norms[ic] = vAdd(norms[ic], fn);
+      adj[ia].add(ib); adj[ia].add(ic);
+      adj[ib].add(ia); adj[ib].add(ic);
+      adj[ic].add(ia); adj[ic].add(ib);
+    }
+    st.normals = norms.map(vNorm);
+    st.adj = adj.map(s => Array.from(s));
+  }
+
+  function computeAutoUVs(verts) {
+    if (!verts.length) return [];
+    let cx = 0, cy = 0, cz = 0;
+    verts.forEach(v => { cx += v[0]; cy += v[1]; cz += v[2]; });
+    cx /= verts.length; cy /= verts.length; cz /= verts.length;
+    return verts.map(v => {
+      const dx = v[0] - cx, dy = v[1] - cy, dz = v[2] - cz;
+      const len = Math.hypot(dx, dy, dz) || 1;
+      const u = 0.5 + Math.atan2(dz, dx) / (Math.PI * 2);
+      const vv = 0.5 - Math.asin(Math.max(-1, Math.min(1, dy / len))) / Math.PI;
+      return [u, vv];
+    });
+  }
+
+  function ensureTexCanvas() {
+    if (!st.texCanvas) {
+      st.texCanvas = document.createElement('canvas');
+      st.texCanvas.width = 1024;
+      st.texCanvas.height = 1024;
+      st.texDirty = true;
+    }
+    return st.texCanvas;
+  }
+
+  function hexToRgbArr(hex) {
+    const h = String(hex || '#c68c7a').replace('#', '');
+    if (h.length !== 6) return [198, 140, 122];
+    const n = parseInt(h, 16);
+    if (isNaN(n)) return [198, 140, 122];
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+
+  function setMesh(m, clearHistory = true, objLabel = 'Modelo', meta = null) {
+    st.mesh = m;
+    if (clearHistory) { st.undo = []; st.redo = []; }
+    if (m && m.verts && m.verts.length) {
+      const id = 'obj_' + (st.nextObjNum++);
+      st.objects = [{
+        id,
+        name: objLabel,
+        vertStart: 0,
+        vertCount: m.verts.length,
+        faceStart: 0,
+        faceCount: (m.faces || []).length,
+        groupId: null,
+        color: (meta && meta.color) || '#c68c7a',
+        rx: 0, ry: 0, rz: 0,
+        kind: (meta && meta.kind) || null,
+        segs: (meta && meta.segs) || null,
+      }];
+      st.selectedObjIds = [id];
+    } else {
+      st.objects = [];
+      st.selectedObjIds = [];
+    }
+    st.uvs = computeAutoUVs(st.mesh.verts);
+    rebuildTopology();
+    syncObjectsUI();
+    syncHud();
+    m3dRender();
+  }
+
+  function findObjectByFace(faceIdx) {
+    if (faceIdx == null || faceIdx < 0) return null;
+    return st.objects.find(o => faceIdx >= o.faceStart && faceIdx < o.faceStart + o.faceCount) || null;
+  }
+
+  function getSelectedVertIndices() {
+    const sel = new Set(st.selectedObjIds || []);
+    const out = [];
+    for (const o of st.objects) {
+      if (!sel.has(o.id)) continue;
+      for (let i = o.vertStart; i < o.vertStart + o.vertCount; i++) out.push(i);
+    }
+    return out;
+  }
+
+  function syncObjectsUI() {
+    const selEl = $('m3d-obj-sel');
+    if (selEl) {
+      selEl.innerHTML = '';
+      if (!st.objects.length) {
+        const opt = document.createElement('option');
+        opt.value = '';
+        opt.textContent = '(Palco vazio)';
+        selEl.appendChild(opt);
+      } else {
+        st.objects.forEach(o => {
+          const opt = document.createElement('option');
+          opt.value = o.id;
+          const isSel = st.selectedObjIds.includes(o.id);
+          opt.textContent = `${isSel ? '✓ ' : ''}${o.groupId ? '[' + o.groupId + '] ' : ''}${o.name}`;
+          selEl.appendChild(opt);
+        });
+        if (st.selectedObjIds.length) selEl.value = st.selectedObjIds[0];
+      }
+    }
+    const grpBtn = $('m3d-group-btn');
+    const ungrpBtn = $('m3d-ungroup-btn');
+    const delBtn = $('m3d-delobj-btn');
+    if (grpBtn) grpBtn.disabled = st.objects.length < 2;
+    const anyGrouped = st.objects.some(o => st.selectedObjIds.includes(o.id) && o.groupId);
+    if (ungrpBtn) ungrpBtn.disabled = !anyGrouped;
+    if (delBtn) delBtn.disabled = st.selectedObjIds.length === 0;
+
+    const bar = $('m3d-obj-bar');
+    if (bar) {
+      const selObjs = st.objects.filter(o => st.selectedObjIds.includes(o.id));
+      if (!selObjs.length || !st.mesh.verts.length) {
+        bar.style.display = 'none';
+      } else {
+        bar.style.display = 'flex';
+        const prim = selObjs[0];
+        if ($('m3d-bar-name')) {
+          $('m3d-bar-name').textContent = selObjs.length > 1
+            ? (prim.groupId ? `🔗 ${prim.groupId} (${selObjs.length})` : `📦 ${selObjs.length} sel.`)
+            : `📦 ${prim.name}`;
+        }
+        const vis = getSelectedVertIndices();
+        let cx = 0, cy = 0, cz = 0;
+        for (const vi of vis) {
+          const v = st.mesh.verts[vi];
+          cx += v[0]; cy += v[1]; cz += v[2];
+        }
+        const n = vis.length || 1;
+        if ($('m3d-bar-px')) $('m3d-bar-px').value = (cx / n).toFixed(2);
+        if ($('m3d-bar-py')) $('m3d-bar-py').value = (cy / n).toFixed(2);
+        if ($('m3d-bar-pz')) $('m3d-bar-pz').value = (cz / n).toFixed(2);
+        if ($('m3d-bar-rx')) $('m3d-bar-rx').value = String(Math.round(prim.rx || 0));
+        if ($('m3d-bar-ry')) $('m3d-bar-ry').value = String(Math.round(prim.ry || 0));
+        if ($('m3d-bar-rz')) $('m3d-bar-rz').value = String(Math.round(prim.rz || 0));
+        if ($('m3d-bar-col')) $('m3d-bar-col').value = prim.color || '#c68c7a';
+        const totalFaces = selObjs.reduce((s, o) => s + (o.faceCount || 0), 0);
+        if ($('m3d-bar-polys')) $('m3d-bar-polys').textContent = `${totalFaces} faces`;
+        const segWrap = $('m3d-bar-segs-wrap');
+        const segInp = $('m3d-bar-segs');
+        const isParam = selObjs.length === 1 && ['sphere', 'cube', 'cylinder'].includes(prim.kind);
+        if (segWrap) segWrap.style.display = isParam ? 'inline-flex' : 'none';
+        if (isParam && segInp) segInp.value = String(prim.segs || 14);
+      }
+    }
+  }
+
+  function appendObjectToScene(verts, faces, name, offset, meta = null) {
+    const vBase = st.mesh.verts.length;
+    const fBase = st.mesh.faces.length;
+    const dx = offset ? offset[0] : 0, dy = offset ? offset[1] : 0, dz = offset ? offset[2] : 0;
+    for (const v of verts) st.mesh.verts.push([v[0] + dx, v[1] + dy, v[2] + dz]);
+    for (const f of faces) st.mesh.faces.push([f[0] + vBase, f[1] + vBase, f[2] + vBase]);
+    const id = 'obj_' + (st.nextObjNum++);
+    st.objects.push({
+      id,
+      name: name || ('Objeto ' + st.nextObjNum),
+      vertStart: vBase,
+      vertCount: verts.length,
+      faceStart: fBase,
+      faceCount: faces.length,
+      groupId: null,
+      color: (meta && meta.color) || '#c68c7a',
+      rx: 0, ry: 0, rz: 0,
+      kind: (meta && meta.kind) || null,
+      segs: (meta && meta.segs) || null,
+    });
+    st.selectedObjIds = [id];
+    st.uvs = computeAutoUVs(st.mesh.verts);
+    rebuildTopology();
+    syncObjectsUI();
+    syncHud();
+    m3dRender();
+  }
+
+  window.m3dSubdivide = function () {
+    if (st.mesh.faces.length > 24000) {
+      if (window.setStatus) setStatus('Limite de subdivisão atingido (24k+ faces) para manter fluidez.');
+      return;
+    }
+    const verts = st.mesh.verts.map(v => [...v]);
+    const edgeMap = new Map();
+    const mid = (i, j) => {
+      const k = i < j ? `${i}_${j}` : `${j}_${i}`;
+      if (edgeMap.has(k)) return edgeMap.get(k);
+      const a = verts[i], b = verts[j];
+      const idx = verts.length;
+      verts.push([(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, (a[2] + b[2]) * 0.5]);
+      edgeMap.set(k, idx);
+      return idx;
+    };
+    const faces = [];
+    for (const [a, b, c] of st.mesh.faces) {
+      const ab = mid(a, b), bc = mid(b, c), ca = mid(c, a);
+      faces.push([a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]);
+    }
+    setMesh({ verts, faces }, true);
+  };
+
+  // ---------------- Rig / Juntas & Preview ----------------
+  function getDeformedVerts() {
+    const posed = st.joints.some(j => j.rx || j.ry || j.rz);
+    if (!posed || !st.joints.length) return st.mesh.verts;
+    return st.mesh.verts.map(v => {
+      let best = null, bestD = Infinity;
+      for (const j of st.joints) {
+        const d = Math.hypot(v[0] - j.x, v[1] - j.y, v[2] - j.z);
+        if (d < bestD) { bestD = d; best = j; }
+      }
+      if (!best || (!best.rx && !best.ry && !best.rz)) return v;
+      const w = Math.max(0, 1 - bestD / 1.4);
+      let p = vSub(v, [best.x, best.y, best.z]);
+      const rx = (best.rx || 0) * w * DEG, ry = (best.ry || 0) * w * DEG, rz = (best.rz || 0) * w * DEG;
+      if (rx) { const c = Math.cos(rx), s = Math.sin(rx); p = [p[0], p[1] * c - p[2] * s, p[1] * s + p[2] * c]; }
+      if (ry) { const c = Math.cos(ry), s = Math.sin(ry); p = [p[0] * c + p[2] * s, p[1], -p[0] * s + p[2] * c]; }
+      if (rz) { const c = Math.cos(rz), s = Math.sin(rz); p = [p[0] * c - p[1] * s, p[0] * s + p[1] * c, p[2]]; }
+      return vAdd(p, [best.x, best.y, best.z]);
+    });
+  }
+
+  // ---------------- Motores de Render (Canvas 2D & WebGL2 MatCap) ----------------
+  function renderCanvas2D(w, h, targetCanvas, camObj, clearBg) {
+    const c = targetCanvas || $('m3d-stage');
+    if (!c) return;
+    if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+    const ctx = c.getContext('2d');
+    if (clearBg) {
+      ctx.clearRect(0, 0, w, h);
+    } else {
+      ctx.fillStyle = '#141820';
+      ctx.fillRect(0, 0, w, h);
+    }
+    const basis = camBasis(camObj);
+    const V = getDeformedVerts();
+    const proj = V.map(v => projectPt(v, w, h, basis));
+    const lightDir = vNorm([0.55, 0.78, 0.45]);
+    const faceRgb = new Array(st.mesh.faces.length);
+    for (const o of st.objects) {
+      const rgb = hexToRgbArr(o.color);
+      for (let f = o.faceStart; f < o.faceStart + o.faceCount; f++) faceRgb[f] = rgb;
+    }
+    const tris = [];
+    for (let i = 0; i < st.mesh.faces.length; i++) {
+      const [ia, ib, ic] = st.mesh.faces[i];
+      const pa = proj[ia], pb = proj[ib], pc = proj[ic];
+      if (!pa || !pb || !pc) continue;
+      const cross2d = (pb.sx - pa.sx) * (pc.sy - pa.sy) - (pb.sy - pa.sy) * (pc.sx - pa.sx);
+      if (cross2d >= 0) continue;
+      const n = vNorm(vCross(vSub(V[ib], V[ia]), vSub(V[ic], V[ia])));
+      const ndl = Math.max(0, vDot(n, lightDir));
+      const shade = 0.24 + 0.76 * ndl;
+      tris.push({ pa, pb, pc, z: (pa.z + pb.z + pc.z) / 3, shade, rgb: faceRgb[i] || [198, 140, 122] });
+    }
+    tris.sort((a, b) => b.z - a.z);
+    const wire = !!$('m3d-wire')?.checked;
+    ctx.lineWidth = 0.7;
+    for (const t of tris) {
+      const r = Math.round(t.rgb[0] * t.shade), g = Math.round(t.rgb[1] * t.shade), b = Math.round(t.rgb[2] * t.shade);
+      ctx.fillStyle = `rgb(${r},${g},${b})`;
+      ctx.beginPath();
+      ctx.moveTo(t.pa.sx, t.pa.sy);
+      ctx.lineTo(t.pb.sx, t.pb.sy);
+      ctx.lineTo(t.pc.sx, t.pc.sy);
+      ctx.closePath();
+      ctx.fill();
+      if (wire) { ctx.strokeStyle = 'rgba(15,23,42,0.45)'; ctx.stroke(); }
+    }
+  }
+
+  function ensureGL(canvas) {
+    if (st.gl) return st.gl;
+    const gl = canvas.getContext('webgl2', { antialias: true });
+    if (!gl) return null;
+    const vs = `#version 300 es
+      in vec3 aPos; in vec3 aNorm; in vec2 aUv;
+      uniform mat4 uProj; uniform mat3 uViewRot;
+      out vec3 vNorm; out vec2 vUv;
+      void main() { vNorm = normalize(uViewRot * aNorm); vUv = aUv; gl_Position = uProj * vec4(aPos, 1.0); }`;
+    const fs = `#version 300 es
+      precision mediump float;
+      in vec3 vNorm; in vec2 vUv; out vec4 outCol;
+      uniform sampler2D uTex; uniform float uHasTex;
+      void main() {
+        vec3 n = normalize(vNorm);
+        float diff = max(0.0, dot(n, normalize(vec3(0.45, 0.75, 0.5))));
+        float rim = pow(1.0 - max(0.0, n.z), 2.5) * 0.35;
+        vec3 clay = vec3(0.76, 0.48, 0.40) * (0.28 + 0.72 * diff) + vec3(0.95, 0.85, 0.75) * rim;
+        if (uHasTex > 0.5) {
+          vec4 tc = texture(uTex, vUv);
+          clay = mix(clay, tc.rgb * (0.45 + 0.55 * diff), tc.a);
+        }
+        outCol = vec4(clay, 1.0);
+      }`;
+    const mk = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); return s; };
+    const prog = gl.createProgram();
+    gl.attachShader(prog, mk(gl.VERTEX_SHADER, vs));
+    gl.attachShader(prog, mk(gl.FRAGMENT_SHADER, fs));
+    gl.linkProgram(prog);
+    st.gl = gl; st.glProg = prog;
+    st.glPosBuf = gl.createBuffer(); st.glNormBuf = gl.createBuffer(); st.glUvBuf = gl.createBuffer();
+    st.glTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, st.glTex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return gl;
+  }
+
+  function renderWebGL2(w, h) {
+    const c = $('m3d-gl');
+    const gl = c ? ensureGL(c) : null;
+    if (!gl) { st.engine = 'canvas2d'; if ($('m3d-engine')) $('m3d-engine').value = 'canvas2d'; renderCanvas2D(w, h); return; }
+    if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+    gl.viewport(0, 0, w, h);
+    gl.clearColor(0.078, 0.094, 0.125, 1);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.enable(gl.DEPTH_TEST);
+    const V = getDeformedVerts(), F = st.mesh.faces, N = st.normals, U = st.uvs;
+    const posArr = new Float32Array(F.length * 9), normArr = new Float32Array(F.length * 9), uvArr = new Float32Array(F.length * 6);
+    for (let i = 0; i < F.length; i++) {
+      const [ia, ib, ic] = F[i];
+      const o = i * 9, o2 = i * 6;
+      posArr.set(V[ia], o); posArr.set(V[ib], o + 3); posArr.set(V[ic], o + 6);
+      normArr.set(N[ia] || [0, 1, 0], o); normArr.set(N[ib] || [0, 1, 0], o + 3); normArr.set(N[ic] || [0, 1, 0], o + 6);
+      uvArr.set(U[ia] || [0, 0], o2); uvArr.set(U[ib] || [0, 0], o2 + 2); uvArr.set(U[ic] || [0, 0], o2 + 4);
+    }
+    const b = camBasis();
+    const f = 1 / Math.tan((st.cam.fov * 0.5) * DEG), asp = w / Math.max(1, h), zn = 0.1, zf = 50;
+    const r = b.right, u = b.up, fw = b.fwd, e = b.eye;
+    const tx = -vDot(r, e), ty = -vDot(u, e), tz = -vDot(fw, e);
+    const a = (zf + zn) / (zf - zn), c2 = -(2 * zf * zn) / (zf - zn);
+    const projMat = new Float32Array([
+      (f / asp) * r[0], f * u[0], a * fw[0], fw[0],
+      (f / asp) * r[1], f * u[1], a * fw[1], fw[1],
+      (f / asp) * r[2], f * u[2], a * fw[2], fw[2],
+      (f / asp) * tx, f * ty, a * tz + c2, tz,
+    ]);
+    const viewRot = new Float32Array([r[0], u[0], fw[0], r[1], u[1], fw[1], r[2], u[2], fw[2]]);
+    gl.useProgram(st.glProg);
+    gl.uniformMatrix4fv(gl.getUniformLocation(st.glProg, 'uProj'), false, projMat);
+    gl.uniformMatrix3fv(gl.getUniformLocation(st.glProg, 'uViewRot'), false, viewRot);
+    const hasTex = !!st.texCanvas;
+    gl.uniform1f(gl.getUniformLocation(st.glProg, 'uHasTex'), hasTex ? 1.0 : 0.0);
+    if (hasTex) {
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, st.glTex);
+      if (st.texDirty) {
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, st.texCanvas);
+        st.texDirty = false;
+      }
+      gl.uniform1i(gl.getUniformLocation(st.glProg, 'uTex'), 0);
+    }
+    const pLoc = gl.getAttribLocation(st.glProg, 'aPos'), nLoc = gl.getAttribLocation(st.glProg, 'aNorm'), uLoc = gl.getAttribLocation(st.glProg, 'aUv');
+    gl.bindBuffer(gl.ARRAY_BUFFER, st.glPosBuf); gl.bufferData(gl.ARRAY_BUFFER, posArr, gl.DYNAMIC_DRAW);
+    gl.enableVertexAttribArray(pLoc); gl.vertexAttribPointer(pLoc, 3, gl.FLOAT, false, 0, 0);
+    gl.bindBuffer(gl.ARRAY_BUFFER, st.glNormBuf); gl.bufferData(gl.ARRAY_BUFFER, normArr, gl.DYNAMIC_DRAW);
+    gl.enableVertexAttribArray(nLoc); gl.vertexAttribPointer(nLoc, 3, gl.FLOAT, false, 0, 0);
+    if (uLoc >= 0) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, st.glUvBuf); gl.bufferData(gl.ARRAY_BUFFER, uvArr, gl.DYNAMIC_DRAW);
+      gl.enableVertexAttribArray(uLoc); gl.vertexAttribPointer(uLoc, 2, gl.FLOAT, false, 0, 0);
+    }
+    gl.drawArrays(gl.TRIANGLES, 0, F.length * 3);
+  }
+
+  function renderOverlay(w, h, targetOv, camObj) {
+    const ov = targetOv || $('m3d-overlay');
+    if (!ov) return;
+    if (ov.width !== w || ov.height !== h) { ov.width = w; ov.height = h; }
+    const ctx = ov.getContext('2d');
+    ctx.clearRect(0, 0, w, h);
+    const basis = camBasis(camObj);
+    ctx.strokeStyle = 'rgba(148,163,184,0.16)';
+    ctx.lineWidth = 1;
+    for (let i = -3; i <= 3; i++) {
+      const a = projectPt([i, -1.2, -3], w, h, basis), b = projectPt([i, -1.2, 3], w, h, basis);
+      if (a && b) { ctx.beginPath(); ctx.moveTo(a.sx, a.sy); ctx.lineTo(b.sx, b.sy); ctx.stroke(); }
+      const c = projectPt([-3, -1.2, i], w, h, basis), d = projectPt([3, -1.2, i], w, h, basis);
+      if (c && d) { ctx.beginPath(); ctx.moveTo(c.sx, c.sy); ctx.lineTo(d.sx, d.sy); ctx.stroke(); }
+    }
+    if (st.hoverHit && st.tool !== 'orbit') {
+      const hp = projectPt(st.hoverHit.pt, w, h, basis);
+      if (hp) {
+        const rad = parseFloat($('m3d-rad')?.value || '0.45');
+        const pxR = Math.max(8, (rad / hp.z) * (h * 0.5) / Math.tan((st.cam.fov * 0.5) * DEG));
+        ctx.strokeStyle = st.tool === 'joint' ? '#38bdf8' : (st.invertTool ? '#f43f5e' : 'rgba(245,166,35,0.85)');
+        ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.arc(hp.sx, hp.sy, pxR, 0, Math.PI * 2); ctx.stroke();
+      }
+    }
+    // Traços 3D na superfície (Surface Strokes)
+    if (st.strokes && st.strokes.length) {
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      for (const tr of st.strokes) {
+        if (!tr.pts || tr.pts.length < 2) continue;
+        ctx.strokeStyle = tr.color || '#111111';
+        ctx.lineWidth = tr.size || 2.5;
+        ctx.beginPath();
+        let started = false;
+        for (let i = 0; i < tr.pts.length; i++) {
+          const pt3 = tr.pts[i];
+          const nm = tr.norms && tr.norms[i];
+          if (nm && vDot(nm, vNorm(vSub(basis.eye, pt3))) < -0.1) { started = false; continue; }
+          const p2 = projectPt(pt3, w, h, basis);
+          if (!p2) { started = false; continue; }
+          if (!started) { ctx.moveTo(p2.sx, p2.sy); started = true; }
+          else ctx.lineTo(p2.sx, p2.sy);
+        }
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+    // Destaque de seleção de objeto/grupo (ferramenta 📦 ou múltiplos objetos)
+    if (st.objects.length > 1 || st.tool === 'select') {
+      const selIds = new Set(st.selectedObjIds || []);
+      const V = getDeformedVerts();
+      for (const o of st.objects) {
+        if (!selIds.has(o.id) || o.vertCount <= 0) continue;
+        let minX = Infinity, minY = Infinity, minZ = Infinity;
+        let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+        for (let i = o.vertStart; i < o.vertStart + o.vertCount && i < V.length; i++) {
+          const v = V[i];
+          if (v[0] < minX) minX = v[0]; if (v[0] > maxX) maxX = v[0];
+          if (v[1] < minY) minY = v[1]; if (v[1] > maxY) maxY = v[1];
+          if (v[2] < minZ) minZ = v[2]; if (v[2] > maxZ) maxZ = v[2];
+        }
+        const ctr = [(minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5];
+        const cp = projectPt(ctr, w, h, basis);
+        if (cp) {
+          ctx.save();
+          ctx.strokeStyle = o.groupId ? '#a855f7' : '#38bdf8';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath(); ctx.arc(cp.sx, cp.sy, 8, 0, Math.PI * 2); ctx.stroke();
+          ctx.fillStyle = o.groupId ? '#a855f7' : '#38bdf8';
+          ctx.font = 'bold 10px sans-serif';
+          ctx.fillText(o.groupId ? `[${o.groupId}] ${o.name}` : o.name, cp.sx + 10, cp.sy + 3);
+          ctx.restore();
+        }
+      }
+    }
+    // Juntas e ossos do Rig
+    const jMap = new Map(st.joints.map(j => [j.id, j]));
+    st.joints.forEach(j => {
+      const pj = projectPt([j.x, j.y, j.z], w, h, basis);
+      if (!pj) return;
+      const par = j.parentId ? jMap.get(j.parentId) : null;
+      if (par) {
+        const pp = projectPt([par.x, par.y, par.z], w, h, basis);
+        if (pp) {
+          ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 2.5;
+          ctx.beginPath(); ctx.moveTo(pp.sx, pp.sy); ctx.lineTo(pj.sx, pj.sy); ctx.stroke();
+        }
+      }
+      ctx.fillStyle = j.id === st.selectedJointId ? '#f59e0b' : '#38bdf8';
+      ctx.strokeStyle = '#0f172a'; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.arc(pj.sx, pj.sy, 6, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    });
+  }
+
+  function syncHud() {
+    const h = $('m3d-hud');
+    if (h) h.textContent = `Vértices: ${st.mesh.verts.length} | Faces: ${st.mesh.faces.length} | ${st.engine === 'webgl2' ? 'WebGL2 GPU' : 'Canvas 2D'}`;
+  }
+
+  window.m3dRender = function () {
+    const vp = $('m3d-viewport');
+    if (!vp) return;
+    // Renderiza janelas destacadas (popups) abertas
+    st.popups.forEach((pop, id) => {
+      if (!pop.win || pop.win.closed) { st.popups.delete(id); return; }
+      const pw = Math.max(200, pop.body.clientWidth || 640), ph = Math.max(200, pop.body.clientHeight || 480);
+      renderCanvas2D(pw, ph, pop.cv, pop.view, !!pop.view.refUrl);
+      renderOverlay(pw, ph, pop.ov, pop.view);
+    });
+    if (st.multiView) {
+      st.views.forEach(v => {
+        if (v.closed) return;
+        const body = $('m3d-pane-body-' + v.id);
+        const cv = $('m3d-pane-cv-' + v.id);
+        const ov = $('m3d-pane-ov-' + v.id);
+        if (!body || !cv) return;
+        const w = Math.max(120, body.clientWidth || 220), h = Math.max(100, body.clientHeight || 180);
+        renderCanvas2D(w, h, cv, v, !!v.refUrl);
+        if (ov) renderOverlay(w, h, ov, v);
+      });
+      syncHud();
+      return;
+    }
+    const w = Math.max(200, vp.clientWidth || 640), h = Math.max(200, vp.clientHeight || 480);
+    const c2d = $('m3d-stage'), cgl = $('m3d-gl');
+    if (st.engine === 'webgl2') {
+      if (c2d) c2d.style.display = 'none';
+      if (cgl) cgl.style.display = 'block';
+      renderWebGL2(w, h);
+    } else {
+      if (cgl) cgl.style.display = 'none';
+      if (c2d) c2d.style.display = 'block';
+      renderCanvas2D(w, h);
+    }
+    renderOverlay(w, h);
+    syncHud();
+  };
+
+  // ---------------- Escultura & Undo Delta ----------------
+  function applyBrushAt(hitPt, hitNorm, tool, rad, str, deltaVec, shiftDown, strokeMap) {
+    const sym = !!$('m3d-sym')?.checked;
+    const centers = sym && Math.abs(hitPt[0]) > 0.02 ? [[hitPt, deltaVec], [[-hitPt[0], hitPt[1], hitPt[2]], deltaVec ? [-deltaVec[0], deltaVec[1], deltaVec[2]] : null]] : [[hitPt, deltaVec]];
+    const V = st.mesh.verts;
+    for (const [cpt, dvec] of centers) {
+      let planeD = 0;
+      if (tool === 'flatten') {
+        let cnt = 0, sum = 0;
+        for (let i = 0; i < V.length; i++) {
+          if (Math.hypot(V[i][0] - cpt[0], V[i][1] - cpt[1], V[i][2] - cpt[2]) <= rad) { sum += vDot(vSub(V[i], cpt), hitNorm); cnt++; }
+        }
+        planeD = cnt ? sum / cnt : 0;
+      }
+      for (let i = 0; i < V.length; i++) {
+        const d = Math.hypot(V[i][0] - cpt[0], V[i][1] - cpt[1], V[i][2] - cpt[2]);
+        if (d > rad) continue;
+        const fall = 0.5 * (1 + Math.cos(Math.PI * (d / rad)));
+        if (!strokeMap.has(i)) strokeMap.set(i, [...V[i]]);
+        if (tool === 'grab' && dvec) {
+          V[i] = vAdd(V[i], vScale(dvec, fall));
+        } else if (tool === 'inflate') {
+          const dir = shiftDown ? -1 : 1;
+          V[i] = vAdd(V[i], vScale(st.normals[i] || hitNorm, dir * str * 0.08 * fall));
+        } else if (tool === 'smooth') {
+          const nb = st.adj[i] || [];
+          if (nb.length) {
+            let avg = [0, 0, 0];
+            for (const ni of nb) avg = vAdd(avg, V[ni]);
+            avg = vScale(avg, 1 / nb.length);
+            V[i] = vAdd(V[i], vScale(vSub(avg, V[i]), str * 0.45 * fall));
+          }
+        } else if (tool === 'flatten') {
+          const distP = vDot(vSub(V[i], cpt), hitNorm) - planeD;
+          V[i] = vSub(V[i], vScale(hitNorm, distP * str * 0.5 * fall));
+        }
+      }
+    }
+    rebuildTopology();
+  }
+
+  function pushDeltaStroke(strokeMap) {
+    if (!strokeMap || !strokeMap.size) return;
+    const delta = [];
+    strokeMap.forEach((oldPos, idx) => delta.push({ idx, oldPos, newPos: [...st.mesh.verts[idx]] }));
+    st.undo.push(delta);
+    if (st.undo.length > 50) st.undo.shift();
+    st.redo = [];
+  }
+
+  window.m3dUndo = function () {
+    const d = st.undo.pop();
+    if (!d) return;
+    d.forEach(it => { st.mesh.verts[it.idx] = [...it.oldPos]; });
+    st.redo.push(d);
+    rebuildTopology(); m3dRender();
+  };
+  window.m3dRedo = function () {
+    const d = st.redo.pop();
+    if (!d) return;
+    d.forEach(it => { st.mesh.verts[it.idx] = [...it.newPos]; });
+    st.undo.push(d);
+    rebuildTopology(); m3dRender();
+  };
+
+  // ---------------- Eventos & Ferramentas ----------------
+  function bindCanvasInteractions(targetEl, getCam, isOrbitAllowed) {
+    targetEl.addEventListener('contextmenu', e => e.preventDefault());
+    targetEl.addEventListener('wheel', e => {
+      e.preventDefault();
+      const cam = getCam();
+      cam.dist = Math.max(1.5, Math.min(12, (cam.dist || 4.2) * (e.deltaY < 0 ? 0.9 : 1.1)));
+      m3dRender();
+    }, { passive: false });
+
+    targetEl.addEventListener('pointerdown', e => {
+      hideM3dContextMenu();
+      targetEl.setPointerCapture(e.pointerId);
+      const r = targetEl.getBoundingClientRect();
+      const sx = e.clientX - r.left, sy = e.clientY - r.top;
+      const w = r.width || 300, h = r.height || 200;
+      const cam = getCam();
+      if (e.button === 2) {
+        st.drag = {
+          mode: isOrbitAllowed() ? 'orbit' : 'rmb',
+          cam, sx: e.clientX, sy: e.clientY, localX: sx, localY: sy, w, h,
+          yaw: cam.yaw, pitch: cam.pitch, rightClick: true, moved: false,
+        };
+        return;
+      }
+      if (st.tool === 'orbit' && e.button === 0 && isOrbitAllowed()) {
+        st.drag = { mode: 'orbit', cam, sx: e.clientX, sy: e.clientY, yaw: cam.yaw, pitch: cam.pitch };
+        return;
+      }
+      if (e.button !== 0) return;
+      const hit = pickSurface(sx, sy, w, h, cam);
+      if (st.tool === 'select') {
+        if (!hit) {
+          if (isOrbitAllowed()) st.drag = { mode: 'orbit', cam, sx: e.clientX, sy: e.clientY, yaw: cam.yaw, pitch: cam.pitch };
+          return;
+        }
+        const hitObj = findObjectByFace(hit.faceIdx);
+        if (hitObj) {
+          const grpIds = hitObj.groupId
+            ? st.objects.filter(o => o.groupId === hitObj.groupId).map(o => o.id)
+            : [hitObj.id];
+          if (e.shiftKey) {
+            const cur = new Set(st.selectedObjIds);
+            const allIn = grpIds.every(id => cur.has(id));
+            grpIds.forEach(id => allIn ? cur.delete(id) : cur.add(id));
+            st.selectedObjIds = Array.from(cur);
+          } else if (!st.selectedObjIds.includes(hitObj.id)) {
+            st.selectedObjIds = grpIds;
+          }
+          syncObjectsUI();
+          const vertIds = getSelectedVertIndices();
+          if (vertIds.length) {
+            const strokeMap = new Map();
+            let cx = 0, cy = 0, cz = 0;
+            for (const vi of vertIds) {
+              const v = st.mesh.verts[vi];
+              strokeMap.set(vi, [...v]);
+              cx += v[0]; cy += v[1]; cz += v[2];
+            }
+            const center = [cx / vertIds.length, cy / vertIds.length, cz / vertIds.length];
+            st.drag = {
+              mode: 'moveObj', cam, w, h, sx: e.clientX, sy: e.clientY, depth: hit.dist,
+              vertIds, strokeMap, rotMode: e.ctrlKey, scaleMode: e.altKey, center,
+            };
+          }
+          m3dRender();
+        }
+        return;
+      }
+      if (st.tool === 'joint') {
+        const pt = hit ? hit.pt : [0, 0, 0];
+        addJointAt(pt[0], pt[1], pt[2]);
+        return;
+      }
+      if (st.tool === 'paint') {
+        if (!hit) return;
+        const pMode = $('m3d-paint-mode')?.value || st.paintMode || 'strokes';
+        const isErase = !!(st.invertTool ^ e.shiftKey);
+        if (isErase) {
+          if (pMode === 'strokes') {
+            const rad = parseFloat($('m3d-rad')?.value || '0.45') * 0.45;
+            st.strokes = st.strokes.filter(tr => !tr.pts.some(p => Math.hypot(p[0] - hit.pt[0], p[1] - hit.pt[1], p[2] - hit.pt[2]) <= rad));
+          } else {
+            paintUVAt(hit, true);
+          }
+          st.drag = { mode: 'paint', cam, w, h, erase: true, pMode };
+          m3dRender();
+          return;
+        }
+        if (pMode === 'uv') {
+          if (st.engine !== 'webgl2' && !st.multiView) m3dSetEngine('webgl2', true);
+          paintUVAt(hit, false);
+          st.drag = { mode: 'paint', cam, w, h, erase: false, pMode: 'uv' };
+        } else {
+          const col = $('m3d-paint-col')?.value || '#111111';
+          const sz = Math.max(1.5, parseFloat($('m3d-rad')?.value || '0.45') * 7);
+          const p3 = vAdd(hit.pt, vScale(hit.normal, 0.015));
+          const trMain = { color: col, size: sz, pts: [p3], norms: [hit.normal] };
+          st.strokes.push(trMain);
+          let trSym = null;
+          if ($('m3d-sym')?.checked) {
+            trSym = { color: col, size: sz, pts: [[-p3[0], p3[1], p3[2]]], norms: [[-hit.normal[0], hit.normal[1], hit.normal[2]]] };
+            st.strokes.push(trSym);
+          }
+          st.drag = { mode: 'paint', cam, w, h, erase: false, pMode: 'strokes', trMain, trSym };
+        }
+        m3dRender();
+        return;
+      }
+      if (!hit) {
+        if (isOrbitAllowed()) st.drag = { mode: 'orbit', cam, sx: e.clientX, sy: e.clientY, yaw: cam.yaw, pitch: cam.pitch };
+        return;
+      }
+      const strokeMap = new Map();
+      if (st.tool === 'grab') {
+        const sym = !!$('m3d-sym')?.checked;
+        const rad = parseFloat($('m3d-rad')?.value || '0.45');
+        const sel = [];
+        st.mesh.verts.forEach((v, idx) => {
+          const d = Math.hypot(v[0] - hit.pt[0], v[1] - hit.pt[1], v[2] - hit.pt[2]);
+          if (d <= rad) sel.push({ idx, w: 0.5 * (1 + Math.cos(Math.PI * (d / rad))), sx: 1 });
+          else if (sym) {
+            const ds = Math.hypot(v[0] + hit.pt[0], v[1] - hit.pt[1], v[2] - hit.pt[2]);
+            if (ds <= rad) sel.push({ idx, w: 0.5 * (1 + Math.cos(Math.PI * (ds / rad))), sx: -1 });
+          }
+          if (sel.length && sel[sel.length - 1].idx === idx) strokeMap.set(idx, [...v]);
+        });
+        st.drag = { mode: 'grab', cam, w, h, sx: e.clientX, sy: e.clientY, depth: hit.dist, sel, strokeMap };
+      } else {
+        const rad = parseFloat($('m3d-rad')?.value || '0.45'), str = parseFloat($('m3d-str')?.value || '0.35');
+        applyBrushAt(hit.pt, hit.normal, st.tool, rad, str, null, !!(st.invertTool ^ e.shiftKey), strokeMap);
+        st.drag = { mode: 'sculpt', cam, w, h, strokeMap };
+        m3dRender();
+      }
+    });
+
+    targetEl.addEventListener('pointermove', e => {
+      const r = targetEl.getBoundingClientRect();
+      const sx = e.clientX - r.left, sy = e.clientY - r.top;
+      const w = r.width || 300, h = r.height || 200;
+      const cam = getCam();
+      if (!st.drag) {
+        st.hoverHit = st.tool === 'orbit' ? null : pickSurface(sx, sy, w, h, cam);
+        m3dRender();
+        return;
+      }
+      if (st.drag.rightClick && !st.drag.moved && Math.hypot(e.clientX - st.drag.sx, e.clientY - st.drag.sy) > 4) {
+        st.drag.moved = true;
+      }
+      if (st.drag.mode === 'rmb') return;
+      if (st.drag.mode === 'orbit') {
+        st.drag.cam.yaw = st.drag.yaw - (e.clientX - st.drag.sx) * 0.45;
+        st.drag.cam.pitch = Math.max(-85, Math.min(85, st.drag.pitch + (e.clientY - st.drag.sy) * 0.35));
+        m3dRender();
+      } else if (st.drag.mode === 'moveObj') {
+        const dxPx = e.clientX - st.drag.sx, dyPx = e.clientY - st.drag.sy;
+        const c = st.drag.center;
+        if (st.drag.scaleMode) {
+          const sc = Math.max(0.15, 1 + dxPx * 0.008);
+          for (const vi of st.drag.vertIds) {
+            const orig = st.drag.strokeMap.get(vi);
+            st.mesh.verts[vi] = [c[0] + (orig[0] - c[0]) * sc, c[1] + (orig[1] - c[1]) * sc, c[2] + (orig[2] - c[2]) * sc];
+          }
+        } else if (st.drag.rotMode) {
+          const ry = dxPx * 0.012, rx = dyPx * 0.012;
+          const cy = Math.cos(ry), sy = Math.sin(ry), cx = Math.cos(rx), sx = Math.sin(rx);
+          for (const vi of st.drag.vertIds) {
+            const orig = st.drag.strokeMap.get(vi);
+            const px = orig[0] - c[0], py = orig[1] - c[1], pz = orig[2] - c[2];
+            const x1 = px * cy + pz * sy, z1 = -px * sy + pz * cy;
+            const y2 = py * cx - z1 * sx, z2 = py * sx + z1 * cx;
+            st.mesh.verts[vi] = [c[0] + x1, c[1] + y2, c[2] + z2];
+          }
+        } else {
+          const b = camBasis(st.drag.cam);
+          const f = ((st.drag.h || 480) * 0.5) / Math.tan((st.cam.fov * 0.5) * DEG);
+          const worldPerPx = st.drag.depth / f;
+          const dv = vAdd(vScale(b.right, dxPx * worldPerPx), vScale(b.up, -dyPx * worldPerPx));
+          for (const vi of st.drag.vertIds) {
+            const orig = st.drag.strokeMap.get(vi);
+            st.mesh.verts[vi] = [orig[0] + dv[0], orig[1] + dv[1], orig[2] + dv[2]];
+          }
+        }
+        rebuildTopology();
+        m3dRender();
+      } else if (st.drag.mode === 'grab') {
+        const b = camBasis(st.drag.cam);
+        const f = ((st.drag.h || 480) * 0.5) / Math.tan((st.cam.fov * 0.5) * DEG);
+        const worldPerPx = st.drag.depth / f;
+        const dx = (e.clientX - st.drag.sx) * worldPerPx, dy = -(e.clientY - st.drag.sy) * worldPerPx;
+        const dv = vAdd(vScale(b.right, dx), vScale(b.up, dy));
+        for (const it of st.drag.sel) {
+          const orig = st.drag.strokeMap.get(it.idx);
+          st.mesh.verts[it.idx] = [orig[0] + dv[0] * it.w * it.sx, orig[1] + dv[1] * it.w, orig[2] + dv[2] * it.w];
+        }
+        rebuildTopology();
+        m3dRender();
+      } else if (st.drag.mode === 'paint') {
+        const hit = pickSurface(sx, sy, st.drag.w, st.drag.h, st.drag.cam);
+        if (hit) {
+          if (st.drag.pMode === 'uv') {
+            paintUVAt(hit, st.drag.erase);
+          } else if (st.drag.erase) {
+            const rad = parseFloat($('m3d-rad')?.value || '0.45') * 0.45;
+            st.strokes = st.strokes.filter(tr => !tr.pts.some(p => Math.hypot(p[0] - hit.pt[0], p[1] - hit.pt[1], p[2] - hit.pt[2]) <= rad));
+          } else if (st.drag.trMain) {
+            const p3 = vAdd(hit.pt, vScale(hit.normal, 0.015));
+            const last = st.drag.trMain.pts[st.drag.trMain.pts.length - 1];
+            if (!last || Math.hypot(p3[0] - last[0], p3[1] - last[1], p3[2] - last[2]) > 0.018) {
+              st.drag.trMain.pts.push(p3);
+              st.drag.trMain.norms.push(hit.normal);
+              if (st.drag.trSym) {
+                st.drag.trSym.pts.push([-p3[0], p3[1], p3[2]]);
+                st.drag.trSym.norms.push([-hit.normal[0], hit.normal[1], hit.normal[2]]);
+              }
+            }
+          }
+          st.hoverHit = hit;
+          m3dRender();
+        }
+      } else if (st.drag.mode === 'sculpt') {
+        const hit = pickSurface(sx, sy, w, h, st.drag.cam);
+        if (hit) {
+          const rad = parseFloat($('m3d-rad')?.value || '0.45'), str = parseFloat($('m3d-str')?.value || '0.35');
+          applyBrushAt(hit.pt, hit.normal, st.tool, rad, str, null, !!(st.invertTool ^ e.shiftKey), st.drag.strokeMap);
+          st.hoverHit = hit;
+          m3dRender();
+        }
+      }
+    });
+
+    const endDrag = (e) => {
+      const drag = st.drag;
+      if (drag && drag.strokeMap) pushDeltaStroke(drag.strokeMap);
+      st.drag = null;
+      if (drag && drag.mode === 'moveObj') syncObjectsUI();
+      if (e && e.type === 'pointerup' && drag && drag.rightClick && !drag.moved) {
+        const jHit = pickJoint(drag.localX, drag.localY, drag.w, drag.h, drag.cam, 14);
+        if (jHit && st.tool === 'joint') {
+          removeJointById(jHit.id);
+        } else {
+          showM3dContextMenu(e.clientX, e.clientY, jHit);
+        }
+      }
+    };
+    targetEl.addEventListener('pointerup', endDrag);
+    targetEl.addEventListener('pointercancel', endDrag);
+  }
+
+  function pickJoint(sx, sy, w, h, camObj, maxR = 14) {
+    if (!st.joints || !st.joints.length) return null;
+    const basis = camBasis(camObj);
+    let best = null, bestD = maxR;
+    for (const j of st.joints) {
+      const pj = projectPt([j.x, j.y, j.z], w, h, basis);
+      if (!pj) continue;
+      const d = Math.hypot(pj.sx - sx, pj.sy - sy);
+      if (d <= bestD) { bestD = d; best = j; }
+    }
+    return best;
+  }
+
+  function removeJointById(id) {
+    const target = st.joints.find(x => x.id === id);
+    if (!target) return;
+    st.joints.forEach(j => { if (j.parentId === id) j.parentId = target.parentId || null; });
+    st.joints = st.joints.filter(x => x.id !== id);
+    if (st.selectedJointId === id) st.selectedJointId = st.joints.length ? st.joints[st.joints.length - 1].id : null;
+    renderJointsList();
+    m3dRender();
+    const h = $('m3d-hud');
+    if (h) h.textContent = `Junta "${target.name}" removida | Juntas: ${st.joints.length}`;
+  }
+
+  function syncInvertBtn() {
+    const btn = $('m3d-invert-btn');
+    if (!btn) return;
+    btn.classList.toggle('active', !!st.invertTool);
+    btn.style.borderColor = st.invertTool ? '#f43f5e' : '';
+    btn.style.color = st.invertTool ? '#fda4af' : '';
+    if (st.tool === 'inflate') {
+      btn.textContent = st.invertTool ? '⇄ Modo: − Cavar' : '⇄ Modo: + Agregar';
+    } else if (st.tool === 'paint') {
+      btn.textContent = st.invertTool ? '⇄ Modo: 🩹 Apagar' : '⇄ Modo: 🖌️ Pintar';
+    } else {
+      btn.textContent = st.invertTool ? '⇄ Modo: − Invertido' : '⇄ Modo: + Normal';
+    }
+  }
+
+  window.m3dToggleInvert = function () {
+    st.invertTool = !st.invertTool;
+    syncInvertBtn();
+    m3dRender();
+  };
+
+  function hideM3dContextMenu() {
+    const el = $('m3d-ctx-menu');
+    if (el) el.remove();
+  }
+
+  function showM3dContextMenu(cx, cy, jHit) {
+    hideM3dContextMenu();
+    const menu = document.createElement('div');
+    menu.id = 'm3d-ctx-menu';
+    menu.style.cssText = 'position:fixed;z-index:99999;min-width:220px;background:#161b22;color:#e6edf3;border:1px solid #30363d;border-radius:8px;padding:6px;box-shadow:0 10px 28px rgba(0,0,0,0.55);font-size:12px;display:flex;flex-direction:column;gap:4px;';
+    const mkBtn = (label, onClick, accent) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = label;
+      b.style.cssText = `text-align:left;background:${accent || '#21262d'};color:#e6edf3;border:1px solid #30363d;border-radius:5px;padding:5px 8px;cursor:pointer;font-size:11.5px;`;
+      b.onmouseenter = () => { b.style.borderColor = '#f59e0b'; };
+      b.onmouseleave = () => { b.style.borderColor = '#30363d'; };
+      b.onclick = () => { hideM3dContextMenu(); onClick(); };
+      return b;
+    };
+    const mkSep = () => {
+      const s = document.createElement('div');
+      s.style.cssText = 'height:1px;background:#30363d;margin:2px 0;';
+      return s;
+    };
+
+    if (jHit) {
+      menu.appendChild(mkBtn(`✕ Remover junta "${jHit.name}"`, () => removeJointById(jHit.id), '#4c1d24'));
+      menu.appendChild(mkBtn(`🦴 Selecionar "${jHit.name}"`, () => {
+        st.selectedJointId = jHit.id;
+        renderJointsList();
+        m3dRender();
+      }));
+      menu.appendChild(mkSep());
+    }
+
+    if (st.tool === 'inflate') {
+      menu.appendChild(mkBtn(
+        st.invertTool ? '⇄ Inverter Clay: voltando a + Agregar' : '⇄ Inverter Clay: passar a − Remover',
+        () => m3dToggleInvert(),
+        st.invertTool ? '#3b1d28' : '#1e293b'
+      ));
+    } else if (st.tool === 'paint') {
+      menu.appendChild(mkBtn(
+        st.invertTool ? '⇄ Inverter Pintura: voltar a 🖌️ Pintar' : '⇄ Inverter Pintura: passar a 🩹 Apagar',
+        () => m3dToggleInvert(),
+        st.invertTool ? '#3b1d28' : '#1e293b'
+      ));
+    } else if (st.tool === 'joint' && !jHit && st.joints.length) {
+      const last = st.joints[st.joints.length - 1];
+      menu.appendChild(mkBtn(`✕ Remover última junta (${last.name})`, () => removeJointById(last.id), '#4c1d24'));
+    } else {
+      menu.appendChild(mkBtn(
+        st.invertTool ? '⇄ Desativar modo invertido (−)' : '⇄ Ativar modo invertido (−)',
+        () => m3dToggleInvert()
+      ));
+    }
+
+    menu.appendChild(mkSep());
+    const lbl = document.createElement('div');
+    lbl.textContent = 'Trocar ferramenta:';
+    lbl.style.cssText = 'font-size:10.5px;color:#8b949e;padding:0 4px;';
+    menu.appendChild(lbl);
+
+    const grid = document.createElement('div');
+    grid.style.cssText = 'display:grid;grid-template-columns:1fr 1fr;gap:4px;';
+    const tools = [
+      ['orbit', '🔄 Orbitar'],
+      ['select', '📦 Sel./Mover'],
+      ['grab', '✋ Grab'],
+      ['inflate', '🫧 Clay'],
+      ['smooth', '〰 Smooth'],
+      ['flatten', '▬ Flatten'],
+      ['paint', '🖌️ Pintar'],
+      ['joint', '🦴 Rig'],
+    ];
+    for (const [tid, tlabel] of tools) {
+      const active = st.tool === tid;
+      const tb = mkBtn(tlabel, () => m3dSetTool(tid), active ? '#78350f' : '#21262d');
+      if (active) tb.style.borderColor = '#f59e0b';
+      grid.appendChild(tb);
+    }
+    menu.appendChild(grid);
+
+    menu.appendChild(mkSep());
+    const symChk = $('m3d-sym');
+    if (symChk) {
+      menu.appendChild(mkBtn(`⧗ Simetria X: ${symChk.checked ? 'Ligada' : 'Desligada'}`, () => {
+        symChk.checked = !symChk.checked;
+      }));
+    }
+    if (st.undo && st.undo.length) {
+      menu.appendChild(mkBtn('↶ Desfazer (Ctrl+Z)', () => window.m3dUndo && m3dUndo()));
+    }
+
+    document.body.appendChild(menu);
+    const mw = menu.offsetWidth || 230, mh = menu.offsetHeight || 240;
+    const left = Math.min(window.innerWidth - mw - 8, Math.max(8, cx));
+    const top = Math.min(window.innerHeight - mh - 8, Math.max(8, cy));
+    menu.style.left = left + 'px';
+    menu.style.top = top + 'px';
+
+    const onOutside = ev => {
+      if (!menu.contains(ev.target)) {
+        hideM3dContextMenu();
+        document.removeEventListener('pointerdown', onOutside, true);
+        document.removeEventListener('keydown', onEsc, true);
+      }
+    };
+    const onEsc = ev => {
+      if (ev.key === 'Escape') {
+        hideM3dContextMenu();
+        document.removeEventListener('pointerdown', onOutside, true);
+        document.removeEventListener('keydown', onEsc, true);
+      }
+    };
+    setTimeout(() => {
+      document.addEventListener('pointerdown', onOutside, true);
+      document.addEventListener('keydown', onEsc, true);
+    }, 0);
+  }
+
+  function bindEvents() {
+    const sw = $('m3d-single-wrap');
+    if (sw) bindCanvasInteractions(sw, () => st.cam, () => true);
+  }
+
+  // ---------------- Código JS, Rig & Exportação ----------------
+  window.m3dSetTool = function (t) {
+    st.tool = t || 'orbit';
+    document.querySelectorAll('.m3d-tool').forEach(b => b.classList.toggle('active', b.dataset.m3dtool === st.tool));
+    syncInvertBtn();
+    m3dRender();
+  };
+
+  window.m3dSetEngine = function (eng, silent) {
+    st.engine = eng === 'webgl2' ? 'webgl2' : 'canvas2d';
+    if ($('m3d-engine')) $('m3d-engine').value = st.engine;
+    if (!silent) m3dRender();
+  };
+
+  window.m3dSwitchSide = function (tab) {
+    if ($('m3d-side-code')) $('m3d-side-code').style.display = tab === 'code' ? 'flex' : 'none';
+    if ($('m3d-side-rig')) $('m3d-side-rig').style.display = tab === 'rig' ? 'flex' : 'none';
+    $('m3d-tab-code')?.classList.toggle('on', tab === 'code');
+    $('m3d-tab-rig')?.classList.toggle('on', tab === 'rig');
+  };
+
+  window.m3dSwitchRibbon = function (tab, btn) {
+    document.querySelectorAll('.m3d-rib-pane').forEach(p => { p.style.display = 'none'; });
+    document.querySelectorAll('.m3d-rib-tab').forEach(b => b.classList.remove('active'));
+    const pane = $('m3d-rib-' + tab);
+    if (pane) pane.style.display = 'flex';
+    if (btn) btn.classList.add('active');
+  };
+
+  window.m3dNewScene = function () {
+    st.mesh = { verts: [], faces: [] };
+    st.objects = [];
+    st.selectedObjIds = [];
+    st.joints = [];
+    st.selectedJointId = null;
+    st.strokes = [];
+    st.undo = [];
+    st.redo = [];
+    if (st.texCanvas) {
+      st.texCanvas.getContext('2d').clearRect(0, 0, st.texCanvas.width, st.texCanvas.height);
+      st.texDirty = true;
+    }
+    st.uvs = [];
+    rebuildTopology();
+    renderJointsList();
+    syncObjectsUI();
+    syncHud();
+    m3dRender();
+    if (window.setStatus) setStatus('Palco 3D limpo! Adicione formas em Objetos & Formas para montar seu modelo.');
+  };
+
+  window.m3dSelectObjFromList = function (id) {
+    const obj = st.objects.find(o => o.id === id);
+    if (!obj) { st.selectedObjIds = []; }
+    else if (obj.groupId) { st.selectedObjIds = st.objects.filter(o => o.groupId === obj.groupId).map(o => o.id); }
+    else { st.selectedObjIds = [obj.id]; }
+    syncObjectsUI();
+    m3dRender();
+  };
+
+  window.m3dGroupSelected = function () {
+    if (st.objects.length < 2) return;
+    let targets = st.objects.filter(o => st.selectedObjIds.includes(o.id));
+    if (targets.length < 2) {
+      const ungrouped = st.objects.filter(o => !o.groupId);
+      targets = ungrouped.length >= 2 ? ungrouped : st.objects;
+    }
+    if (targets.length < 2) {
+      if (window.setStatus) setStatus('Adicione pelo menos 2 objetos (ou use 📦 + Shift) para agrupar.');
+      return;
+    }
+    const gid = 'Grupo ' + (st.nextGroupNum++);
+    targets.forEach(o => { o.groupId = gid; });
+    st.selectedObjIds = targets.map(o => o.id);
+    syncObjectsUI();
+    m3dRender();
+    if (window.setStatus) setStatus(`${targets.length} objetos agrupados em "${gid}".`);
+  };
+
+  window.m3dUngroupSelected = function () {
+    const gids = new Set(st.objects.filter(o => st.selectedObjIds.includes(o.id) && o.groupId).map(o => o.groupId));
+    if (!gids.size) return;
+    st.objects.forEach(o => { if (gids.has(o.groupId)) o.groupId = null; });
+    syncObjectsUI();
+    m3dRender();
+    if (window.setStatus) setStatus('Objetos desagrupados.');
+  };
+
+  window.m3dDeleteSelectedObj = function () {
+    if (!st.selectedObjIds.length) return;
+    const selSet = new Set(st.selectedObjIds);
+    const keep = st.objects.filter(o => !selSet.has(o.id));
+    const newVerts = [], newFaces = [], newObjs = [];
+    for (const o of keep) {
+      const vBase = newVerts.length, fBase = newFaces.length;
+      for (let i = o.vertStart; i < o.vertStart + o.vertCount; i++) newVerts.push([...st.mesh.verts[i]]);
+      for (let i = o.faceStart; i < o.faceStart + o.faceCount; i++) {
+        const f = st.mesh.faces[i];
+        newFaces.push([f[0] - o.vertStart + vBase, f[1] - o.vertStart + vBase, f[2] - o.vertStart + vBase]);
+      }
+      newObjs.push({ ...o, vertStart: vBase, faceStart: fBase });
+    }
+    st.mesh = { verts: newVerts, faces: newFaces };
+    st.objects = newObjs;
+    st.selectedObjIds = newObjs.length ? [newObjs[newObjs.length - 1].id] : [];
+    st.undo = []; st.redo = [];
+    st.uvs = computeAutoUVs(st.mesh.verts);
+    rebuildTopology();
+    syncObjectsUI();
+    syncHud();
+    m3dRender();
+  };
+
+  window.m3dApplyObjTransform = function () {
+    const selObjs = st.objects.filter(o => st.selectedObjIds.includes(o.id));
+    if (!selObjs.length) return;
+    const vis = getSelectedVertIndices();
+    if (!vis.length) return;
+    let cx = 0, cy = 0, cz = 0;
+    for (const vi of vis) { const v = st.mesh.verts[vi]; cx += v[0]; cy += v[1]; cz += v[2]; }
+    cx /= vis.length; cy /= vis.length; cz /= vis.length;
+    const tx = parseFloat($('m3d-bar-px')?.value);
+    const ty = parseFloat($('m3d-bar-py')?.value);
+    const tz = parseFloat($('m3d-bar-pz')?.value);
+    const rx = parseFloat($('m3d-bar-rx')?.value) || 0;
+    const ry = parseFloat($('m3d-bar-ry')?.value) || 0;
+    const rz = parseFloat($('m3d-bar-rz')?.value) || 0;
+    const prim = selObjs[0];
+    const drx = (rx - (prim.rx || 0)) * DEG;
+    const dry = (ry - (prim.ry || 0)) * DEG;
+    const drz = (rz - (prim.rz || 0)) * DEG;
+    const dx = isNaN(tx) ? 0 : tx - cx;
+    const dy = isNaN(ty) ? 0 : ty - cy;
+    const dz = isNaN(tz) ? 0 : tz - cz;
+    const strokeMap = new Map();
+    const cxA = Math.cos(drx), sxA = Math.sin(drx);
+    const cyA = Math.cos(dry), syA = Math.sin(dry);
+    const czA = Math.cos(drz), szA = Math.sin(drz);
+    for (const vi of vis) {
+      const orig = st.mesh.verts[vi];
+      strokeMap.set(vi, [...orig]);
+      let x = orig[0] - cx, y = orig[1] - cy, z = orig[2] - cz;
+      if (drx) { const y1 = y * cxA - z * sxA, z1 = y * sxA + z * cxA; y = y1; z = z1; }
+      if (dry) { const x1 = x * cyA + z * syA, z1 = -x * syA + z * cyA; x = x1; z = z1; }
+      if (drz) { const x1 = x * czA - y * szA, y1 = x * szA + y * czA; x = x1; y = y1; }
+      st.mesh.verts[vi] = [cx + x + dx, cy + y + dy, cz + z + dz];
+    }
+    selObjs.forEach(o => { o.rx = rx; o.ry = ry; o.rz = rz; });
+    pushDeltaStroke(strokeMap);
+    rebuildTopology();
+    syncObjectsUI();
+    m3dRender();
+  };
+
+  window.m3dSetObjColor = function (hex) {
+    st.objects.forEach(o => { if (st.selectedObjIds.includes(o.id)) o.color = hex; });
+    m3dRender();
+  };
+
+  window.m3dSetObjSegs = function (val) {
+    const segs = Math.max(4, Math.min(32, parseInt(val, 10) || 14));
+    const obj = st.objects.find(o => st.selectedObjIds.includes(o.id));
+    if (!obj || !['sphere', 'cube', 'cylinder'].includes(obj.kind)) return;
+    let cx = 0, cy = 0, cz = 0;
+    for (let i = obj.vertStart; i < obj.vertStart + obj.vertCount; i++) {
+      const v = st.mesh.verts[i]; cx += v[0]; cy += v[1]; cz += v[2];
+    }
+    const n = obj.vertCount || 1;
+    cx /= n; cy /= n; cz /= n;
+    const pm = obj.kind === 'sphere' ? primSphere(0.75, segs)
+      : obj.kind === 'cube' ? primCube(1.1, Math.max(2, Math.min(16, segs)))
+      : primCylinder(0.55, 1.3, segs);
+    const rx = (obj.rx || 0) * DEG, ry = (obj.ry || 0) * DEG, rz = (obj.rz || 0) * DEG;
+    const cxA = Math.cos(rx), sxA = Math.sin(rx), cyA = Math.cos(ry), syA = Math.sin(ry), czA = Math.cos(rz), szA = Math.sin(rz);
+    const newVerts = pm.verts.map(v => {
+      let x = v[0], y = v[1], z = v[2];
+      if (rx) { const y1 = y * cxA - z * sxA, z1 = y * sxA + z * cxA; y = y1; z = z1; }
+      if (ry) { const x1 = x * cyA + z * syA, z1 = -x * syA + z * cyA; x = x1; z = z1; }
+      if (rz) { const x1 = x * czA - y * szA, y1 = x * szA + y * czA; x = x1; y = y1; }
+      return [cx + x, cy + y, cz + z];
+    });
+    const outVerts = [], outFaces = [], outObjs = [];
+    for (const o of st.objects) {
+      const vBase = outVerts.length, fBase = outFaces.length;
+      if (o.id === obj.id) {
+        newVerts.forEach(v => outVerts.push(v));
+        pm.faces.forEach(f => outFaces.push([f[0] + vBase, f[1] + vBase, f[2] + vBase]));
+        outObjs.push({ ...o, vertStart: vBase, vertCount: newVerts.length, faceStart: fBase, faceCount: pm.faces.length, segs });
+      } else {
+        for (let i = o.vertStart; i < o.vertStart + o.vertCount; i++) outVerts.push([...st.mesh.verts[i]]);
+        for (let i = o.faceStart; i < o.faceStart + o.faceCount; i++) {
+          const f = st.mesh.faces[i];
+          outFaces.push([f[0] - o.vertStart + vBase, f[1] - o.vertStart + vBase, f[2] - o.vertStart + vBase]);
+        }
+        outObjs.push({ ...o, vertStart: vBase, faceStart: fBase });
+      }
+    }
+    st.mesh = { verts: outVerts, faces: outFaces };
+    st.objects = outObjs;
+    st.undo = []; st.redo = [];
+    st.uvs = computeAutoUVs(st.mesh.verts);
+    rebuildTopology();
+    syncObjectsUI();
+    syncHud();
+    m3dRender();
+  };
+
+  window.m3dLoadPrimitive = function (kind) {
+    const labels = {
+      sphere: 'Esfera', cube: 'Cubo', cylinder: 'Cilindro',
+      bust: 'Dorso', hand: 'Mão', mannequin: 'Boneco',
+    };
+    const defSegs = kind === 'sphere' ? 14 : kind === 'cube' ? 5 : kind === 'cylinder' ? 14 : null;
+    const addMode = !!$('m3d-add-mode')?.checked && st.mesh.verts.length > 0;
+    if (addMode) {
+      const creators = {
+        sphere: () => primSphere(0.75, 14),
+        cube: () => primCube(1.1, 5),
+        cylinder: () => primCylinder(0.55, 1.3, 14),
+        bust: () => primBust(),
+        hand: () => primHand(),
+        mannequin: () => primMannequin(),
+      };
+      const pm = (creators[kind] || creators.sphere)();
+      const n = st.objects.length;
+      const dx = (n % 2 === 1 ? 1 : -1) * Math.min(1.8, Math.ceil(n / 2) * 0.75);
+      appendObjectToScene(pm.verts, pm.faces, `${labels[kind] || 'Forma'} ${st.nextObjNum}`, [dx, 0, 0], { kind, segs: defSegs });
+      if (window.setStatus) setStatus(`"${labels[kind] || 'Forma'}" adicionada ao palco! Use a barra acima para Posição, Rotação, Cor e Polígonos.`);
+      return;
+    }
+    const snippets = {
+      sphere: 'return sphere(0.95, 16);',
+      cube: 'return cube(1.4, 6);',
+      cylinder: 'return cylinder(0.7, 1.6, 16);',
+      bust: 'return bust();',
+      hand: 'return hand();',
+      mannequin: 'return mannequin();',
+    };
+    const code = `// Modelo paramétrico em JS (Ctrl+Enter para atualizar)\n${snippets[kind] || snippets.sphere}`;
+    if ($('m3d-code')) $('m3d-code').value = code;
+    st.code = code;
+    if (kind === 'hand') {
+      st.joints = [
+        { id: 'wrist', name: 'Pulso', parentId: null, x: 0, y: -0.45, z: 0, rx: 0, ry: 0, rz: 0 },
+        { id: 'thumb', name: 'Polegar', parentId: 'wrist', x: -0.52, y: 0.15, z: 0.08, rx: 0, ry: 0, rz: 0 },
+        { id: 'idx', name: 'Indicador', parentId: 'wrist', x: -0.32, y: 0.55, z: 0, rx: 0, ry: 0, rz: 0 },
+        { id: 'mid', name: 'Médio', parentId: 'wrist', x: -0.11, y: 0.60, z: 0, rx: 0, ry: 0, rz: 0 },
+        { id: 'rng', name: 'Anelar', parentId: 'wrist', x: 0.11, y: 0.57, z: 0, rx: 0, ry: 0, rz: 0 },
+        { id: 'pnk', name: 'Mínimo', parentId: 'wrist', x: 0.32, y: 0.50, z: 0, rx: 0, ry: 0, rz: 0 },
+      ];
+      st.selectedJointId = 'wrist';
+    } else if (kind === 'mannequin') {
+      st.joints = [
+        { id: 'pelvis', name: 'Quadril', parentId: null, x: 0, y: -0.25, z: 0, rx: 0, ry: 0, rz: 0 },
+        { id: 'spine', name: 'Coluna', parentId: 'pelvis', x: 0, y: 0.35, z: 0, rx: 0, ry: 0, rz: 0 },
+        { id: 'head', name: 'Cabeça', parentId: 'spine', x: 0, y: 1.0, z: 0, rx: 0, ry: 0, rz: 0 },
+        { id: 'sh_l', name: 'Ombro E', parentId: 'spine', x: -0.52, y: 0.62, z: 0, rx: 0, ry: 0, rz: 0 },
+        { id: 'sh_r', name: 'Ombro D', parentId: 'spine', x: 0.52, y: 0.62, z: 0, rx: 0, ry: 0, rz: 0 },
+        { id: 'leg_l', name: 'Perna E', parentId: 'pelvis', x: -0.22, y: -0.45, z: 0, rx: 0, ry: 0, rz: 0 },
+        { id: 'leg_r', name: 'Perna D', parentId: 'pelvis', x: 0.22, y: -0.45, z: 0, rx: 0, ry: 0, rz: 0 },
+      ];
+      st.selectedJointId = 'pelvis';
+    } else if (kind === 'bust') {
+      st.joints = [
+        { id: 'chest', name: 'Tórax', parentId: null, x: 0, y: -0.35, z: 0, rx: 0, ry: 0, rz: 0 },
+        { id: 'neck', name: 'Pescoço', parentId: 'chest', x: 0, y: 0.18, z: 0, rx: 0, ry: 0, rz: 0 },
+        { id: 'head', name: 'Cabeça', parentId: 'neck', x: 0, y: 0.72, z: 0, rx: 0, ry: 0, rz: 0 },
+      ];
+      st.selectedJointId = 'chest';
+    }
+    renderJointsList();
+    window.m3dRunCode(labels[kind] || 'Modelo', { kind, segs: kind === 'sphere' ? 16 : kind === 'cube' ? 6 : kind === 'cylinder' ? 16 : null });
+  };
+
+  window.m3dRunCode = function (label, meta) {
+    const code = $('m3d-code')?.value || st.code;
+    st.code = code;
+    const errEl = $('m3d-code-err');
+    if (errEl) errEl.textContent = '';
+    try {
+      const fn = new Function('sphere', 'cube', 'cylinder', 'bust', 'hand', 'mannequin', 'merge', 'move', 'scale', code);
+      const res = fn(primSphere, primCube, primCylinder, primBust, primHand, primMannequin, primMerge, primMove, primScale);
+      if (!res || !Array.isArray(res.verts) || !Array.isArray(res.faces)) {
+        throw new Error('O script deve retornar { verts, faces } (ex: return sphere(1, 16);).');
+      }
+      setMesh(res, true, typeof label === 'string' ? label : 'Modelo JS', meta || null);
+    } catch (e) {
+      if (errEl) errEl.textContent = 'Erro: ' + e.message;
+    }
+  };
+
+  function renderJointsList() {
+    const list = $('m3d-joints-list');
+    if (!list) return;
+    list.innerHTML = '';
+    st.joints.forEach(j => {
+      const row = document.createElement('div');
+      row.className = 'm3d-j-item' + (j.id === st.selectedJointId ? ' on' : '');
+      const nm = document.createElement('span');
+      nm.style.flex = '1';
+      nm.textContent = `${j.name} (${j.x.toFixed(2)}, ${j.y.toFixed(2)}, ${j.z.toFixed(2)})`;
+      const del = document.createElement('button');
+      del.className = 'ed-layer-btn'; del.textContent = '✕';
+      del.onclick = e => { e.stopPropagation(); st.joints = st.joints.filter(x => x.id !== j.id); if (st.selectedJointId === j.id) st.selectedJointId = null; renderJointsList(); m3dRender(); };
+      row.onclick = () => { st.selectedJointId = j.id; renderJointsList(); m3dRender(); };
+      row.append(nm, del);
+      list.appendChild(row);
+    });
+    const sel = st.joints.find(j => j.id === st.selectedJointId);
+    if ($('m3d-joint-pose')) $('m3d-joint-pose').style.display = sel ? 'block' : 'none';
+    if (sel) {
+      if ($('m3d-j-name')) $('m3d-j-name').textContent = sel.name;
+      if ($('m3d-j-rx')) $('m3d-j-rx').value = String(sel.rx || 0);
+      if ($('m3d-j-ry')) $('m3d-j-ry').value = String(sel.ry || 0);
+      if ($('m3d-j-rz')) $('m3d-j-rz').value = String(sel.rz || 0);
+    }
+  }
+
+  function addJointAt(x, y, z) {
+    const id = 'j' + (st.joints.length + 1) + '_' + Math.random().toString(36).slice(2, 5);
+    st.joints.push({ id, name: 'Junta ' + (st.joints.length + 1), parentId: st.selectedJointId, x, y, z, rx: 0, ry: 0, rz: 0 });
+    st.selectedJointId = id;
+    renderJointsList();
+    m3dRender();
+  }
+
+  window.m3dAddJointAuto = () => addJointAt(0, 0, 0);
+  window.m3dClearJoints = () => { st.joints = []; st.selectedJointId = null; renderJointsList(); m3dRender(); };
+  window.m3dPoseJoint = function (axis, val) {
+    const sel = st.joints.find(j => j.id === st.selectedJointId);
+    if (!sel) return;
+    sel[axis] = Number(val) || 0;
+    m3dRender();
+  };
+
+  function dlText(name, content, mime) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([content], { type: mime || 'text/plain' }));
+    a.download = name;
+    a.click();
+  }
+
+  window.m3dExportObj = function () {
+    const V = getDeformedVerts();
+    const lines = ['# BiazziTech Studio 3D'];
+    V.forEach(v => lines.push(`v ${v[0].toFixed(4)} ${v[1].toFixed(4)} ${v[2].toFixed(4)}`));
+    st.mesh.faces.forEach(f => lines.push(`f ${f[0] + 1} ${f[1] + 1} ${f[2] + 1}`));
+    dlText('modelo.obj', lines.join('\n'));
+  };
+
+  window.m3dExportStl = function () {
+    const V = getDeformedVerts();
+    const lines = ['solid biazzitech'];
+    st.mesh.faces.forEach(([ia, ib, ic]) => {
+      const a = V[ia], b = V[ib], c = V[ic];
+      const n = vNorm(vCross(vSub(b, a), vSub(c, a)));
+      lines.push(`facet normal ${n[0].toFixed(5)} ${n[1].toFixed(5)} ${n[2].toFixed(5)}`, '  outer loop',
+        `    vertex ${a[0].toFixed(5)} ${a[1].toFixed(5)} ${a[2].toFixed(5)}`,
+        `    vertex ${b[0].toFixed(5)} ${b[1].toFixed(5)} ${b[2].toFixed(5)}`,
+        `    vertex ${c[0].toFixed(5)} ${c[1].toFixed(5)} ${c[2].toFixed(5)}`,
+        '  endloop', 'endfacet');
+    });
+    lines.push('endsolid biazzitech');
+    dlText('modelo.stl', lines.join('\n'));
+  };
+
+  function paintUVAt(hit, erase) {
+    if (!hit || !hit.bary) return;
+    const tc = ensureTexCanvas();
+    const ctx = tc.getContext('2d');
+    const [ia, ib, ic] = st.mesh.faces[hit.faceIdx];
+    const ua = st.uvs[ia] || [0, 0], ub = st.uvs[ib] || [0, 0], uc = st.uvs[ic] || [0, 0];
+    const [b0, b1, b2] = hit.bary;
+    const u = Math.max(0, Math.min(1, ua[0] * b0 + ub[0] * b1 + uc[0] * b2));
+    const v = Math.max(0, Math.min(1, ua[1] * b0 + ub[1] * b1 + uc[1] * b2));
+    const rPx = Math.max(4, Math.round(parseFloat($('m3d-rad')?.value || '0.45') * 34));
+    const col = $('m3d-paint-col')?.value || '#111111';
+    const stamp = (uu, vv) => {
+      const px = uu * tc.width, py = vv * tc.height;
+      ctx.save();
+      if (erase) ctx.globalCompositeOperation = 'destination-out';
+      ctx.fillStyle = col;
+      ctx.beginPath();
+      ctx.arc(px, py, rPx, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    };
+    stamp(u, v);
+    if ($('m3d-sym')?.checked) {
+      const symU = (1.5 - u) % 1;
+      stamp(symU < 0 ? symU + 1 : symU, v);
+    }
+    st.texDirty = true;
+  }
+
+  window.m3dSetPaintMode = function (mode) {
+    st.paintMode = mode === 'uv' ? 'uv' : 'strokes';
+    if (st.paintMode === 'uv' && !st.multiView && st.engine !== 'webgl2') {
+      m3dSetEngine('webgl2', false);
+      if (window.setStatus) setStatus('Textura UV ativada com motor WebGL2.');
+    }
+  };
+
+  window.m3dClearPaint = function () {
+    st.strokes = [];
+    if (st.texCanvas) {
+      st.texCanvas.getContext('2d').clearRect(0, 0, st.texCanvas.width, st.texCanvas.height);
+      st.texDirty = true;
+    }
+    m3dRender();
+    if (window.setStatus) setStatus('Pintura e traços 3D limpos.');
+  };
+
+  window.m3dExportTexture = function () {
+    const tc = ensureTexCanvas();
+    const a = document.createElement('a');
+    a.href = tc.toDataURL('image/png');
+    a.download = 'textura_3d.png';
+    a.click();
+  };
+
+  window.m3dSaveProject = function () {
+    dlText('modelo.bt3d', JSON.stringify({
+      mesh: st.mesh,
+      objects: st.objects,
+      joints: st.joints,
+      code: st.code,
+      strokes: st.strokes,
+      texDataUrl: st.texCanvas ? st.texCanvas.toDataURL('image/png') : ''
+    }), 'application/json');
+  };
+
+  window.m3dLoadProject = function (input) {
+    const f = input.files && input.files[0];
+    if (!f) return;
+    const r = new FileReader();
+    r.onload = () => {
+      try {
+        const d = JSON.parse(r.result);
+        if (d.code && $('m3d-code')) { $('m3d-code').value = d.code; st.code = d.code; }
+        st.joints = Array.isArray(d.joints) ? d.joints : [];
+        st.strokes = Array.isArray(d.strokes) ? d.strokes : [];
+        if (d.texDataUrl) {
+          const im = new Image();
+          im.onload = () => {
+            const tc = ensureTexCanvas();
+            tc.getContext('2d').clearRect(0, 0, tc.width, tc.height);
+            tc.getContext('2d').drawImage(im, 0, 0, tc.width, tc.height);
+            st.texDirty = true;
+            m3dRender();
+          };
+          im.src = d.texDataUrl;
+        }
+        if (d.mesh && d.mesh.verts) {
+          setMesh(d.mesh, true, f.name.replace(/\.(bt3d|json)$/i, ''));
+          if (Array.isArray(d.objects) && d.objects.length) {
+            st.objects = d.objects;
+            st.selectedObjIds = [d.objects[0].id];
+            syncObjectsUI();
+            m3dRender();
+          }
+        }
+        renderJointsList();
+      } catch (e) { alert('Arquivo .bt3d inválido.'); }
+    };
+    r.readAsText(f);
+    input.value = '';
+  };
+
+  function normalizeImportedMesh(verts, faces) {
+    if (!verts.length || !faces.length) return { verts, faces };
+    let minX = Infinity, minY = Infinity, minZ = Infinity;
+    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    for (const v of verts) {
+      if (v[0] < minX) minX = v[0]; if (v[0] > maxX) maxX = v[0];
+      if (v[1] < minY) minY = v[1]; if (v[1] > maxY) maxY = v[1];
+      if (v[2] < minZ) minZ = v[2]; if (v[2] > maxZ) maxZ = v[2];
+    }
+    const cx = (minX + maxX) * 0.5, cy = (minY + maxY) * 0.5, cz = (minZ + maxZ) * 0.5;
+    const span = Math.max(maxX - minX, maxY - minY, maxZ - minZ) || 1;
+    const sc = 2.2 / span;
+    const nv = verts.map(v => [(v[0] - cx) * sc, (v[1] - cy) * sc, (v[2] - cz) * sc]);
+    return { verts: nv, faces };
+  }
+
+  function parseOBJ(txt) {
+    const verts = [], faces = [];
+    txt.split(/\r?\n/).forEach(line => {
+      const s = line.trim();
+      if (!s || s.startsWith('#')) return;
+      const parts = s.split(/\s+/);
+      if (parts[0] === 'v' && parts.length >= 4) {
+        verts.push([parseFloat(parts[1]) || 0, parseFloat(parts[2]) || 0, parseFloat(parts[3]) || 0]);
+      } else if (parts[0] === 'f' && parts.length >= 4) {
+        const idx = parts.slice(1).map(tok => {
+          const n = parseInt(tok.split('/')[0], 10);
+          return n < 0 ? verts.length + n : n - 1;
+        }).filter(n => n >= 0 && n < verts.length);
+        for (let i = 1; i + 1 < idx.length; i++) faces.push([idx[0], idx[i], idx[i + 1]]);
+      }
+    });
+    return normalizeImportedMesh(verts, faces);
+  }
+
+  function parseSTL(buf) {
+    const u8 = new Uint8Array(buf);
+    const head = new TextDecoder().decode(u8.slice(0, Math.min(256, u8.length))).trimStart();
+    const isAscii = head.startsWith('solid') && new TextDecoder().decode(u8.slice(0, Math.min(2048, u8.length))).includes('facet');
+    const rawVerts = [], rawFaces = [];
+    if (isAscii) {
+      const txt = new TextDecoder().decode(u8);
+      const rx = /vertex\s+([-+0-9.eE]+)\s+([-+0-9.eE]+)\s+([-+0-9.eE]+)/g;
+      let m;
+      while ((m = rx.exec(txt)) !== null) {
+        rawVerts.push([parseFloat(m[1]) || 0, parseFloat(m[2]) || 0, parseFloat(m[3]) || 0]);
+      }
+      for (let i = 0; i + 2 < rawVerts.length; i += 3) rawFaces.push([i, i + 1, i + 2]);
+    } else if (buf.byteLength >= 84) {
+      const dv = new DataView(buf);
+      const count = dv.getUint32(80, true);
+      const maxTris = Math.min(count, Math.floor((buf.byteLength - 84) / 50));
+      for (let t = 0; t < maxTris; t++) {
+        const off = 84 + t * 50 + 12;
+        const base = rawVerts.length;
+        for (let k = 0; k < 3; k++) {
+          const vo = off + k * 12;
+          // STL costuma usar Z-up; convertemos Z->Y para alinhar no palco
+          const x = dv.getFloat32(vo, true), y = dv.getFloat32(vo + 4, true), z = dv.getFloat32(vo + 8, true);
+          rawVerts.push([x, z, -y]);
+        }
+        rawFaces.push([base, base + 1, base + 2]);
+      }
+    }
+    const welded = weldMesh(rawVerts, rawFaces);
+    return normalizeImportedMesh(welded.verts, welded.faces);
+  }
+
+  window.m3dImportMeshFile = function (input) {
+    const f = input.files && input.files[0];
+    if (!f) return;
+    const ext = f.name.split('.').pop().toLowerCase();
+    const r = new FileReader();
+    r.onload = () => {
+      try {
+        const mesh = ext === 'obj' ? parseOBJ(r.result) : parseSTL(r.result);
+        if (!mesh.verts.length || !mesh.faces.length) {
+          alert('Nenhuma geometria válida encontrada no arquivo.');
+          return;
+        }
+        if ($('m3d-add-mode')?.checked && st.mesh.verts.length > 0) {
+          appendObjectToScene(mesh.verts, mesh.faces, f.name);
+        } else {
+          st.strokes = [];
+          st.joints = [];
+          setMesh(mesh, true, f.name);
+          renderJointsList();
+        }
+        if (window.setStatus) setStatus(`Importado ${f.name}: ${mesh.verts.length} vértices, ${mesh.faces.length} faces.`);
+      } catch (e) {
+        alert('Erro ao importar malha: ' + e.message);
+      }
+    };
+    if (ext === 'obj') r.readAsText(f);
+    else r.readAsArrayBuffer(f);
+    input.value = '';
+  };
+
+  function buildMultiGrid() {
+    const grid = $('m3d-multi-grid');
+    if (!grid) return;
+    grid.innerHTML = '';
+    let anyClosed = false;
+    st.views.forEach(v => {
+      if (v.closed) { anyClosed = true; return; }
+      const pane = document.createElement('div');
+      pane.className = 'm3d-pane';
+      const head = document.createElement('div');
+      head.className = 'm3d-pane-head';
+      const title = document.createElement('strong');
+      title.textContent = v.flipped && v.altLabel ? v.altLabel : v.label;
+      title.style.flex = '1';
+      if (v.altLabel) {
+        const flipBtn = document.createElement('button');
+        flipBtn.className = 'mini-btn' + (v.flipped ? ' on' : '');
+        flipBtn.style.cssText = 'padding:1px 5px;font-size:10.5px';
+        flipBtn.textContent = v.id === 'front' ? (v.flipped ? '⇄ Frente' : '⇄ Costas') : (v.id === 'side' ? (v.flipped ? '⇄ Dir' : '⇄ Esq') : (v.flipped ? '⇄ Sup' : '⇄ Inf'));
+        flipBtn.title = 'Alternar lado oposto desta visão';
+        flipBtn.onclick = () => {
+          v.flipped = !v.flipped;
+          if (v.id === 'front') v.yaw = v.flipped ? 180 : 0;
+          else if (v.id === 'side') v.yaw = v.flipped ? -90 : 90;
+          else if (v.id === 'top') v.pitch = v.flipped ? -89 : 89;
+          buildMultiGrid();
+          m3dRender();
+        };
+        head.append(title, flipBtn);
+      } else {
+        head.appendChild(title);
+      }
+      const refLbl = document.createElement('label');
+      refLbl.className = 'mini-btn';
+      refLbl.style.cssText = 'cursor:pointer;padding:1px 5px;font-size:10.5px';
+      refLbl.title = 'Carregar imagem 2D de referência não-tangível atrás do modelo';
+      refLbl.textContent = '📷 Ref 2D';
+      const refInp = document.createElement('input');
+      refInp.type = 'file'; refInp.accept = 'image/*'; refInp.style.display = 'none';
+      refInp.onchange = () => {
+        const f = refInp.files && refInp.files[0];
+        if (!f) return;
+        const r = new FileReader();
+        r.onload = () => { v.refUrl = r.result; buildMultiGrid(); m3dRender(); };
+        r.readAsDataURL(f);
+      };
+      refLbl.appendChild(refInp);
+      const cls = document.createElement('button');
+      cls.className = 'ed-layer-btn'; cls.textContent = '✕'; cls.title = 'Fechar esta visão';
+      cls.onclick = () => { v.closed = true; buildMultiGrid(); m3dRender(); };
+      head.append(refLbl);
+      const zmOut = document.createElement('button');
+      zmOut.className = 'ed-layer-btn'; zmOut.textContent = '−'; zmOut.title = 'Afastar zoom';
+      zmOut.onclick = () => { v.dist = Math.min(12, +(v.dist * 1.15).toFixed(2)); m3dRender(); };
+      const zmIn = document.createElement('button');
+      zmIn.className = 'ed-layer-btn'; zmIn.textContent = '+'; zmIn.title = 'Aproximar zoom';
+      zmIn.onclick = () => { v.dist = Math.max(1.2, +(v.dist * 0.87).toFixed(2)); m3dRender(); };
+      const zmRst = document.createElement('button');
+      zmRst.className = 'ed-layer-btn'; zmRst.textContent = '1:1'; zmRst.title = 'Resetar zoom';
+      zmRst.onclick = () => { v.dist = v.id === 'iso' ? 4.4 : 4.2; m3dRender(); };
+      const popBtn = document.createElement('button');
+      popBtn.className = 'ed-layer-btn'; popBtn.textContent = '🗗'; popBtn.title = 'Abrir esta vista em nova janela para edição detalhada';
+      popBtn.onclick = () => openViewPopup(v);
+      head.append(zmOut, zmIn, zmRst, popBtn);
+      if (v.refUrl) {
+        const op = document.createElement('input');
+        op.type = 'range'; op.min = '0.1'; op.max = '0.9'; op.step = '0.05'; op.value = String(v.refOp || 0.45);
+        op.style.width = '42px'; op.title = 'Opacidade da referência 2D';
+        op.oninput = () => { v.refOp = parseFloat(op.value); const im = $('m3d-pane-ref-' + v.id); if (im) im.style.opacity = String(v.refOp); };
+        const clr = document.createElement('button');
+        clr.className = 'ed-layer-btn'; clr.textContent = '🗑'; clr.title = 'Remover referência 2D';
+        clr.onclick = () => { v.refUrl = ''; buildMultiGrid(); m3dRender(); };
+        head.append(op, clr);
+      }
+      head.appendChild(cls);
+
+      const body = document.createElement('div');
+      body.className = 'm3d-pane-body';
+      body.id = 'm3d-pane-body-' + v.id;
+      if (v.refUrl) {
+        const im = document.createElement('img');
+        im.className = 'm3d-ref-img';
+        im.id = 'm3d-pane-ref-' + v.id;
+        im.src = v.refUrl;
+        im.style.opacity = String(v.refOp || 0.45);
+        body.appendChild(im);
+      }
+      const cv = document.createElement('canvas'); cv.id = 'm3d-pane-cv-' + v.id;
+      const ov = document.createElement('canvas'); ov.id = 'm3d-pane-ov-' + v.id; ov.style.pointerEvents = 'none';
+      body.append(cv, ov);
+      bindCanvasInteractions(body, () => v, () => v.id === 'free');
+      pane.append(head, body);
+      grid.appendChild(pane);
+    });
+    if ($('m3d-restore-views-btn')) $('m3d-restore-views-btn').style.display = (st.multiView && anyClosed) ? '' : 'none';
+  }
+
+  function openViewPopup(v) {
+    const existing = st.popups.get(v.id);
+    if (existing && existing.win && !existing.win.closed) { existing.win.focus(); return; }
+    const win = window.open('', 'm3d_view_' + v.id, 'width=760,height=640,resizable=yes');
+    if (!win) { alert('Permita popups para abrir a vista em nova janela.'); return; }
+    const lbl = v.flipped && v.altLabel ? v.altLabel : v.label;
+    win.document.open();
+    win.document.write(`<!DOCTYPE html><html><head><title>Modelador 3D — ${lbl}</title><style>
+      html,body{margin:0;height:100%;background:#141820;color:#e6edf3;font-family:system-ui,sans-serif;display:flex;flex-direction:column;overflow:hidden}
+      .bar{display:flex;align-items:center;gap:6px;padding:6px 10px;background:#1b212c;border-bottom:1px solid #30363d;font-size:12px}
+      button{background:#21262d;color:#e6edf3;border:1px solid #30363d;border-radius:4px;padding:3px 8px;cursor:pointer;font-size:11.5px}
+      button:hover{border-color:#f59e0b}
+      .stage{position:relative;flex:1;overflow:hidden;cursor:crosshair}
+      .stage img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none;z-index:1}
+      .stage canvas{position:absolute;inset:0;width:100%;height:100%;display:block;z-index:2}
+      .stage .ov{z-index:4;pointer-events:none}
+    </style></head><body>
+      <div class="bar"><strong style="flex:1">${lbl} (Edição Sincronizada)</strong>
+        <button id="zm-out" title="Afastar">− Zoom</button>
+        <button id="zm-in" title="Aproximar">+ Zoom</button>
+        <button id="zm-rst" title="Resetar zoom">1:1</button>
+      </div>
+      <div class="stage" id="pop-stage">
+        ${v.refUrl ? `<img src="${v.refUrl}" style="opacity:${v.refOp || 0.45}">` : ''}
+        <canvas id="pop-cv"></canvas>
+        <canvas id="pop-ov" class="ov"></canvas>
+      </div></body></html>`);
+    win.document.close();
+    const body = win.document.getElementById('pop-stage');
+    const cv = win.document.getElementById('pop-cv');
+    const ov = win.document.getElementById('pop-ov');
+    win.document.getElementById('zm-out').onclick = () => { v.dist = Math.min(12, +(v.dist * 1.15).toFixed(2)); m3dRender(); };
+    win.document.getElementById('zm-in').onclick = () => { v.dist = Math.max(1.2, +(v.dist * 0.87).toFixed(2)); m3dRender(); };
+    win.document.getElementById('zm-rst').onclick = () => { v.dist = v.id === 'iso' ? 4.4 : 4.2; m3dRender(); };
+    bindCanvasInteractions(body, () => v, () => v.id === 'free');
+    st.popups.set(v.id, { win, body, cv, ov, view: v });
+    win.addEventListener('resize', () => m3dRender());
+    win.addEventListener('beforeunload', () => st.popups.delete(v.id));
+    setTimeout(() => m3dRender(), 40);
+  }
+
+  window.m3dToggleMultiView = function () {
+    st.multiView = !st.multiView;
+    if ($('m3d-single-wrap')) $('m3d-single-wrap').style.display = st.multiView ? 'none' : 'block';
+    if ($('m3d-multi-grid')) $('m3d-multi-grid').style.display = st.multiView ? 'grid' : 'none';
+    if ($('m3d-views-btn')) $('m3d-views-btn').textContent = st.multiView ? '⬜ 1 Vista (Livre)' : '⊞ 5 Vistas';
+    if (st.multiView) buildMultiGrid();
+    else if ($('m3d-restore-views-btn')) $('m3d-restore-views-btn').style.display = 'none';
+    requestAnimationFrame(() => m3dRender());
+  };
+
+  window.m3dRestoreAllViews = function () {
+    st.views.forEach(v => { v.closed = false; });
+    if (st.multiView) buildMultiGrid();
+    requestAnimationFrame(() => m3dRender());
+  };
+
+  window.m3dSendToGuide3D = function () {
+    const modelData = { verts: getDeformedVerts().map(v => [...v]), faces: st.mesh.faces.map(f => [...f]), joints: st.joints.map(j => ({ ...j })) };
+    window.btCustomMesh3D = modelData;
+    if (window.EdGuide3DModels && window.EdGuide3DModels.register) {
+      const id = 'custom_sculpt_' + Date.now().toString(36);
+      window.EdGuide3DModels.register({
+        id,
+        name: 'Escultura Custom (' + modelData.verts.length + 'v)',
+        type: 'bust',
+        build: () => [],
+      });
+    }
+    if (window.setStatus) setStatus('Modelo 3D registrado para as ferramentas! Você também pode salvar em .bt3d / .OBJ / .STL.');
+  };
+
+  window.m3dInitOnce = function () {
+    if (st.inited) { m3dRender(); return; }
+    st.inited = true;
+    st.engine = window.btGetDefault3DEngine ? window.btGetDefault3DEngine() : 'canvas2d';
+    if ($('m3d-engine')) $('m3d-engine').value = st.engine;
+    if ($('m3d-code')) $('m3d-code').value = st.code;
+    bindEvents();
+    window.m3dLoadPrimitive('sphere');
+    renderJointsList();
+  };
+})();

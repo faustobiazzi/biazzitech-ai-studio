@@ -15,6 +15,21 @@ Estúdio de IA para quem cria jogos e histórias: código (Godot 4 / GDScript, L
 
 ![Chat](docs/img/01-chat.png)
 
+> ### Novidades da 1.8.0 — Modelador 3D, Guia 3D, Rig 2D e Seleção
+> 📖 **[Leia o Manual Ilustrado das Novidades (com screenshots)](docs/MANUAL_3D_E_EDICAO.md)**
+> - **🗿 Modelador 3D completo (Ribbon + Multi-objetos + 5 Vistas):**
+>   - **Ribbon categorizada** (*Arquivo*, *Objetos & Formas*, *Malha & Simetria*, *Vistas & Motor*) com **`📄 Novo (Limpar Palco)`**, **adicionar múltiplos objetos**, **`📦 Sel./Mover`** (`Shift+clique`, `Alt` escala, `Ctrl` gira) e **`🔗 Agrupar` / `🔓 Desagrupar`**.
+>   - **Barra de apoio do objeto:** edição numérica de **Posição (`X, Y, Z`)**, **Orientação (`Rot X/Y/Z`)**, **Cor de exibição por peça**, contagem de **polígonos** e **Segmentos (`Seg.`)** paramétricos.
+>   - **5 Vistas simultâneas** (*Frontal/Costas*, *Lateral E/D*, *Superior/Inferior*, *Isométrica*, *Livre*), **camada de Referência 2D** por vista, **zoom** e **janela destacada**; layout **mobile** com gavetas flutuantes.
+>   - **Botão direito inteligente:** remove juntas do Rig direto no ponto, inverte comandos (**Clay +/−**, **Pintura/Borracha**) e troca ferramentas sem sair do canvas; importação/exportação **`.OBJ`**, **`.STL`** (ASCII/Binário) e **`.bt3d`**.
+> - **💡 Guia 3D integrada (Editor de Imagens e Animação / Vídeo):**
+>   - **🖌️ Rascunhar no 3D** usando as ferramentas 2D (Lápis/Pincel, Borracha, Cor e Tamanho) direto sobre o modelo; importação de **`.OBJ/.STL/.bt3d`** nas Guias 3D.
+>   - **Referência por padrão (não exportada)** com opção **`Exportar na cena`** e botão **`→ Camada`** para converter a vista 3D em camada 2D editável.
+> - **🎬 Animação / Vídeo & 🎨 Editor de Imagens:**
+>   - **⇄ Inverter Seleção (`Ctrl+Shift+I`)** nos dois editores (com ferramenta **`⬚ Seleção`** adicionada ao Editor de Vídeo) e template **`🖐 Mão Articulada (5 dedos)`** no Wizard de Rig 2D.
+>
+> ![Modelador 3D](docs/img/14-modelador-3d.png)
+
 > ### Novidades da 1.4.0
 > - **📁 Projetos & Story IDE**: gerenciador de projetos/universos com explorador lateral de arquivos, notas de lore vinculadas e projeto de exemplo.
 > - **📝 Editor de Texto (`.DOCX`, `.PDF` e `.MD`)**: faixa de opções (Ribbon), tabelas com quebra automática de página, seções **Retrato/Paisagem**, imagens com quebra de texto estilo Word, importação de **`.PDF` com detecção de tabelas (linhas e colunas)** e visor lado a lado, e suporte a **`.MD` (Markdown)** (abrir e exportar).

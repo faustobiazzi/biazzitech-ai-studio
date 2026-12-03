@@ -89,23 +89,28 @@ function switchTab(name, btn) {
 function switchEditorTab(sub) {
   const isDoc = sub === 'doc';
   const isVid = sub === 'video';
-  const isImg = !isDoc && !isVid;
+  const is3d = sub === 'model3d';
+  const isImg = !isDoc && !isVid && !is3d;
   const pImg = document.getElementById('ed-pane-image');
   const pDoc = document.getElementById('ed-pane-doc');
   const pVid = document.getElementById('ed-pane-video');
+  const p3d = document.getElementById('ed-pane-model3d');
   if (pImg) { pImg.style.display = isImg ? '' : 'none'; pImg.classList.toggle('active', isImg); }
   if (pDoc) { pDoc.style.display = isDoc ? '' : 'none'; pDoc.classList.toggle('active', isDoc); }
   if (pVid) { pVid.style.display = isVid ? '' : 'none'; pVid.classList.toggle('active', isVid); }
+  if (p3d) { p3d.style.display = is3d ? '' : 'none'; p3d.classList.toggle('active', is3d); }
   const mobToolsBtn = document.getElementById('mob-btn-tools');
   if (mobToolsBtn) mobToolsBtn.style.display = isDoc ? 'none' : '';
   const mobLayersBtn = document.getElementById('mob-btn-layers');
-  if (mobLayersBtn) mobLayersBtn.textContent = isDoc ? '📚 Painel' : (isVid ? '📦 Assets' : '📚 Camadas');
+  if (mobLayersBtn) mobLayersBtn.textContent = isDoc ? '📚 Painel' : (isVid ? '📦 Assets' : (is3d ? '🦴 Código/Rig' : '📚 Camadas'));
   if (window.btCloseMobPanes) btCloseMobPanes();
   document.getElementById('ed-tab-image')?.classList.toggle('on', isImg);
   document.getElementById('ed-tab-doc')?.classList.toggle('on', isDoc);
   document.getElementById('ed-tab-video')?.classList.toggle('on', isVid);
+  document.getElementById('ed-tab-model3d')?.classList.toggle('on', is3d);
   if (isDoc && window.docInitOnce) docInitOnce();
   if (isVid && window.vidInitOnce) vidInitOnce();
+  if (is3d && window.m3dInitOnce) m3dInitOnce();
   if (isImg && window.edInitOnce) edInitOnce();
 }
 
@@ -2925,6 +2930,8 @@ async function loadMe() {
   if (vis.image) loadGallery(false);
   if (vis.config) {
     loadProviders(true);
+    const engSel = document.getElementById('cfg-3d-engine');
+    if (engSel) engSel.value = btGetDefault3DEngine();
     fetch('/api/config/console-log').then(r => r.json()).then(d => {
       const cb = document.getElementById('cfg-net-log');
       if (cb && d && d.ok) cb.checked = !!d.monitor_network;
@@ -3399,6 +3406,17 @@ async function installApp() {
   const b = document.getElementById('btn-install');
   if (b) b.style.display = 'none';
 }
+
+window.btGetDefault3DEngine = function () {
+  try { return localStorage.getItem('bt_3d_engine') === 'webgl2' ? 'webgl2' : 'canvas2d'; } catch (e) { return 'canvas2d'; }
+};
+
+window.btSaveDefault3DEngine = function (val) {
+  const v = val === 'webgl2' ? 'webgl2' : 'canvas2d';
+  try { localStorage.setItem('bt_3d_engine', v); } catch (e) {}
+  if (window.m3dSetEngine) m3dSetEngine(v, true);
+  if (window.setStatus) setStatus(`Motor 3D padrão definido: ${v === 'webgl2' ? 'WebGL2 (GPU MatCap)' : 'Canvas 2D (Universal)'}.`);
+};
 
 window.toggleConsoleNetLog = async function (enabled) {
   try {

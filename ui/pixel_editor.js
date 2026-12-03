@@ -29,6 +29,7 @@
     shapeStart: null,
     selection: null,
     polySelection: null,
+    selInverted: false,
     lassoPts: [],
     freePts: [],
     polyPts: [],
@@ -409,6 +410,9 @@
     bar.style.display = 'flex';
     const sc = l.guide3d;
     const focus = sc.editFocus || 'object';
+    if ($('g3d-sketch-btn')) $('g3d-sketch-btn').classList.toggle('on', !!sc.sketchMode);
+    if ($('g3d-sketch-clr')) $('g3d-sketch-clr').style.display = sc.sketchMode ? '' : 'none';
+    if ($('g3d-exportable')) $('g3d-exportable').checked = !!l.exportable;
     ['object', 'light', 'camera'].forEach(k => {
       const p = $('g3d-pane-' + k);
       if (p) p.style.display = (k === focus) ? 'flex' : 'none';
@@ -552,6 +556,62 @@
     if (btn) btn.textContent = hide ? '▸' : '▾';
   };
 
+  window.edG3dImportMesh = function (input) {
+    const file = input.files && input.files[0];
+    if (!file || !window.EdGuide3D || !window.EdGuide3D.parseMeshFile) return;
+    window.EdGuide3D.parseMeshFile(file, (err, meshData) => {
+      if (err || !meshData) { alert('Erro ao importar modelo 3D: ' + (err ? err.message : 'formato inválido')); return; }
+      pushUndo();
+      if (!curLayer()?.isGuide3D && state.activeLayer > 0) state.lastNormalLayer = state.activeLayer;
+      let idx = state.layers.findIndex(x => x.isGuide3D);
+      if (idx < 0) {
+        const g = createLayer('💡🦴 Guia 3D', state.w, state.h);
+        g.isRef = true;
+        g.isGuide3D = true;
+        g.exportable = false;
+        g.opacity = 0.85;
+        g.guide3d = window.EdGuide3D.createDefaultScene();
+        g.guide3d.objects = [];
+        state.layers.unshift(g);
+        if (state.lastNormalLayer != null) state.lastNormalLayer += 1;
+        idx = 0;
+      }
+      const gl = state.layers[idx];
+      const obj = window.EdGuide3D.makeCustomMeshObj(file.name.replace(/\.(obj|stl|bt3d|json)$/i, ''), meshData);
+      gl.guide3d.objects.push(obj);
+      gl.guide3d.selectedObjId = obj.id;
+      gl.guide3d.editFocus = 'object';
+      state.activeLayer = idx;
+      renderLayersList();
+      renderAll();
+      if (window.setStatus) setStatus(`📥 Modelo "${file.name}" importado na Guia 3D (apenas referência por padrão; marque "Exportar na cena" se desejar exportar).`);
+    });
+    input.value = '';
+  };
+
+  window.edG3dToggleExportable = function (val) {
+    const l = getGuide3DLayer();
+    if (!l) return;
+    l.exportable = !!val;
+    l.isRef = !l.exportable;
+    renderLayersList();
+    renderAll();
+    if (window.setStatus) setStatus(l.exportable ? '✅ Guia 3D marcada como Exportável (sairá na imagem final).' : '💡 Guia 3D voltou para modo Referência (não será exportada).');
+  };
+
+  window.edG3dBakeToLayer = function () {
+    const l = getGuide3DLayer();
+    if (!l || !l.guide3d || !window.EdGuide3D) return;
+    pushUndo();
+    const nl = createLayer('🎨 3D na Cena', state.w, state.h);
+    window.EdGuide3D.render(nl.ctx, l.guide3d, state.w, state.h, { hideHandles: true });
+    state.layers.splice(state.activeLayer + 1, 0, nl);
+    state.activeLayer = state.activeLayer + 1;
+    renderLayersList();
+    renderAll();
+    if (window.setStatus) setStatus('🖼️ Modelo 3D convertido em camada de desenho editável na cena!');
+  };
+
   window.edCloseGuide3D = function () {
     let target = state.lastNormalLayer;
     if (target == null || !state.layers[target] || state.layers[target].isGuide3D) {
@@ -568,6 +628,22 @@
     if (!l || !l.guide3d) return;
     l.guide3d.editFocus = focus || 'object';
     syncGuide3DBar();
+  };
+  window.edG3dToggleSketch = function () {
+    const l = getGuide3DLayer();
+    if (!l || !l.guide3d) return;
+    l.guide3d.sketchMode = !l.guide3d.sketchMode;
+    syncGuide3DBar();
+    if (window.setStatus) {
+      setStatus(l.guide3d.sketchMode ? 'Modo Rascunhar no 3D ativo: use Lápis/Pincel/Borracha, Cor e Tamanho para desenhar direto no modelo!' : 'Modo Rascunhar no 3D desativado.');
+    }
+  };
+  window.edG3dClearSketch = function () {
+    const l = getGuide3DLayer();
+    if (!l || !l.guide3d) return;
+    const obj = (l.guide3d.objects || []).find(o => o.id === l.guide3d.selectedObjId);
+    if (obj) obj.strokes = [];
+    renderAll();
   };
   window.edG3dSelectLight = function (id) {
     const l = getGuide3DLayer();
@@ -1193,23 +1269,31 @@
     ctx.globalAlpha = prevAlpha;
   }
 
-  function applySymmetry(x, y, fn) {
-    fn(x, y);
+  function mirrorShapePoint(x, y) {
+    const out = [[x, y]];
     if (state.sym && state.sym.mode !== 'off') {
       const { cx, cy } = getSymOrigin();
       const th = getSymRad();
       const ux = Math.cos(th), uy = Math.sin(th);
       const dx = x - cx, dy = y - cy;
       const dot = dx * ux + dy * uy;
-      const rx = Math.round(cx + 2 * dot * ux - dx);
-      const ry = Math.round(cy + 2 * dot * uy - dy);
-      if (rx !== x || ry !== y) fn(rx, ry);
+      out.push([Math.round(cx + 2 * dot * ux - dx), Math.round(cy + 2 * dot * uy - dy)]);
     }
     const sx = $('ed-sym-x') && $('ed-sym-x').checked;
     const sy = $('ed-sym-y') && $('ed-sym-y').checked;
-    if (sx) fn(state.w - 1 - x, y);
-    if (sy) fn(x, state.h - 1 - y);
-    if (sx && sy) fn(state.w - 1 - x, state.h - 1 - y);
+    if (sx) out.push([state.w - 1 - x, y]);
+    if (sy) out.push([x, state.h - 1 - y]);
+    if (sx && sy) out.push([state.w - 1 - x, state.h - 1 - y]);
+    return out;
+  }
+
+  function applySymmetry(x, y, fn) {
+    const pts = mirrorShapePoint(x, y);
+    const seen = new Set();
+    pts.forEach(([px, py]) => {
+      const k = px + ',' + py;
+      if (!seen.has(k)) { seen.add(k); fn(px, py); }
+    });
   }
 
   function drawLinePoints(x0, y0, x1, y1, cb) {
@@ -1572,6 +1656,17 @@
       const sw = sel.w * state.zoom;
       const sh = sel.h * state.zoom;
       ctx.save();
+      if (state.selInverted) {
+        ctx.fillStyle = 'rgba(0,0,0,0.28)';
+        ctx.fillRect(sx, sy, sw, sh);
+        ctx.strokeStyle = '#000000';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(ox + 0.5, oy + 0.5, state.w * state.zoom, state.h * state.zoom);
+        ctx.strokeStyle = '#00e5ff';
+        ctx.setLineDash([5, 4]);
+        ctx.strokeRect(ox + 0.5, oy + 0.5, state.w * state.zoom, state.h * state.zoom);
+        ctx.setLineDash([]);
+      }
       ctx.strokeStyle = '#000000';
       ctx.lineWidth = 1.5;
       ctx.strokeRect(sx + 0.5, sy + 0.5, sw, sh);
@@ -1590,7 +1685,13 @@
         const px = ox + p.x * state.zoom, py = oy + p.y * state.zoom;
         if (k === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
       });
-      if (state.polySelection && polyDraw === state.polySelection) ctx.closePath();
+      if (state.polySelection && polyDraw === state.polySelection) {
+        ctx.closePath();
+        if (state.selInverted) {
+          ctx.fillStyle = 'rgba(0,0,0,0.28)';
+          ctx.fill();
+        }
+      }
       ctx.strokeStyle = '#000000';
       ctx.lineWidth = 2;
       ctx.stroke();
@@ -1598,6 +1699,15 @@
       ctx.lineWidth = 1.5;
       ctx.setLineDash([5, 4]);
       ctx.stroke();
+      if (state.selInverted && state.polySelection && polyDraw === state.polySelection) {
+        ctx.setLineDash([]);
+        ctx.strokeStyle = '#000000';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(ox + 0.5, oy + 0.5, state.w * state.zoom, state.h * state.zoom);
+        ctx.strokeStyle = '#00e5ff';
+        ctx.setLineDash([5, 4]);
+        ctx.strokeRect(ox + 0.5, oy + 0.5, state.w * state.zoom, state.h * state.zoom);
+      }
       ctx.restore();
     }
 
@@ -1957,7 +2067,33 @@
     if (!state.pendingShape) return;
     pushUndo();
     const l = curLayer();
-    if (l) drawShapeToCtx(l.ctx, state.pendingShape);
+    if (l) {
+      drawShapeToCtx(l.ctx, state.pendingShape);
+      const s = state.pendingShape;
+      if (state.sym && state.sym.mode !== 'off') {
+        const { cx, cy } = getSymOrigin();
+        const th = getSymRad();
+        l.ctx.save();
+        l.ctx.translate(cx, cy);
+        l.ctx.rotate(th);
+        l.ctx.scale(1, -1);
+        l.ctx.rotate(-th);
+        l.ctx.translate(-cx, -cy);
+        drawShapeToCtx(l.ctx, s);
+        l.ctx.restore();
+      }
+      const sx = $('ed-sym-x')?.checked, sy = $('ed-sym-y')?.checked;
+      const mirrorBox = (mx, my) => {
+        l.ctx.save();
+        l.ctx.translate(mx ? state.w : 0, my ? state.h : 0);
+        l.ctx.scale(mx ? -1 : 1, my ? -1 : 1);
+        drawShapeToCtx(l.ctx, s);
+        l.ctx.restore();
+      };
+      if (sx) mirrorBox(true, false);
+      if (sy) mirrorBox(false, true);
+      if (sx && sy) mirrorBox(true, true);
+    }
     state.pendingShape = null;
     state.shapeDrag = null;
     syncPendingPreview();
@@ -2132,6 +2268,22 @@
       const l = curLayer();
       if (l && l.isGuide3D && l.guide3d && window.EdGuide3D) {
         const lx = pt.sx - state.panX, ly = pt.sy - state.panY;
+        if (l.guide3d.sketchMode && window.EdGuide3D.hitTestSurface) {
+          const sHit = window.EdGuide3D.hitTestSurface(l.guide3d, lx, ly);
+          if (sHit) {
+            l.guide3d.selectedObjId = sHit.objId;
+            const sz = state.size || 4;
+            if (state.tool === 'eraser' || state.paintTransparent) {
+              window.EdGuide3D.eraseStrokeAt(l.guide3d, sHit, Math.max(0.12, sz * 0.03));
+            } else {
+              const col = $('ed-color')?.value || '#111111';
+              window.EdGuide3D.addStrokePt(l.guide3d, sHit, col, Math.max(1.5, sz * 0.8), true);
+            }
+            state.g3dDrag = { mode: 'sketch' };
+            renderAll();
+            return;
+          }
+        }
         const lHit = window.EdGuide3D.hitTestLight(l.guide3d, lx, ly, 13);
         if (lHit) {
           l.guide3d.selectedLightId = lHit.lightId;
@@ -2192,6 +2344,7 @@
         state.lassoPts = [{ x: pt.x, y: pt.y }];
         state.polySelection = null;
         state.selection = null;
+        state.selInverted = false;
         state.drawing = true;
         renderAll();
         return;
@@ -2204,6 +2357,7 @@
             state.polySelection = state.lassoPts.slice();
             state.lassoPts = [];
             state.selection = null;
+            state.selInverted = false;
             renderAll();
             return;
           }
@@ -2327,6 +2481,18 @@
         } else if (state.g3dDrag.mode === 'pan') {
           sc.camera.panX = Math.round((state.g3dDrag.origCam.panX || 0) + dx);
           sc.camera.panY = Math.round((state.g3dDrag.origCam.panY || 0) + dy);
+        } else if (state.g3dDrag.mode === 'sketch' && window.EdGuide3D.hitTestSurface) {
+          const lx = pt.sx - state.panX, ly = pt.sy - state.panY;
+          const sHit = window.EdGuide3D.hitTestSurface(sc, lx, ly);
+          if (sHit) {
+            const sz = state.size || 4;
+            if (state.tool === 'eraser' || state.paintTransparent) {
+              window.EdGuide3D.eraseStrokeAt(sc, sHit, Math.max(0.12, sz * 0.03));
+            } else {
+              const col = $('ed-color')?.value || '#111111';
+              window.EdGuide3D.addStrokePt(sc, sHit, col, Math.max(1.5, sz * 0.8), false);
+            }
+          }
         } else if (state.g3dDrag.mode === 'light') {
           const lights = window.EdGuide3D.ensureLights(sc);
           const lt = lights.find(x => x.id === state.g3dDrag.lightId);
@@ -2579,7 +2745,8 @@
         commonItems: [
           { label: '↶ Desfazer (Ctrl+Z)', action: () => window.edUndo && edUndo() },
           { label: '↷ Refazer (Ctrl+Y)', action: () => window.edRedo && edRedo() },
-          { label: '⬚ Selecionar Tudo (Ctrl+A)', action: () => window.edSelectAll && edSelectAll() },
+          { label: '⬚ Selecionar Tudo (Ctrl+A)', action: () => { state.selection = { x: 0, y: 0, w: state.w, h: state.h }; state.polySelection = null; state.selInverted = false; renderAll(); } },
+          { label: '⇄ Inverter Seleção (Ctrl+Shift+I)', action: () => window.edInvertSelection && edInvertSelection() },
           { label: '📐 Ajustar Zoom na Tela', action: () => window.edFitView && edFitView() },
         ],
       });
@@ -2598,6 +2765,7 @@
         state.polySelection = state.lassoPts.slice();
         state.lassoPts = [];
         state.selection = null;
+        state.selInverted = false;
         renderAll();
       }
       if (e.key === 'Escape' && state.tool === 'polygon' && state.polyPts.length) { e.preventDefault(); state.polyPts = []; state.shapePreview = null; renderAll(); }
@@ -2612,12 +2780,13 @@
       if (e.ctrlKey && e.key.toLowerCase() === 'v') { e.preventDefault(); window.edPasteSelection(); }
       if (e.ctrlKey && e.key.toLowerCase() === 't') { e.preventDefault(); edStartFreeTransform(); }
       if (e.key === 'Escape' && state.floatingSel) { e.preventDefault(); commitFloatingSel(); state.selection = null; state.polySelection = null; renderAll(); return; }
-      if (e.key === 'Escape' && !state.pendingShape && (state.selection || state.polySelection)) { e.preventDefault(); state.selection = null; state.polySelection = null; renderAll(); }
+      if (e.key === 'Escape' && !state.pendingShape && (state.selection || state.polySelection)) { e.preventDefault(); state.selection = null; state.polySelection = null; state.selInverted = false; renderAll(); }
       if ((e.key === 'Delete' || e.key === 'Backspace') && state.floatingSel) {
         e.preventDefault();
         state.floatingSel = null;
         state.selection = null;
         state.polySelection = null;
+        state.selInverted = false;
         renderAll();
         return;
       }
@@ -2626,27 +2795,23 @@
         const l = curLayer();
         if (l) {
           pushUndo();
-          if (state.polySelection) {
-            l.ctx.save();
-            l.ctx.beginPath();
-            state.polySelection.forEach((p, k) => { if (k === 0) l.ctx.moveTo(p.x, p.y); else l.ctx.lineTo(p.x, p.y); });
-            l.ctx.closePath();
-            l.ctx.clip();
-            l.ctx.clearRect(0, 0, state.w, state.h);
-            l.ctx.restore();
-          } else {
-            l.ctx.clearRect(state.selection.x, state.selection.y, state.selection.w, state.selection.h);
-          }
+          l.ctx.save();
+          applySelectionClip(l.ctx);
+          l.ctx.clearRect(0, 0, state.w, state.h);
+          l.ctx.restore();
           renderAll();
         }
       }
       if (e.ctrlKey && e.key.toLowerCase() === 'a') {
         e.preventDefault();
         state.selection = { x: 0, y: 0, w: state.w, h: state.h };
+        state.polySelection = null;
+        state.selInverted = false;
         renderAll();
         if (window.setStatus) setStatus('Tudo selecionado (Ctrl+A).');
       }
-      if (e.ctrlKey && e.key.toLowerCase() === 'i') { e.preventDefault(); window.edInvertColors(); }
+      if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'i') { e.preventDefault(); window.edInvertSelection(); }
+      else if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === 'i') { e.preventDefault(); window.edInvertColors(); }
       if (e.ctrlKey && e.key.toLowerCase() === 'z') { e.preventDefault(); edUndo(); }
       if (e.ctrlKey && e.key.toLowerCase() === 'y') { e.preventDefault(); edRedo(); }
     });
@@ -2667,7 +2832,18 @@
     octx.imageSmoothingEnabled = false;
     state.layers.forEach(l => {
       const rp = resolveLayerProps(l);
-      if (!rp.visible || rp.isRef) return;
+      if (!rp.visible) return;
+      if (l.isGuide3D) {
+        if (!l.exportable) return;
+        if (l.guide3d && window.EdGuide3D) {
+          octx.save();
+          octx.globalAlpha = rp.opacity;
+          window.EdGuide3D.render(octx, l.guide3d, state.w, state.h, { hideHandles: true });
+          octx.restore();
+        }
+        return;
+      }
+      if (rp.isRef) return;
       if (!l.isGroup) {
         octx.save();
         octx.globalAlpha = rp.opacity;
@@ -2832,6 +3008,7 @@
         linked: !!l.linked,
         isRef: !!l.isRef,
         isGuide3D: !!l.isGuide3D,
+        exportable: !!l.exportable,
         guide3d: l.guide3d || null,
         panelPoly: l.panelPoly || null,
         panelOverflow: !!l.panelOverflow,
@@ -2871,6 +3048,7 @@
         if (ld.linked) nl.linked = true;
         if (ld.isRef) nl.isRef = true;
         if (ld.isGuide3D) nl.isGuide3D = true;
+        if (ld.exportable) nl.exportable = true;
         if (ld.guide3d) nl.guide3d = ld.guide3d;
         if (ld.panelPoly) nl.panelPoly = ld.panelPoly;
         if (ld.panelOverflow) nl.panelOverflow = true;
@@ -3421,6 +3599,9 @@
   }
 
   function getSelectionBounds() {
+    if (state.selInverted && (state.selection || (state.polySelection && state.polySelection.length >= 3))) {
+      return { x: 0, y: 0, w: state.w, h: state.h, poly: null, inverted: true };
+    }
     if (state.polySelection && state.polySelection.length >= 3) {
       let minX = state.w, minY = state.h, maxX = 0, maxY = 0;
       state.polySelection.forEach(p => {
@@ -3451,7 +3632,7 @@
     const mask = new Uint8Array(w * h);
     for (let y = 0; y < h; y++) {
       for (let x = 0; x < w; x++) {
-        if (!sb.poly || pointInPoly(sb.x + x + 0.5, sb.y + y + 0.5, sb.poly)) {
+        if (sb.inverted ? isPointInSelection(sb.x + x + 0.5, sb.y + y + 0.5) : (!sb.poly || pointInPoly(sb.x + x + 0.5, sb.y + y + 0.5, sb.poly))) {
           mask[y * w + x] = 1;
         }
       }
@@ -3911,20 +4092,63 @@
     return inside;
   }
 
+  function applySelectionClip(ctx, ox = 0, oy = 0) {
+    ctx.beginPath();
+    if (state.selInverted) ctx.rect(ox, oy, state.w, state.h);
+    if (state.polySelection && state.polySelection.length >= 3) {
+      state.polySelection.forEach((p, k) => {
+        if (k === 0) ctx.moveTo(ox + p.x, oy + p.y); else ctx.lineTo(ox + p.x, oy + p.y);
+      });
+      ctx.closePath();
+    } else if (state.selection && state.selection.w > 0 && state.selection.h > 0) {
+      ctx.rect(ox + state.selection.x, oy + state.selection.y, state.selection.w, state.selection.h);
+    }
+    if (state.selInverted) ctx.clip('evenodd');
+    else ctx.clip();
+  }
+
+  window.edInvertSelection = function () {
+    if (!state.selection && (!state.polySelection || state.polySelection.length < 3)) {
+      if (window.setStatus) setStatus('Faça uma seleção (⬚ ou 🧲 Laço) primeiro para inverter.');
+      return;
+    }
+    state.selInverted = !state.selInverted;
+    renderAll();
+    if (window.setStatus) setStatus(state.selInverted ? 'Seleção invertida (área externa selecionada).' : 'Seleção normal restaurada.');
+  };
+
   function isPointInSelection(px, py) {
+    let inside = false;
     if (state.selection) {
       const s = state.selection;
-      return px >= s.x && px < s.x + s.w && py >= s.y && py < s.y + s.h;
+      inside = px >= s.x && px < s.x + s.w && py >= s.y && py < s.y + s.h;
+    } else if (state.polySelection && state.polySelection.length >= 3) {
+      inside = isPointInPoly(state.polySelection, px, py);
+    } else {
+      return false;
     }
-    if (state.polySelection && state.polySelection.length >= 3) {
-      return isPointInPoly(state.polySelection, px, py);
-    }
-    return false;
+    return state.selInverted ? !inside : inside;
   }
 
   function extractSelectionRegion(allowFullLayer, keepSource) {
     const l = curLayer();
     if (!l || l.isGroup || l.isGuide3D) return null;
+    if (state.selInverted && (state.selection || (state.polySelection && state.polySelection.length >= 3))) {
+      const tmp = document.createElement('canvas');
+      tmp.width = state.w; tmp.height = state.h;
+      const tctx = tmp.getContext('2d');
+      tctx.save();
+      applySelectionClip(tctx);
+      tctx.drawImage(l.canvas, 0, 0);
+      tctx.restore();
+      if (!keepSource) {
+        l.ctx.save();
+        applySelectionClip(l.ctx);
+        l.ctx.clearRect(0, 0, state.w, state.h);
+        l.ctx.restore();
+      }
+      return { canvas: tmp, bx: 0, by: 0, bw: state.w, bh: state.h };
+    }
     let bx = 0, by = 0, bw = state.w, bh = state.h;
     if (state.selection && state.selection.w > 0 && state.selection.h > 0) {
       bx = state.selection.x; by = state.selection.y; bw = state.selection.w; bh = state.selection.h;
@@ -4349,6 +4573,7 @@
     window.btSharedClipboard = { kind: 'image', dataUrl: reg.canvas.toDataURL('image/png'), width: reg.bw, height: reg.bh, bx: reg.bx, by: reg.by, ts: reg.ts };
     state.selection = null;
     state.polySelection = null;
+    state.selInverted = false;
     renderLayersList();
     renderAll();
     if (window.setStatus) setStatus(`Cortado ${reg.bw}×${reg.bh}px (Ctrl+X).`);

@@ -185,6 +185,7 @@ UI_FILES = {"studio.css": "text/css; charset=utf-8", "studio.js": "application/j
             "models/mannequin_lowpoly.js": "application/javascript; charset=utf-8",
             "models/hand_anatomical.js": "application/javascript; charset=utf-8",
             "guide_3d.js": "application/javascript; charset=utf-8",
+            "model3d_studio.js": "application/javascript; charset=utf-8",
             "icon_pack.js": "application/javascript; charset=utf-8",
             "pixel_editor.js": "application/javascript; charset=utf-8",
             "spritesheet_studio.js": "application/javascript; charset=utf-8",

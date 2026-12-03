@@ -390,7 +390,8 @@
   <div class="toolbar cfg-tabs">
     <button class="mini-btn on" id="ed-tab-image" onclick="switchEditorTab('image')">🎨 Editor de Imagens</button>
     <button class="mini-btn" id="ed-tab-doc" onclick="switchEditorTab('doc')">📝 Editor de Texto (.DOCX / .PDF)</button>
-    <button class="mini-btn" id="ed-tab-video" onclick="switchEditorTab('video')">🎬 Animação / Vídeo (2D)</button>
+    <button class="mini-btn" id="ed-tab-video" onclick="switchEditorTab('video')">🎬 Animação / Vídeo</button>
+    <button class="mini-btn" id="ed-tab-model3d" onclick="switchEditorTab('model3d')">🗿 Modelador 3D</button>
   </div>
   <div id="ed-pane-image" class="cfg-pane active">
     <div id="view-editor" class="cfg-pane active">
@@ -461,6 +462,7 @@
             <button class="mini-btn ai-only" onclick="edAiCleanSelection()" title="Assistente inteligente/IA para limpar o fundo apenas do trecho selecionado">✨ Limpar Trecho (IA)</button>
             <span class="ed-sep"></span>
             <button class="mini-btn" onclick="edInvertColors()" title="Inverter as cores da seleção ou da imagem (Ctrl+I)">◐ Inverter Cores (Ctrl+I)</button>
+            <button class="mini-btn" onclick="edInvertSelection()" title="Inverter a área selecionada (Ctrl+Shift+I)">⇄ Inverter Seleção</button>
             <button class="mini-btn" onclick="edOpenFiltersModal()" title="Ajustes de Brilho, Contraste, Matiz/Saturação, Desfoque e Nitidez">🎨 Filtros &amp; Cores</button>
             <span class="ed-sep"></span>
             <button class="mini-btn" onclick="edFlip('h')" title="Espelhar camada ativa na horizontal">⇄ Espelhar Horizontal</button>
@@ -634,6 +636,10 @@
           <button type="button" class="mini-btn" id="g3d-tab-object" onclick="edG3dSetFocus('object')">📦 Objeto</button>
           <button type="button" class="mini-btn" id="g3d-tab-light" onclick="edG3dSetFocus('light')">💡 Luzes</button>
           <button type="button" class="mini-btn" id="g3d-tab-camera" onclick="edG3dSetFocus('camera')">📷 Câmera</button>
+          <button type="button" class="mini-btn" id="g3d-sketch-btn" onclick="edG3dToggleSketch()" title="Rascunhar direto sobre o modelo 3D usando cor, tamanho e borracha da caixa de ferramentas">🖌️ Rascunhar no 3D</button>
+          <button type="button" class="mini-btn" id="g3d-sketch-clr" style="display:none" onclick="edG3dClearSketch()" title="Limpar rascunhos 3D do objeto selecionado">🧹 Limpar</button>
+          <label class="ed-chk" style="font-size:11px" title="Por padrão a Guia 3D é só referência e NÃO sai na exportação. Marque para incluir o 3D na imagem exportada."><input id="g3d-exportable" type="checkbox" onchange="edG3dToggleExportable(this.checked)"> Exportar na cena</label>
+          <button type="button" class="mini-btn" onclick="edG3dBakeToLayer()" title="Converter o modelo 3D atual em uma camada de desenho 2D editável (parte da cena)">🖼️ → Camada</button>
           <button type="button" class="mini-btn key-save" style="margin-left:auto" onclick="edCloseGuide3D()" title="Fechar opções 3D e voltar para a última camada de desenho">✕ Fechar (Desenhar)</button>
         </div>
         <div id="g3d-pane-object" style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
@@ -695,6 +701,7 @@
           <button class="mini-btn" onclick="edAddGuide3D('mannequin')" title="Adicionar Boneco 3D articulado manipulável">+Boneco</button>
           <button class="mini-btn" onclick="edAddGuide3D('hand')" title="Adicionar Mão 3D articulada (Esquerda ou Direita)">+Mão</button>
           <button class="mini-btn" onclick="edAddGuide3D('bust')" title="Adicionar Dorso + Cabeça com posição de olhos, nariz, orelha e boca">+Dorso</button>
+          <label class="mini-btn" style="cursor:pointer" title="Importar modelo 3D externo (.OBJ, .STL ou .bt3d)">📥 .OBJ/.STL/.bt3d<input type="file" accept=".obj,.stl,.bt3d,.json" style="display:none" onchange="edG3dImportMesh(this)"></label>
         </div>
       </div>
       <div id="ed-layers-list" class="ed-layers-list"></div>
@@ -1103,6 +1110,7 @@
         <span class="ed-sep"></span>
         <button class="mini-btn" onclick="vidOpenAiModal()" title="Pedir à IA para gerar ou ajustar keyframes e tweens na timeline">✨ IA Timeline</button>
         <button class="mini-btn" onclick="vidOpenScriptModal()" title="Criar/animar keyframes por script simples (100% offline, sem IA)">📜 Script</button>
+        <button class="mini-btn" onclick="vidInvertSelection()" title="Inverter a área selecionada no palco (Ctrl+Shift+I)">⇄ Inverter Seleção</button>
       </div>
       <div id="vid-rib-media" class="toolbar ed-toolbar doc-ribbon-pane vid-rib-pane" style="display:none;gap:6px;flex-wrap:wrap">
         <button class="mini-btn" onclick="vidAddLayer()" title="Nova camada visual na timeline">➕ Camada</button>
@@ -1121,6 +1129,7 @@
         <button class="mini-btn" onclick="vidAddGuide3D('mannequin')" title="Adicionar Boneco 3D articulado na camada auxiliar (nunca exportada)">+Boneco</button>
         <button class="mini-btn" onclick="vidAddGuide3D('hand')" title="Adicionar Mão 3D articulada (Esquerda/Direita) na camada auxiliar">+Mão</button>
         <button class="mini-btn" onclick="vidAddGuide3D('bust')" title="Adicionar Dorso + Cabeça (olhos, nariz, orelha, boca) na camada auxiliar">+Dorso</button>
+        <label class="mini-btn" style="cursor:pointer" title="Importar modelo 3D externo (.OBJ, .STL ou .bt3d) para a Guia 3D">📥 .OBJ/.STL/.bt3d<input type="file" accept=".obj,.stl,.bt3d,.json" style="display:none" onchange="vidG3dImportMesh(this)"></label>
       </div>
     </div>
   </div>
@@ -1137,6 +1146,7 @@
       <button class="ed-tool vid-tool" data-vtool="eraser" onclick="vidSetTool('eraser')" title="Borracha">🧽</button>
       <button class="ed-tool vid-tool" data-vtool="fill" onclick="vidSetTool('fill')" title="Balde de tinta">🪣</button>
       <button class="ed-tool vid-tool" data-vtool="wand" onclick="vidSetTool('wand')" title="Varinha: clique para remover cor/fundo do keyframe">🪄</button>
+      <button class="ed-tool vid-tool" data-vtool="select" onclick="vidSetTool('select')" title="Seleção retangular no palco (Delete apaga; Ctrl+C/X copia/corta; Inverter Seleção disponível)">⬚</button>
       <button class="ed-tool vid-tool" data-vtool="eyedropper" onclick="vidSetTool('eyedropper')" title="Conta-gotas (pegar cor)">💉</button>
       <button class="ed-tool vid-tool" data-vtool="line" onclick="vidSetTool('line')" title="Linha reta">╱</button>
       <button class="ed-tool vid-tool" data-vtool="freeform" onclick="vidSetTool('freeform')" title="Forma livre (fecha sozinha e aceita preenchimento)">〰</button>
@@ -1209,6 +1219,10 @@
           <button type="button" class="mini-btn" id="vg3d-tab-object" onclick="vidG3dSetFocus('object')">📦 Objeto</button>
           <button type="button" class="mini-btn" id="vg3d-tab-light" onclick="vidG3dSetFocus('light')">💡 Luzes</button>
           <button type="button" class="mini-btn" id="vg3d-tab-camera" onclick="vidG3dSetFocus('camera')">📷 Câmera</button>
+          <button type="button" class="mini-btn" id="vg3d-sketch-btn" onclick="vidG3dToggleSketch()" title="Rascunhar direto sobre o modelo 3D usando cor, tamanho e borracha da caixa de ferramentas">🖌️ Rascunhar no 3D</button>
+          <button type="button" class="mini-btn" id="vg3d-sketch-clr" style="display:none" onclick="vidG3dClearSketch()" title="Limpar rascunhos 3D do objeto selecionado">🧹 Limpar</button>
+          <label class="ed-chk" style="font-size:11px" title="Por padrão a Guia 3D é só referência e NÃO sai na exportação. Marque para exportar o 3D junto com o vídeo/GIF."><input id="vg3d-exportable" type="checkbox" onchange="vidG3dToggleExportable(this.checked)"> Exportar na cena</label>
+          <button type="button" class="mini-btn" onclick="vidG3dBakeToLayer()" title="Converter o modelo 3D do frame atual em uma camada de animação 2D editável">🎬 → Camada</button>
           <span id="vg3d-pane-object" style="display:inline-flex;flex-wrap:wrap;gap:5px;align-items:center">
             <select id="vg3d-obj-sel" style="width:auto;max-width:110px" onchange="vidG3dSelectObj(this.value)"></select>
             <button type="button" class="mini-btn danger" onclick="vidG3dRemoveObj()" title="Remover objeto 3D">✕</button>
@@ -1509,6 +1523,162 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
     </div>
   </div>
 </div>
+
+<!-- SUB-ABA: MODELADOR 3D (ESCULTURA + CODIGO JS + RIG) -->
+<div id="ed-pane-model3d" class="cfg-pane" style="display:none">
+  <div class="doc-ribbon" id="m3d-ribbon">
+    <div class="doc-ribbon-tabs">
+      <button class="doc-rib-tab m3d-rib-tab" onclick="m3dSwitchRibbon('file', this)">📄 Arquivo</button>
+      <button class="doc-rib-tab m3d-rib-tab active" onclick="m3dSwitchRibbon('objects', this)">🧱 Objetos &amp; Formas</button>
+      <button class="doc-rib-tab m3d-rib-tab" onclick="m3dSwitchRibbon('mesh', this)">🔨 Malha &amp; Simetria</button>
+      <button class="doc-rib-tab m3d-rib-tab" onclick="m3dSwitchRibbon('view', this)">👁️ Vistas &amp; Motor</button>
+      <div class="doc-ribbon-quick">
+        <button class="mini-btn" id="m3d-undo-btn" onclick="m3dUndo()" title="Desfazer (Ctrl+Z)">↶</button>
+        <button class="mini-btn" id="m3d-redo-btn" onclick="m3dRedo()" title="Refazer (Ctrl+Y)">↷</button>
+        <button class="mini-btn key-save" onclick="m3dSendToGuide3D()" title="Enviar modelo esculpido para o Guia 3D do Editor de Imagens">💡 → Guia 3D</button>
+      </div>
+    </div>
+    <div class="doc-ribbon-body" style="padding:5px 8px">
+      <div id="m3d-rib-file" class="toolbar ed-toolbar doc-ribbon-pane m3d-rib-pane" style="display:none;gap:6px;flex-wrap:wrap">
+        <button class="mini-btn" onclick="m3dNewScene()" title="Limpar todo o palco 3D para começar um projeto do zero">📄 Novo (Limpar Palco)</button>
+        <span class="ed-sep"></span>
+        <label class="mini-btn" style="cursor:pointer" title="Abrir projeto .bt3d">📂 Abrir .bt3d<input type="file" accept=".bt3d,.json" style="display:none" onchange="m3dLoadProject(this)"></label>
+        <label class="mini-btn" style="cursor:pointer" title="Importar malha externa .OBJ ou .STL (ASCII/Binário)">📥 Importar .OBJ/.STL<input type="file" accept=".obj,.stl" style="display:none" onchange="m3dImportMeshFile(this)"></label>
+        <span class="ed-sep"></span>
+        <button class="mini-btn" onclick="m3dSaveProject()" title="Salvar projeto completo (.bt3d com malha, código JS e juntas)">💾 Salvar .bt3d</button>
+        <button class="mini-btn" onclick="m3dExportObj()" title="Exportar malha em .OBJ">⬇ .OBJ</button>
+        <button class="mini-btn" onclick="m3dExportStl()" title="Exportar malha em .STL (impressão 3D)">⬇ .STL</button>
+      </div>
+      <div id="m3d-rib-objects" class="toolbar ed-toolbar doc-ribbon-pane m3d-rib-pane" style="gap:6px;flex-wrap:wrap">
+        <button class="mini-btn" onclick="m3dLoadPrimitive('sphere')" title="Esfera subdividida para escultura">+Esfera</button>
+        <button class="mini-btn" onclick="m3dLoadPrimitive('cube')" title="Cubo subdividido">+Cubo</button>
+        <button class="mini-btn" onclick="m3dLoadPrimitive('cylinder')" title="Cilindro">+Cilindro</button>
+        <button class="mini-btn" onclick="m3dLoadPrimitive('bust')" title="Busto/Dorso base editável">+Dorso</button>
+        <button class="mini-btn" onclick="m3dLoadPrimitive('hand')" title="Mão 3D articulável editável">+Mão</button>
+        <button class="mini-btn" onclick="m3dLoadPrimitive('mannequin')" title="Boneco 3D articulável editável">+Boneco</button>
+        <label class="ed-chk" style="font-size:11.5px" title="Quando marcado, adiciona a nova forma ao palco atual em vez de substituir o modelo"><input id="m3d-add-mode" type="checkbox" checked> Adicionar ao palco</label>
+        <span class="ed-sep"></span>
+        <select id="m3d-obj-sel" onchange="m3dSelectObjFromList(this.value)" style="font-size:11.5px;max-width:170px" title="Objetos e grupos no palco"></select>
+        <button class="mini-btn" id="m3d-group-btn" onclick="m3dGroupSelected()" title="Agrupar objetos selecionados (use 📦 + Shift para selecionar vários, ou agrupa os últimos objetos)">🔗 Agrupar</button>
+        <button class="mini-btn" id="m3d-ungroup-btn" onclick="m3dUngroupSelected()" title="Desagrupar objetos do grupo selecionado">🔓 Desagrupar</button>
+        <button class="mini-btn" id="m3d-delobj-btn" onclick="m3dDeleteSelectedObj()" title="Remover objeto(s) selecionado(s) do palco">🗑️</button>
+      </div>
+      <div id="m3d-rib-mesh" class="toolbar ed-toolbar doc-ribbon-pane m3d-rib-pane" style="display:none;gap:6px;flex-wrap:wrap">
+        <button class="mini-btn" onclick="m3dSubdivide()" title="Subdividir malha para mais detalhes na escultura">▦ Subdividir</button>
+        <span class="ed-sep"></span>
+        <label class="ed-chk" style="font-size:11.5px"><input id="m3d-sym" type="checkbox" checked> Simetria X</label>
+        <label class="ed-chk" style="font-size:11.5px"><input id="m3d-wire" type="checkbox" onchange="m3dRender()"> Arame</label>
+      </div>
+      <div id="m3d-rib-view" class="toolbar ed-toolbar doc-ribbon-pane m3d-rib-pane" style="display:none;gap:6px;flex-wrap:wrap">
+        <button class="mini-btn" id="m3d-views-btn" onclick="m3dToggleMultiView()" title="Alternar entre 1 Vista Livre e 5 Vistas (Frontal, Lateral, Superior, Isométrica, Livre)">⊞ 5 Vistas</button>
+        <button class="mini-btn" id="m3d-restore-views-btn" style="display:none" onclick="m3dRestoreAllViews()" title="Reabrir todas as 5 vistas fechadas">↺ Restaurar 5</button>
+        <span class="ed-sep"></span>
+        <label style="font-size:11.5px">Motor:
+          <select id="m3d-engine" onchange="m3dSetEngine(this.value)" title="Alternar entre Canvas 2D (leve/padrão) e WebGL2 MatCap (GPU estilo ZBrush)">
+            <option value="canvas2d">Canvas 2D (Padrão)</option>
+            <option value="webgl2">WebGL2 (MatCap GPU)</option>
+          </select>
+        </label>
+      </div>
+    </div>
+  </div>
+  <div id="m3d-obj-bar" class="toolbar ed-toolbar" style="display:none;gap:8px;flex-wrap:wrap;padding:4px 10px;background:#161b22;border-bottom:1px solid #30363d;font-size:11.5px;align-items:center">
+    <strong id="m3d-bar-name" style="color:#38bdf8;min-width:70px">Objeto</strong>
+    <span class="ed-sep"></span>
+    <label>Pos X: <input id="m3d-bar-px" type="number" step="0.1" style="width:54px" onchange="m3dApplyObjTransform()"></label>
+    <label>Y: <input id="m3d-bar-py" type="number" step="0.1" style="width:54px" onchange="m3dApplyObjTransform()"></label>
+    <label>Z: <input id="m3d-bar-pz" type="number" step="0.1" style="width:54px" onchange="m3dApplyObjTransform()"></label>
+    <span class="ed-sep"></span>
+    <label>Rot X°: <input id="m3d-bar-rx" type="number" step="5" style="width:50px" onchange="m3dApplyObjTransform()"></label>
+    <label>Y°: <input id="m3d-bar-ry" type="number" step="5" style="width:50px" onchange="m3dApplyObjTransform()"></label>
+    <label>Z°: <input id="m3d-bar-rz" type="number" step="5" style="width:50px" onchange="m3dApplyObjTransform()"></label>
+    <span class="ed-sep"></span>
+    <label style="display:inline-flex;align-items:center;gap:4px">Cor: <input id="m3d-bar-col" type="color" value="#c68c7a" style="width:28px;height:20px;padding:0;border:none" oninput="m3dSetObjColor(this.value)"></label>
+    <span class="ed-sep"></span>
+    <span id="m3d-bar-polys" style="color:#8b949e">0 faces</span>
+    <label id="m3d-bar-segs-wrap" style="display:none;align-items:center;gap:4px">Seg.:
+      <input id="m3d-bar-segs" type="number" min="4" max="32" step="2" style="width:48px" onchange="m3dSetObjSegs(this.value)">
+    </label>
+    <button class="mini-btn" onclick="m3dSubdivide()" title="Aumentar quantidade de polígonos da malha">▦ +Polígonos</button>
+  </div>
+  <div class="m3d-workspace">
+    <div class="ed-tools" id="m3d-tools">
+      <div class="ed-tools-head"><strong class="ed-tools-title">Escultura</strong></div>
+      <button class="ed-tool m3d-tool active" data-m3dtool="orbit" onclick="m3dSetTool('orbit')" title="Orbitar câmera (arraste; botão direito também orbita)">🔄</button>
+      <button class="ed-tool m3d-tool" data-m3dtool="select" onclick="m3dSetTool('select')" title="Selecionar / Mover Objeto ou Grupo (Shift+clique seleciona vários; Alt+arraste escala; Ctrl+arraste gira)">📦</button>
+      <button class="ed-tool m3d-tool" data-m3dtool="grab" onclick="m3dSetTool('grab')" title="Grab: puxar vértices na direção do arraste">✋</button>
+      <button class="ed-tool m3d-tool" data-m3dtool="inflate" onclick="m3dSetTool('inflate')" title="Clay/Inflate: estufar superfície (segure Shift para cavar)">🫧</button>
+      <button class="ed-tool m3d-tool" data-m3dtool="smooth" onclick="m3dSetTool('smooth')" title="Smooth: suavizar vértices">〰</button>
+      <button class="ed-tool m3d-tool" data-m3dtool="flatten" onclick="m3dSetTool('flatten')" title="Flatten: achatar área">▬</button>
+      <button class="ed-tool m3d-tool" data-m3dtool="paint" onclick="m3dSetTool('paint')" title="Pintar / Desenhar direto sobre o modelo 3D (Shift apaga)">🖌️</button>
+      <button class="ed-tool m3d-tool" data-m3dtool="joint" onclick="m3dSetTool('joint')" title="Rig 3D: clicar no modelo para criar junta conectada ao pai">🦴</button>
+      <div class="ed-tool-opts">
+        <label>Raio: <strong id="m3d-rad-lbl">0.45</strong>
+          <input id="m3d-rad" type="range" min="0.1" max="1.8" step="0.05" value="0.45" oninput="document.getElementById('m3d-rad-lbl').textContent=this.value">
+        </label>
+        <label>Força: <strong id="m3d-str-lbl">0.35</strong>
+          <input id="m3d-str" type="range" min="0.05" max="1" step="0.05" value="0.35" oninput="document.getElementById('m3d-str-lbl').textContent=this.value">
+        </label>
+        <button class="mini-btn" id="m3d-invert-btn" onclick="m3dToggleInvert()" title="Inverter comando da ferramenta (Clay: +Agregar / −Remover; Pintura: Pintar / Apagar) — também no botão direito" style="font-size:10.5px">⇄ Modo: + Normal</button>
+        <label style="display:flex;align-items:center;justify-content:space-between;gap:4px">Cor:
+          <input id="m3d-paint-col" type="color" value="#111111" style="width:32px;height:20px;padding:0;border:none">
+        </label>
+        <div style="display:flex;align-items:center;gap:3px">
+          <select id="m3d-paint-mode" onchange="m3dSetPaintMode(this.value)" style="flex:1;font-size:10.5px" title="Modo de pintura 3D">
+            <option value="strokes">Traços 3D</option>
+            <option value="uv">Textura UV</option>
+          </select>
+          <span class="vid-hint-wrap">
+            <button class="mini-btn" type="button" onclick="this.parentElement.classList.toggle('open')" title="Diferença entre Traços 3D e Textura UV" style="padding:1px 5px">?</button>
+            <div class="vid-hintbox" style="left:0;right:auto;width:250px">
+              <strong>🖌️ Modos de Pintura 3D</strong>
+              <div><b>1. Traços 3D (Leve):</b> grava linhas vetoriais coladas na superfície. Funciona nos <b>2 motores</b> (Canvas 2D e WebGL2) e sem precisar de UV.</div>
+              <div><b>2. Textura UV (WebGL2):</b> pinta direto em um mapa 2D (<code>1024×1024</code>) projetado na malha. Ideal para preenchimentos e detalhes estilo Clip Studio (usa WebGL2).</div>
+            </div>
+          </span>
+        </div>
+        <button class="mini-btn" onclick="m3dClearPaint()" title="Limpar pintura/traços do modelo" style="font-size:10.5px">🧹 Limpar Pint.</button>
+        <button class="mini-btn" onclick="m3dExportTexture()" title="Baixar mapa de textura UV (.PNG)" style="font-size:10.5px">⬇ Textura</button>
+      </div>
+    </div>
+    <div class="m3d-viewport" id="m3d-viewport">
+      <div id="m3d-single-wrap" class="m3d-single-wrap">
+        <canvas id="m3d-stage"></canvas>
+        <canvas id="m3d-gl" style="display:none"></canvas>
+        <canvas id="m3d-overlay"></canvas>
+      </div>
+      <div id="m3d-multi-grid" class="m3d-multi-grid" style="display:none"></div>
+      <div class="ed-hud" id="m3d-hud">Vértices: 0 | Faces: 0 | Canvas 2D</div>
+    </div>
+    <div class="m3d-side">
+      <div class="toolbar cfg-tabs" style="padding:4px 6px">
+        <button class="mini-btn on" id="m3d-tab-code" onclick="m3dSwitchSide('code')">📜 Código JS</button>
+        <button class="mini-btn" id="m3d-tab-rig" onclick="m3dSwitchSide('rig')">🦴 Juntas Rig</button>
+      </div>
+      <div id="m3d-side-code" class="m3d-side-pane">
+        <div class="ref-name" style="font-size:11px;padding:4px 6px">Programe o modelo em JS (use <code>sphere(r,seg)</code>, <code>cube(s,seg)</code>, <code>cylinder(r,h,seg)</code>, <code>merge(a,b)</code>, <code>move(m,x,y,z)</code>) e clique Executar:</div>
+        <textarea id="m3d-code" spellcheck="false" style="flex:1;width:100%;min-height:220px;background:#0d1117;color:#e6edf3;border:1px solid #30363d;border-radius:4px;padding:8px;font-family:monospace;font-size:12px;resize:none" onkeydown="if(event.ctrlKey&&event.key==='Enter'){event.preventDefault();m3dRunCode();}"></textarea>
+        <div class="row" style="gap:6px;padding:6px 0">
+          <button class="mini-btn key-save" style="flex:1" onclick="m3dRunCode()">▶ Executar Código (Ctrl+Enter)</button>
+        </div>
+        <div id="m3d-code-err" style="font-size:11px;color:#f87171"></div>
+      </div>
+      <div id="m3d-side-rig" class="m3d-side-pane" style="display:none">
+        <div class="row" style="gap:4px;margin-bottom:6px">
+          <button class="mini-btn" onclick="m3dAddJointAuto()" title="Adicionar junta no centro/seleção">+Junta</button>
+          <button class="mini-btn danger" onclick="m3dClearJoints()" title="Limpar todas as juntas">Limpar</button>
+        </div>
+        <div id="m3d-joints-list" style="flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:4px;font-size:11.5px"></div>
+        <div id="m3d-joint-pose" style="display:none;border-top:1px solid var(--border);padding-top:6px;margin-top:6px;font-size:11px">
+          <div><strong>Testar Pose da Junta:</strong> <span id="m3d-j-name"></span></div>
+          <label>Rot X: <input id="m3d-j-rx" type="range" min="-150" max="150" value="0" oninput="m3dPoseJoint('rx',this.value)"></label>
+          <label>Rot Y: <input id="m3d-j-ry" type="range" min="-150" max="150" value="0" oninput="m3dPoseJoint('ry',this.value)"></label>
+          <label>Rot Z: <input id="m3d-j-rz" type="range" min="-150" max="150" value="0" oninput="m3dPoseJoint('rz',this.value)"></label>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
 </div>
 
 <!-- ABA 4: CONFIGURAÇÕES (Provedores + Acesso & Preferências) -->
@@ -1526,6 +1696,13 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
     </label>
     <label id="cfg-start-global-wrap" style="display:none;font-size:11.5px;color:var(--muted);align-items:center;gap:4px;cursor:pointer">
       <input type="checkbox" id="cfg-start-global" onchange="saveStartTabPref(document.getElementById('cfg-start-tab')?.value || '')"> Fixar como padrão global (ADM / localhost)
+    </label>
+    <label style="font-size:12px;display:flex;align-items:center;gap:6px">
+      🗿 <strong>Motor 3D padrão:</strong>
+      <select id="cfg-3d-engine" onchange="btSaveDefault3DEngine(this.value)">
+        <option value="canvas2d">Canvas 2D (Leve / Universal)</option>
+        <option value="webgl2">WebGL2 (GPU / MatCap ZBrush)</option>
+      </select>
     </label>
     <label style="font-size:12px;display:inline-flex;align-items:center;gap:5px;cursor:pointer" title="Exibir logs de requisições HTTP no terminal do servidor (desativado por padrão)">
       <input type="checkbox" id="cfg-net-log" onchange="toggleConsoleNetLog(this.checked)"> Monitorar rede no console
@@ -1969,6 +2146,7 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
 <script src="/ui/video_rig2d.js"></script>
 <script src="/ui/video_morph.js"></script>
 <script src="/ui/video_studio.js"></script>
+<script src="/ui/model3d_studio.js"></script>
 <script src="/ui/studio.js"></script>
 <script src="/ui/icon_pack.js"></script>
 </body>
