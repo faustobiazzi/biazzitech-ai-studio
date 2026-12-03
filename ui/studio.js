@@ -52,6 +52,7 @@ function syncToolOptsVisibility(rootSelector, tool) {
     size: DRAW.has(tool) || SHAPES.has(tool),
     pressure: DRAW.has(tool),
     brush_shape: tool === 'pencil' || tool === 'brush' || tool === 'eraser',
+    spray: tool === 'spray',
     tol: FILL.has(tool),
     mirror: DRAW.has(tool) || SHAPES.has(tool),
     geo_type: GEO.has(tool),
@@ -711,6 +712,11 @@ function buildImageCard(data, prompt) {
   };
   updateStoryBadge(data);
   footer.appendChild(storyBadge);
+  if (data.has_btpic) {
+    const bt = el('span', 'ref-name', '🗂 Projeto em camadas (.btpic) — "Editar" reabre com as camadas');
+    bt.style.color = 'var(--accent)';
+    footer.appendChild(bt);
+  }
   footer.appendChild(el('span', null, 'Salvo em: ' + data.saved_path));
 
   const actions = el('div', 'img-actions');
@@ -786,8 +792,8 @@ function buildImageCard(data, prompt) {
   bGodot.onclick = () => openGodot(data);
   if (!/\.png$/i.test(data.file_name || '')) { bGodot.disabled = true; bGodot.title = 'Só imagens PNG da galeria'; }
 
-  const bEdit = el('button', 'mini-btn', '✏️ Editar');
-  bEdit.title = 'Abre esta imagem no Editor de Imagens & Pixel Art';
+  const bEdit = el('button', 'mini-btn', data.has_btpic ? '✏️ Editar (camadas)' : '✏️ Editar');
+  bEdit.title = data.has_btpic ? 'Reabre o projeto .btpic com todas as camadas no Editor de Imagens' : 'Abre esta imagem no Editor de Imagens & Pixel Art';
   bEdit.onclick = () => { if (window.openInEditor) openInEditor(src, data.file_name); };
 
   const bTag = el('button', 'mini-btn', '🏷 História');
@@ -3428,4 +3434,166 @@ window.toggleConsoleNetLog = async function (enabled) {
     const d = await r.json();
     if (window.setStatus) setStatus(d && d.monitor_network ? 'Monitoramento de rede no console ativado.' : 'Console de rede silenciado.');
   } catch (e) { /* ignore */ }
+};
+
+let _galImportState = null;
+
+window.openGalleryImportModal = async function () {
+  if (window.loadLoreUniverses && (!window.loreListUniverses || !loreListUniverses().length)) {
+    await loadLoreUniverses().catch(() => {});
+  }
+  const sel = document.getElementById('gal-imp-story');
+  if (sel) {
+    sel.innerHTML = '<option value="">(Sem projeto/história)</option>';
+    const universes = window.loreListUniverses ? loreListUniverses() : [];
+    universes.forEach(u => {
+      const ou = document.createElement('option');
+      ou.value = JSON.stringify({ universe_id: u.id, universe_name: u.name, work_id: '', work_title: '' });
+      ou.textContent = '📚 ' + u.name + ' (universo geral)';
+      sel.appendChild(ou);
+      (u.works || []).forEach(w => {
+        const ow = document.createElement('option');
+        ow.value = JSON.stringify({ universe_id: u.id, universe_name: u.name, work_id: w.id, work_title: w.title });
+        ow.textContent = `   ↳ ${u.name} · ${w.title}`;
+        sel.appendChild(ow);
+      });
+    });
+  }
+  _galImportState = null;
+  const f = document.getElementById('gal-imp-file');
+  if (f) f.value = '';
+  const pw = document.getElementById('gal-imp-prev-wrap');
+  if (pw) pw.style.display = 'none';
+  const prev = document.getElementById('gal-imp-preview');
+  if (prev) prev.src = '';
+  const info = document.getElementById('gal-imp-info');
+  if (info) info.textContent = 'Selecione um arquivo (JPG, BMP, GIF, PNG, PSD ou BTPIC) para visualizar.';
+  const nm = document.getElementById('gal-imp-name');
+  if (nm) nm.value = '';
+  const btn = document.getElementById('gal-imp-save-btn');
+  if (btn) btn.disabled = true;
+  const ov = document.getElementById('gal-import-modal');
+  if (ov) ov.style.display = 'flex';
+};
+
+window.onGalleryImportFile = async function (input) {
+  const file = input.files && input.files[0];
+  if (!file) return;
+  const ext = (file.name.split('.').pop() || '').toLowerCase();
+  const base = file.name.replace(/\.[a-z0-9]+$/i, '').replace(/[^\w-]/g, '_') || 'imagem';
+  const nm = document.getElementById('gal-imp-name');
+  const info = document.getElementById('gal-imp-info');
+  const prev = document.getElementById('gal-imp-preview');
+  const pw = document.getElementById('gal-imp-prev-wrap');
+  const btn = document.getElementById('gal-imp-save-btn');
+  if (nm) nm.value = base;
+  if (btn) btn.disabled = true;
+  if (info) info.textContent = 'Carregando pré-visualização...';
+  try {
+    let dataUrl = '', btpicJson = null, dims = '';
+    if (ext === 'btpic') {
+      const txt = await file.text();
+      const data = JSON.parse(txt);
+      if (!data || !Array.isArray(data.layers)) throw new Error('Arquivo .btpic inválido.');
+      const bw = Math.max(1, Number(data.w) || 256);
+      const bh = Math.max(1, Number(data.h) || 256);
+      const c = document.createElement('canvas');
+      c.width = bw; c.height = bh;
+      const ctx = c.getContext('2d');
+      for (const l of data.layers) {
+        if (!l || !l.data_url || l.isGroup || l.isGuide3D || l.visible === false) continue;
+        await new Promise(res => {
+          const im = new Image();
+          im.onload = () => { ctx.drawImage(im, 0, 0, bw, bh); res(); };
+          im.onerror = res;
+          im.src = l.data_url;
+        });
+      }
+      dataUrl = c.toDataURL('image/png');
+      btpicJson = txt;
+      dims = `${bw}×${bh}px · ${data.layers.length} camada(s) (.btpic)`;
+    } else if (ext === 'psd') {
+      const buf = await file.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      let bin = '';
+      for (let i = 0; i < bytes.length; i += 8192) {
+        bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+      }
+      const r = await fetch('/api/image/decode-psd', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ data_b64: btoa(bin) })
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || !d.ok) throw new Error(d.message || 'Falha ao ler .PSD');
+      dataUrl = d.data_url;
+      dims = `${d.width}×${d.height}px · PSD mesclado`;
+    } else {
+      const rawUrl = await new Promise((res, rej) => {
+        const rd = new FileReader();
+        rd.onload = () => res(rd.result);
+        rd.onerror = rej;
+        rd.readAsDataURL(file);
+      });
+      const im = await new Promise((res, rej) => {
+        const img = new Image();
+        img.onload = () => res(img);
+        img.onerror = () => rej(new Error('Formato de imagem não suportado pelo navegador.'));
+        img.src = rawUrl;
+      });
+      if (ext === 'gif' && /^data:image\/gif;base64,/i.test(rawUrl)) {
+        dataUrl = rawUrl;
+      } else {
+        const c = document.createElement('canvas');
+        c.width = im.naturalWidth; c.height = im.naturalHeight;
+        c.getContext('2d').drawImage(im, 0, 0);
+        dataUrl = ext === 'jpg' || ext === 'jpeg' ? c.toDataURL('image/jpeg', 0.94) : c.toDataURL('image/png');
+      }
+      dims = `${im.naturalWidth}×${im.naturalHeight}px · ${ext.toUpperCase()}`;
+    }
+    _galImportState = { dataUrl, btpicJson, ext };
+    if (prev) prev.src = dataUrl;
+    if (pw) pw.style.display = 'flex';
+    if (info) info.textContent = '✅ ' + dims;
+    if (btn) btn.disabled = false;
+  } catch (e) {
+    _galImportState = null;
+    if (pw) pw.style.display = 'none';
+    if (info) info.textContent = '❌ Erro: ' + e.message;
+  }
+};
+
+window.confirmGalleryImport = async function () {
+  if (!_galImportState) return;
+  const btn = document.getElementById('gal-imp-save-btn');
+  if (btn) btn.disabled = true;
+  const rawName = (document.getElementById('gal-imp-name')?.value || 'imagem').trim().replace(/[^\w-]/g, '_') || 'imagem';
+  const extOut = _galImportState.ext === 'jpg' || _galImportState.ext === 'jpeg' ? 'jpg' : (_galImportState.ext === 'gif' && /^data:image\/gif/i.test(_galImportState.dataUrl) ? 'gif' : 'png');
+  const fileName = `${rawName}.${extOut}`;
+  let storyMeta = { universe_id: '', universe_name: '', work_id: '', work_title: '' };
+  const sv = document.getElementById('gal-imp-story')?.value;
+  if (sv) { try { storyMeta = JSON.parse(sv); } catch (e) {} }
+  try {
+    const r = await fetch('/api/image/upload', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        label: rawName,
+        file_name: fileName,
+        overwrite: false,
+        data_url: _galImportState.dataUrl,
+        btpic: _galImportState.btpicJson || null,
+        prompt: 'Importada para a Galeria',
+        ...storyMeta,
+      })
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.ok) throw new Error(d.message || d.error || ('HTTP ' + r.status));
+    document.getElementById('gal-import-modal').style.display = 'none';
+    if (typeof prependGalleryCard === 'function') prependGalleryCard(d, 'Importada para a Galeria');
+    if (typeof setStatus === 'function') setStatus('📥 Imagem importada na Galeria: ' + (d.file_name || fileName));
+  } catch (e) {
+    alert('Não deu para importar na galeria: ' + e.message);
+    if (btn) btn.disabled = false;
+  }
 };

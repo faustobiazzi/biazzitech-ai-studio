@@ -354,12 +354,22 @@
     return obj.type === 'hand' ? buildHandFaces(obj)
       : (obj.type === 'bust' ? buildBustFaces(obj) : buildMannequinFaces(obj));
   }
+  function getObjScaleVec(obj, defScale = 1) {
+    const s = obj && obj.scale != null ? obj.scale : defScale;
+    const sx = obj && obj.scaleX != null ? obj.scaleX : 1;
+    const sy = obj && obj.scaleY != null ? obj.scaleY : 1;
+    const sz = obj && obj.scaleZ != null ? obj.scaleZ : 1;
+    return [s * sx, s * sy, s * sz];
+  }
+  function vMul(p, sv) { return [p[0] * sv[0], p[1] * sv[1], p[2] * sv[2]]; }
+
   function computeMannequinJoints(obj) {
     const pose = obj.pose || POSE_PRESETS.stand;
     const sc = obj.scale || 1.0;
+    const sv = getObjScaleVec(obj, 1.0);
     const rot = [obj.rotX || 0, obj.rotY || 0, obj.rotZ || 0];
     const base = [obj.x || 0, obj.y || 0, obj.z || 0];
-    const toWorld = p => vAdd(base, applyEuler(vScale(p, sc), rot));
+    const toWorld = p => vAdd(base, applyEuler(vMul(p, sv), rot));
 
     const hip = [0, pose.hipY != null ? pose.hipY : 1.05, 0];
     const chestDir = applyEuler([0, 0.46, 0], pose.spine || [0, 0, 0]);
@@ -451,7 +461,7 @@
     bones.forEach(bn => addLimbPrism(faces, joints[bn.a], joints[bn.b], bn.r, rgb));
     // Head volume
     const hd = joints.head;
-    const hr = 0.14 * (obj.scale || 1);
+    const hr = 0.14 * (obj.scale || 1) * (obj.headScale || 1);
     const s = buildSphereFaces({ x: hd[0], y: hd[1] - hr, z: hd[2], r: hr, color: obj.color || '#cbd5e1' });
     faces.push(...s.faces);
     return { joints, bones, faces };
@@ -460,10 +470,11 @@
   function buildHandFaces(obj) {
     const pose = obj.pose || HAND_PRESETS.open;
     const sc = obj.scale || 1.35;
+    const sv = getObjScaleVec(obj, 1.35);
     const sgn = obj.side === 'left' ? -1 : 1;
     const rot = [obj.rotX || 0, obj.rotY || 0, obj.rotZ || 0];
     const base = [obj.x || 0, obj.y || 0.25, obj.z || 0];
-    const toWorld = p => vAdd(base, applyEuler(vScale(p, sc), rot));
+    const toWorld = p => vAdd(base, applyEuler(vMul(p, sv), rot));
 
     const wrist = [0, 0.2, 0];
     const palmTop = [0, 0.72, 0];
@@ -512,9 +523,10 @@
   function buildBustFaces(obj) {
     const pose = obj.pose || { spine: [0, 0, 0], head: [0, 0, 0] };
     const sc = obj.scale || 1.25;
+    const sv = getObjScaleVec(obj, 1.25);
     const rot = [obj.rotX || 0, obj.rotY || 0, obj.rotZ || 0];
     const base = [obj.x || 0, obj.y || 0, obj.z || 0];
-    const toWorld = p => vAdd(base, applyEuler(vScale(p, sc), rot));
+    const toWorld = p => vAdd(base, applyEuler(vMul(p, sv), rot));
     const rgb = hexToRgb(obj.color || '#e2e8f0');
     const faces = [];
 
@@ -1085,12 +1097,12 @@
   }
 
   function buildCustomMeshFaces(obj) {
-    const sc = obj.scale != null ? obj.scale : 1;
+    const sv = getObjScaleVec(obj, 1);
     const ox = obj.x || 0, oy = obj.y || 0, oz = obj.z || 0;
     const rgb = hexToRgb(obj.color || '#cbd5e1');
     const euler = [obj.rotX || 0, obj.rotY || 0, obj.rotZ || 0];
     const xform = p => {
-      const sp = [p[0] * sc, p[1] * sc, p[2] * sc];
+      const sp = vMul(p, sv);
       const rp = applyEuler(sp, euler);
       return [rp[0] + ox, rp[1] + oy, rp[2] + oz];
     };
@@ -1240,6 +1252,95 @@
     return o;
   }
 
+  function buildScaleHtml(obj, fnName) {
+    const sc = obj.scale != null ? obj.scale : (obj.type === 'hand' ? 1.35 : (obj.type === 'bust' ? 1.25 : 1));
+    const sx = obj.scaleX != null ? obj.scaleX : 1;
+    const sy = obj.scaleY != null ? obj.scaleY : 1;
+    const sz = obj.scaleZ != null ? obj.scaleZ : 1;
+    const hs = obj.headScale != null ? obj.headScale : 1;
+    const defSc = obj.type === 'hand' ? 1.35 : (obj.type === 'bust' ? 1.25 : 1);
+    const rows = [
+      ['scale', '⤢ Geral', 'Escala proporcional (mantém as proporções)', sc, 0.4, 2.8, defSc],
+      ['scaleX', '↔ Largura', 'Distorce na horizontal (eixo X)', sx, 0.4, 2.5, 1],
+      ['scaleY', '↕ Altura', 'Distorce na vertical (eixo Y)', sy, 0.4, 2.5, 1],
+      ['scaleZ', '⇄ Profund.', 'Distorce em profundidade (eixo Z)', sz, 0.4, 2.5, 1],
+    ];
+    if (obj.type === 'mannequin') rows.push(['headScale', '● Cabeça', 'Tamanho da cabeça (bom para chibi/estilizado)', hs, 0.5, 2.5, 1]);
+    const pct = v => Math.round(Number(v) * 100) + '%';
+    const rowHtml = ([k, label, tip, val, mn, mx, def]) =>
+      `<div title="${tip}" style="display:grid;grid-template-columns:72px 1fr 42px 22px;align-items:center;gap:6px;margin:3px 0">` +
+      `<span style="white-space:nowrap">${label}</span>` +
+      `<input type="range" min="${mn}" max="${mx}" step="0.05" value="${val}" style="width:100%;min-width:110px;margin:0" oninput="this.nextElementSibling.textContent=Math.round(this.value*100)+'%';${fnName}('${k}',this.value)">` +
+      `<span style="text-align:right;font-variant-numeric:tabular-nums;color:var(--muted)">${pct(val)}</span>` +
+      `<button type="button" class="mini-btn" title="Restaurar" style="padding:1px 4px" onclick="const r=this.parentElement.querySelector('input');r.value=${def};r.dispatchEvent(new Event('input'))">↺</button>` +
+      `</div>`;
+    const open = window.__g3dScaleOpen ? 'open' : '';
+    const pos = window.__g3dScalePos || { top: 120, left: 120 };
+    const changed = Math.abs(sc - defSc) > 0.001 || sx !== 1 || sy !== 1 || sz !== 1 || hs !== 1;
+    return `<details ${open} style="display:inline-block" ontoggle="window.__g3dScaleOpen=this.open;if(this.open&&window.EdGuide3D)window.EdGuide3D.placeScalePanel(this)">` +
+      `<summary class="mini-btn" title="Tamanho / proporções do objeto" style="list-style:none;cursor:pointer;padding:2px 8px;${changed ? 'border-color:var(--accent,#f0a020);' : ''}">📐 Tamanho ▾</summary>` +
+      `<div style="position:fixed;top:${pos.top}px;left:${pos.left}px;width:260px;max-height:calc(100vh - 12px);overflow:auto;box-sizing:border-box;z-index:9999;background:var(--panel,#1b1f27);border:1px solid var(--border,#333);border-radius:8px;padding:8px 10px;box-shadow:0 6px 20px rgba(0,0,0,.45);font-size:12px">` +
+      `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px"><b>📐 Tamanho e proporções</b>` +
+      `<button type="button" class="mini-btn" style="padding:1px 6px" onclick="this.closest('details').open=false">✕</button></div>` +
+      rows.map(rowHtml).join('') +
+      `</div></details>`;
+  }
+
+  // Posiciona o painel 📐 Tamanho sempre dentro da tela (abre para cima se faltar espaço embaixo)
+  function placeScalePanel(det) {
+    if (!det) return;
+    const sum = det.firstElementChild, p = det.lastElementChild;
+    if (!sum || !p) return;
+    const r = sum.getBoundingClientRect();
+    const vw = window.innerWidth, vh = window.innerHeight, m = 6;
+    const w = p.offsetWidth || 260, h = p.offsetHeight || 220;
+    let left = Math.max(m, Math.min(vw - w - m, r.left));
+    let top = r.bottom + 4;
+    if (top + h > vh - m) {
+      const above = r.top - h - 4;
+      top = above >= m ? above : Math.max(m, vh - h - m);
+    }
+    window.__g3dScalePos = { top, left };
+    p.style.top = top + 'px';
+    p.style.left = left + 'px';
+  }
+  window.addEventListener('resize', () => {
+    document.querySelectorAll('details[open] > summary[title^="Tamanho"]').forEach(s => placeScalePanel(s.parentElement));
+  });
+
+  function projectMannequin2D(scene, obj, w, h) {
+    if (!obj || obj.type !== 'mannequin') return null;
+    const cam = (scene && scene.camera) || { yaw: 0, pitch: 20, dist: 6.2, fov: 45 };
+    const basis = getCameraBasis(cam);
+    const { joints } = computeMannequinJoints(obj);
+    const joints2d = {};
+    Object.keys(joints).forEach(k => {
+      const p = projectPt(joints[k], cam, basis, w, h);
+      if (p) joints2d[k] = { x: p.x, y: p.y, z: p.z };
+    });
+    return { joints2d };
+  }
+
+  function dragJointInScreen(scene, obj, poseKey, origVec, dx, dy) {
+    const cam = (scene && scene.camera) || { yaw: 0, pitch: 20, dist: 5 };
+    const basis = getCameraBasis(cam);
+    const invEuler = [obj.rotX || 0, obj.rotY || 0, obj.rotZ || 0];
+    const localR = unapplyEuler(basis.right, invEuler);
+    const localU = unapplyEuler(basis.up, invEuler);
+    const moveLocal = vAdd(vScale(localR, dx), vScale(localU, -dy));
+    const isUp = poseKey === 'spine' || poseKey === 'head';
+    let dRx, dRz;
+    if (isUp) {
+      dRx = moveLocal[2] * 0.8 + (Math.abs(localU[2]) < 0.25 ? dy * 0.45 : 0);
+      dRz = -moveLocal[0] * 0.8;
+    } else {
+      dRx = -moveLocal[2] * 0.8 + (Math.abs(localU[2]) < 0.25 ? dy * 0.45 : 0);
+      dRz = moveLocal[0] * 0.8;
+    }
+    const clamp = v => Math.max(-150, Math.min(150, Math.round(v)));
+    return [clamp((origVec[0] || 0) + dRx), origVec[1] || 0, clamp((origVec[2] || 0) + dRz)];
+  }
+
   function buildObjectFaces(obj) {
     if (!obj) return null;
     if (obj.type === 'cube') return buildCubeFaces(obj);
@@ -1268,6 +1369,10 @@
     clonePose,
     interpolateScene,
     buildRotHtml,
+    buildScaleHtml,
+    dragJointInScreen,
+    placeScalePanel,
+    projectMannequin2D,
     showCtxMenu,
     hideCtxMenu,
     buildCtxItems,

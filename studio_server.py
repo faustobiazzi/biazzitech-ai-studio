@@ -328,6 +328,116 @@ def sidecar_json_path(img_path: str) -> str:
     return os.path.splitext(img_path)[0] + ".json"
 
 
+def sidecar_btpic_path(img_path: str) -> str:
+    """Caminho do projeto editável .btpic (camadas) anexo de uma imagem da galeria."""
+    return os.path.splitext(img_path)[0] + ".btpic"
+
+
+def write_btpic_sidecar(img_path: str, btpic) -> bool:
+    """Grava (ou remove, se btpic vier vazio) o .btpic anexo. Devolve True se ficou gravado."""
+    bp = sidecar_btpic_path(img_path)
+    if not btpic:
+        if os.path.isfile(bp):
+            try:
+                os.remove(bp)
+            except OSError:
+                pass
+        return False
+    text = btpic if isinstance(btpic, str) else json.dumps(btpic, ensure_ascii=False)
+    if len(text) > 120 * 1024 * 1024:
+        raise ValueError("Projeto .btpic muito grande.")
+    tmp = f"{bp}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(tmp, bp)
+    return True
+
+
+def _png_from_btpic(btpic_path: str) -> bytes:
+    """Extrai um PNG representativo de um .btpic (para exibir na galeria quando copiado para a pasta)."""
+    try:
+        with open(btpic_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        for l in (data.get("layers") or []):
+            if not isinstance(l, dict) or l.get("isGroup") or l.get("isGuide3D") or l.get("visible") is False:
+                continue
+            du = l.get("data_url") or ""
+            m = re.match(r"^data:image/png;base64,(.+)$", du, re.S)
+            if m:
+                return base64.b64decode(m.group(1))
+    except Exception:
+        pass
+    return b""
+
+
+def _decode_psd_merged_png(psd_bytes: bytes):
+    """Decodifica a imagem mesclada de um .PSD 8-bit RGB/RGBA (raw ou RLE PackBits) para PNG bytes."""
+    import zlib
+    if len(psd_bytes) < 26 or psd_bytes[:4] != b"8BPS":
+        raise ValueError("Arquivo .PSD inválido.")
+    ver, = struct.unpack(">H", psd_bytes[4:6])
+    if ver != 1:
+        raise ValueError("Apenas .PSD padrão (versão 1) é suportado.")
+    channels, h, w, depth, mode = struct.unpack(">HIIHH", psd_bytes[12:26])
+    if depth != 8 or mode != 3 or channels < 3 or w <= 0 or h <= 0 or w > 8192 or h > 8192:
+        raise ValueError(f"PSD não suportado (modo={mode}, bits={depth}, canais={channels}).")
+    pos = 26
+    for _ in range(3):  # Color Mode Data, Image Resources, Layer & Mask Info
+        sec_len, = struct.unpack(">I", psd_bytes[pos:pos + 4])
+        pos += 4 + sec_len
+    comp, = struct.unpack(">H", psd_bytes[pos:pos + 2])
+    pos += 2
+    n_ch = min(4, channels)
+    plane_sz = w * h
+    planes = []
+    if comp == 0:
+        for ch in range(n_ch):
+            start = pos + ch * plane_sz
+            planes.append(psd_bytes[start:start + plane_sz])
+    elif comp == 1:
+        # PackBits RLE: primeiro vem tabela de comprimentos (channels * h * 2 bytes)
+        counts_pos = pos
+        pos += channels * h * 2
+        for ch in range(n_ch):
+            out = bytearray()
+            for row in range(h):
+                row_len, = struct.unpack(">H", psd_bytes[counts_pos:counts_pos + 2])
+                counts_pos += 2
+                end_row = pos + row_len
+                while pos < end_row:
+                    n = struct.unpack(">b", psd_bytes[pos:pos + 1])[0]
+                    pos += 1
+                    if n >= 0:
+                        k = n + 1
+                        out.extend(psd_bytes[pos:pos + k])
+                        pos += k
+                    elif n != -128:
+                        k = -n + 1
+                        out.extend(psd_bytes[pos:pos + 1] * k)
+                        pos += 1
+                if len(out) < (row + 1) * w:
+                    out.extend(b"\x00" * ((row + 1) * w - len(out)))
+            planes.append(bytes(out[:plane_sz]))
+    else:
+        raise ValueError(f"Compressão PSD não suportada ({comp}).")
+
+    alpha = planes[3] if n_ch >= 4 else (b"\xff" * plane_sz)
+    raw = bytearray()
+    for y in range(h):
+        raw.append(0)  # filtro PNG None
+        row_off = y * w
+        for x in range(w):
+            idx = row_off + x
+            raw.extend((planes[0][idx], planes[1][idx], planes[2][idx], alpha[idx]))
+
+    def _chunk(tag, cdata):
+        return struct.pack(">I", len(cdata)) + tag + cdata + struct.pack(">I", zlib.crc32(tag + cdata) & 0xFFFFFFFF)
+
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)
+    png = b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", zlib.compress(bytes(raw), 6)) + _chunk(b"IEND", b"")
+    return w, h, png
+
+
 def _image_dimensions(data: bytes):
     """Extrai (largura, altura) de PNG, JPEG, GIF ou WEBP usando só a biblioteca padrão."""
     if not data or len(data) < 16:
@@ -514,11 +624,12 @@ def delete_output_image(name: str) -> bool:
         existed = os.path.isfile(img_path)
         if existed:
             os.remove(img_path)
-        if os.path.isfile(jpath):
-            try:
-                os.remove(jpath)
-            except OSError:
-                pass
+        for extra in (jpath, sidecar_btpic_path(img_path)):
+            if os.path.isfile(extra):
+                try:
+                    os.remove(extra)
+                except OSError:
+                    pass
         return existed
 
 
@@ -537,6 +648,7 @@ def sync_output_images() -> list:
 
         images_by_stem = {}
         json_by_stem = {}
+        btpic_by_stem = {}
         for name in entries:
             full = os.path.join(out_dir, name)
             if not os.path.isfile(full) or name.endswith(".tmp"):
@@ -547,6 +659,22 @@ def sync_output_images() -> list:
             elif re.match(r"^[\w.-]+\.json$", name, re.IGNORECASE):
                 key = os.path.splitext(name)[0].lower()
                 json_by_stem[key] = name
+            elif re.match(r"^[\w.-]+\.btpic$", name, re.IGNORECASE):
+                key = os.path.splitext(name)[0].lower()
+                btpic_by_stem[key] = name
+
+        # 0) Se houver .btpic copiado manualmente sem imagem PNG correspondente, gera o PNG para aparecer na galeria
+        for key, bpname in btpic_by_stem.items():
+            if key not in images_by_stem:
+                png_bytes = _png_from_btpic(os.path.join(out_dir, bpname))
+                if png_bytes:
+                    png_name = os.path.splitext(bpname)[0] + ".png"
+                    png_path = os.path.join(out_dir, png_name)
+                    tmp_p = f"{png_path}.{os.getpid()}.tmp"
+                    with open(tmp_p, "wb") as f:
+                        f.write(png_bytes)
+                    os.replace(tmp_p, png_path)
+                    images_by_stem.setdefault(key, []).append(png_name)
 
         # 1) Remove qualquer .json órfão (sem imagem correspondente de mesmo nome-base)
         for key, jname in list(json_by_stem.items()):
@@ -651,7 +779,9 @@ def sync_output_images() -> list:
                         except OSError:
                             pass
 
-            items.append(_public_gallery_item(img_path, record))
+            gitem = _public_gallery_item(img_path, record)
+            gitem["has_btpic"] = os.path.isfile(sidecar_btpic_path(img_path))
+            items.append(gitem)
 
         items.sort(key=lambda x: (float(x.get("created_at") or 0), x.get("file_name") or ""), reverse=True)
         return items
@@ -1219,7 +1349,29 @@ class StudioHandler(BaseHTTPRequestHandler):
             qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             name = (qs.get("name") or [""])[0]
             p = resolve_output_image(name)
-            self._send_json(200, {"exists": bool(p), "file_name": name})
+            self._send_json(200, {"exists": bool(p), "file_name": name,
+                                  "has_btpic": bool(p and os.path.isfile(sidecar_btpic_path(p)))})
+            return
+
+        if parsed_path == "/api/image/btpic":
+            # Projeto editável (camadas) salvo junto com uma imagem da galeria
+            if not self._guard("imagens"):
+                return
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            name = (qs.get("name") or [""])[0]
+            p = resolve_output_image(name)
+            bp = sidecar_btpic_path(p) if p else ""
+            if not p or not self._can_see_image(name) or not os.path.isfile(bp):
+                self._send_json(404, {"ok": False, "message": "Sem projeto .btpic para esta imagem."})
+                return
+            with open(bp, "rb") as f:
+                raw = f.read()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(raw)
             return
 
         if parsed_path == "/api/images":
@@ -2154,6 +2306,20 @@ class StudioHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"ok": True, **fixed})
             return
 
+        if parsed_path == "/api/image/decode-psd":
+            if not self._guard("imagens", check_origin=True):
+                return
+            req = self._read_json(body)
+            b64 = req.get("data_b64") or ""
+            try:
+                raw_psd = base64.b64decode(b64)
+                w, h, png = _decode_psd_merged_png(raw_psd)
+                durl = "data:image/png;base64," + base64.b64encode(png).decode("ascii")
+                self._send_json(200, {"ok": True, "width": w, "height": h, "data_url": durl})
+            except Exception as e:
+                self._send_json(400, {"ok": False, "message": str(e)})
+            return
+
         if parsed_path == "/api/image/upload":
             # Salva na galeria uma imagem montada no painel (ex.: página de quadrinhos)
             if not self._guard("imagens", check_origin=True):
@@ -2200,7 +2366,8 @@ class StudioHandler(BaseHTTPRequestHandler):
                         })
                         with open(sp, "w", encoding="utf-8") as sf:
                             json.dump(rec, sf, ensure_ascii=False, indent=2)
-                    self._send_json(200, {"ok": True, **rec, "overwritten": True, "data_url": req["data_url"]})
+                        has_btpic = write_btpic_sidecar(existing, req.get("btpic"))
+                    self._send_json(200, {"ok": True, **rec, "overwritten": True, "has_btpic": has_btpic, "data_url": req["data_url"]})
                     return
             stem = re.sub(r"[^\w-]", "_", os.path.splitext(raw_name)[0])[:60] if raw_name else f"{label}_{int(time.time())}"
             stem = stem or f"{label}_{int(time.time())}"
@@ -2215,7 +2382,13 @@ class StudioHandler(BaseHTTPRequestHandler):
                 "work_title": req.get("work_title") or "",
                 "settings": req.get("settings") if isinstance(req.get("settings"), dict) else {},
             })
-            self._send_json(200, {"ok": True, **saved, "data_url": req["data_url"]})
+            has_btpic = False
+            if req.get("btpic"):
+                new_path = resolve_output_image(saved.get("file_name"))
+                if new_path:
+                    with _gallery_lock:
+                        has_btpic = write_btpic_sidecar(new_path, req.get("btpic"))
+            self._send_json(200, {"ok": True, **saved, "has_btpic": has_btpic, "data_url": req["data_url"]})
             return
 
         if parsed_path == "/api/chat":

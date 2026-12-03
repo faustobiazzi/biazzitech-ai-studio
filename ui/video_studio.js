@@ -841,7 +841,8 @@
           <option value="sit" ${obj.poseName==='sit'?'selected':''}>🪑 Sentado</option>
           <option value="action" ${obj.poseName==='action'?'selected':''}>🥊 Ação</option>
         </select>
-        ${window.EdGuide3D.buildRotHtml(obj, 'vidG3dSetObjProp')}`;
+        ${window.EdGuide3D.buildRotHtml(obj, 'vidG3dSetObjProp')}
+        ${window.EdGuide3D.buildScaleHtml(obj, 'vidG3dSetObjProp')}`;
     } else if (obj.type === 'hand') {
       box.innerHTML = `${modelBtn('hand')}<select style="width:auto" onchange="vidG3dSetObjStr('side',this.value)">
           <option value="right" ${obj.side!=='left'?'selected':''}>🤚 Direita</option>
@@ -854,10 +855,14 @@
           <option value="peace" ${obj.poseName==='peace'?'selected':''}>✌ Paz</option>
           <option value="grab" ${obj.poseName==='grab'?'selected':''}>🤏 Segurar</option>
         </select>
-        ${window.EdGuide3D.buildRotHtml(obj, 'vidG3dSetObjProp')}`;
+        ${window.EdGuide3D.buildRotHtml(obj, 'vidG3dSetObjProp')}
+        ${window.EdGuide3D.buildScaleHtml(obj, 'vidG3dSetObjProp')}`;
     } else if (obj.type === 'bust') {
       box.innerHTML = `${modelBtn('bust')}${window.EdGuide3D.buildRotHtml(obj, 'vidG3dSetObjProp')}
-        <label>Esc:<input type="range" min="0.6" max="2.2" step="0.1" value="${obj.scale||1.25}" style="width:42px" oninput="vidG3dSetObjProp('scale',this.value)"></label>`;
+        ${window.EdGuide3D.buildScaleHtml(obj, 'vidG3dSetObjProp')}`;
+    } else if (obj.type === 'mesh') {
+      box.innerHTML = `${window.EdGuide3D.buildRotHtml(obj, 'vidG3dSetObjProp')}
+        ${window.EdGuide3D.buildScaleHtml(obj, 'vidG3dSetObjProp')}`;
     }
   }
 
@@ -2064,13 +2069,14 @@
   };
 
   // ---------------- Assets no Projeto & Salvar/Abrir .btvideo & IA Timeline ----------------
-  function addAssetItem(name, dataUrl) {
-    if (!dataUrl || vidState.assets.some(a => a.data_url === dataUrl)) {
+  function addAssetItem(name, dataUrl, extra) {
+    if (!dataUrl || vidState.assets.some(a => a.data_url === dataUrl && !(extra && extra.btpicData))) {
       renderAssetsList();
       return;
     }
-    vidState.assets.push({ id: Math.random().toString(36).slice(2, 8), name: name || 'Asset', data_url: dataUrl });
+    vidState.assets.push({ id: Math.random().toString(36).slice(2, 8), name: name || 'Asset', data_url: dataUrl, ...(extra || {}) });
     renderAssetsList();
+    return vidState.assets[vidState.assets.length - 1];
   }
 
   function renderAssetsList() {
@@ -2085,8 +2091,24 @@
       const card = document.createElement('div');
       card.className = 'vid-asset-card';
       const isVid = a.type === 'video';
-      card.title = isVid ? 'Clique para adicionar à timeline (camada de vídeo + áudio)' : 'Clique para inserir no Keyframe atual';
-      card.onclick = () => isVid ? window.vidInsertVideoAsset(a.id) : window.vidInsertAssetIntoKf(a.id);
+      const rigLayerIdx = a.btpicData ? vidState.layers.findIndex(l => l.rig && (l.rig.sourceAssetId === a.id || l.rig.sourceName === a.name)) : -1;
+      card.title = isVid ? 'Clique para adicionar à timeline (camada de vídeo + áudio)'
+        : (rigLayerIdx >= 0 ? 'Clique para editar o Rig 2D e componentes desta imagem .btpic'
+          : (a.btpicData ? 'Clique para configurar Rig 2D ou inserir no Keyframe' : 'Clique para inserir no Keyframe atual'));
+      card.onclick = () => {
+        if (isVid) { window.vidInsertVideoAsset(a.id); return; }
+        if (a.btpicData) {
+          if (rigLayerIdx >= 0) {
+            vidState.activeLayer = rigLayerIdx;
+            renderLayersList();
+            window.vidOpenRigWizard({ btpicData: a.btpicData, btpicName: a.name, assetId: a.id, editExisting: true });
+          } else {
+            promptBtpicRig(a.name, a.btpicData, a.id);
+          }
+          return;
+        }
+        window.vidInsertAssetIntoKf(a.id);
+      };
       if (isVid) {
         const badge = document.createElement('div');
         badge.className = 'vid-asset-badge';
@@ -2099,7 +2121,19 @@
       }
       const sp = document.createElement('span');
       sp.style.cssText = 'flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
-      sp.textContent = a.name;
+      sp.textContent = (a.btpicData ? '🗂 ' : '') + a.name;
+      if (a.btpicData) {
+        const rigBtn = document.createElement('button');
+        rigBtn.className = 'ed-layer-btn';
+        rigBtn.textContent = '🦴';
+        rigBtn.title = rigLayerIdx >= 0 ? 'Editar Rig 2D e componentes deste .btpic' : 'Implementar Rig 2D a partir das camadas deste .btpic';
+        rigBtn.onclick = e => {
+          e.stopPropagation();
+          if (rigLayerIdx >= 0) { vidState.activeLayer = rigLayerIdx; renderLayersList(); }
+          window.vidOpenRigWizard({ btpicData: a.btpicData, btpicName: a.name, assetId: a.id, editExisting: rigLayerIdx >= 0 });
+        };
+        card.appendChild(rigBtn);
+      }
       const del = document.createElement('button');
       del.className = 'ed-layer-btn';
       del.textContent = '✕';
@@ -2133,6 +2167,11 @@
       if (vidState.selectedClip && !getSelectedClipRef()) vidState.selectedClip = null;
     } else {
       vidState.layers.forEach(l => {
+        if (l.rig && (l.rig.sourceAssetId === a.id || (a.btpicData && l.rig.sourceName === a.name))) {
+          l.rig = null;
+          l.parentLink = null;
+          Object.values(l.keyframes || {}).forEach(kf => { kf.rigPose = null; });
+        }
         Object.values(l.keyframes || {}).forEach(kf => {
           if (!Array.isArray(kf.usedAssets) || !kf.usedAssets.length) return;
           const remaining = [];
@@ -2300,6 +2339,47 @@
     input.value = '';
   };
 
+  async function flattenBtpicPreview(data) {
+    const bw = Math.max(1, Number(data.w) || 256);
+    const bh = Math.max(1, Number(data.h) || 256);
+    const c = document.createElement('canvas');
+    c.width = bw; c.height = bh;
+    const ctx = c.getContext('2d');
+    for (const l of (data.layers || [])) {
+      if (!l || !l.data_url || l.isGroup || l.isGuide3D || l.visible === false) continue;
+      await new Promise(res => {
+        const im = new Image();
+        im.onload = () => { ctx.drawImage(im, 0, 0, bw, bh); res(); };
+        im.onerror = res;
+        im.src = l.data_url;
+      });
+    }
+    return c.toDataURL('image/png');
+  }
+
+  function promptBtpicRig(name, btpicData, assetId) {
+    const nLayers = (btpicData.layers || []).filter(l => l && !l.isGroup && !l.isGuide3D && l.visible !== false).length;
+    if (confirm(`🗂 Projeto "${name}" carregado nos Assets (${nLayers} camadas).\n\nDeseja implementar Rig 2D usando essas camadas e o Guia 3D agora?`)) {
+      window.vidOpenRigWizard({ btpicData, btpicName: name, assetId });
+    }
+  }
+
+  window.vidImportBtpicFile = async function (input) {
+    const file = input.files && input.files[0];
+    if (!file) return;
+    try {
+      const data = JSON.parse(await file.text());
+      if (!data || !Array.isArray(data.layers)) throw new Error('Arquivo .btpic inválido.');
+      const previewUrl = await flattenBtpicPreview(data);
+      const name = file.name.replace(/\.[a-z0-9]+$/i, '');
+      const added = addAssetItem(name, previewUrl, { btpicData: data });
+      promptBtpicRig(name, data, added && added.id);
+    } catch (e) {
+      alert('Erro ao importar .btpic: ' + e.message);
+    }
+    input.value = '';
+  };
+
   window.vidOpenGalleryAssets = async function () {
     const ov = $('vid-gal-modal'), grid = $('vid-gal-grid');
     if (!ov || !grid) return;
@@ -2319,10 +2399,17 @@
         imEl.style.cssText = 'width:100%;height:92px;object-fit:cover;border-radius:4px';
         const nm = document.createElement('span');
         nm.style.cssText = 'font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;width:100%';
-        nm.textContent = item.label || item.file_name;
+        nm.textContent = (item.has_btpic ? '🗂 ' : '') + (item.label || item.file_name);
         card.append(imEl, nm);
-        card.onclick = () => {
+        card.onclick = async () => {
           ov.style.display = 'none';
+          let btpicData = null;
+          if (item.has_btpic) {
+            try {
+              const r = await fetch('/api/image/btpic?name=' + encodeURIComponent(item.file_name));
+              if (r.ok) btpicData = await r.json();
+            } catch (e) {}
+          }
           const im = new Image();
           im.crossOrigin = 'anonymous';
           im.onload = () => {
@@ -2330,9 +2417,14 @@
             c.width = im.naturalWidth; c.height = im.naturalHeight;
             c.getContext('2d').drawImage(im, 0, 0);
             const du = c.toDataURL('image/png');
-            addAssetItem(item.label || item.file_name, du);
-            const asset = vidState.assets.find(x => x.data_url === du);
-            if (asset) window.vidInsertAssetIntoKf(asset.id);
+            const assetName = item.label || item.file_name;
+            const added = addAssetItem(assetName, du, btpicData ? { btpicData } : null);
+            if (btpicData) {
+              promptBtpicRig(assetName, btpicData, added && added.id);
+            } else {
+              const asset = vidState.assets.find(x => x.data_url === du);
+              if (asset) window.vidInsertAssetIntoKf(asset.id);
+            }
           };
           im.src = imEl.src;
         };
@@ -3217,17 +3309,28 @@
       ctx.save();
       ctx.globalAlpha = op;
       if (isSpray && !isErase) {
-        const rad = Math.max(4, sz * 1.8);
-        const count = Math.max(10, Math.min(48, Math.round(rad * 2.2)));
+        const randCol = !!$('vid-spray-rand')?.checked;
+        const angRad = ((Number($('vid-spray-ang')?.value) || 0) * Math.PI) / 180;
+        const dNorm = Math.max(0.1, Math.min(1, (Number($('vid-spray-dist')?.value) || 35) / 100));
+        const rad = Math.max(3, sz * (0.7 + 2.3 * dNorm));
+        const count = Math.max(10, Math.min(56, Math.round((10 + sz * 1.5) * (1.25 - 0.55 * dNorm))));
+        const coneLen = rad * (0.55 + 0.85 * dNorm);
         const dot = Math.max(1.2, Math.min(3, sz * 0.14));
+        ctx.globalAlpha = op * (0.98 - 0.52 * dNorm);
         pts.forEach(([px, py]) => {
           for (let i = 0; i < count; i++) {
-            const ang = Math.random() * Math.PI * 2;
-            const dist = Math.sqrt(Math.random()) * rad;
-            const dx = px + Math.cos(ang) * dist;
-            const dy = py + Math.sin(ang) * dist;
-            const hue = Math.floor(Math.random() * 360);
-            ctx.fillStyle = `hsl(${hue}, 88%, 58%)`;
+            const t = Math.pow(Math.random(), 1.35);
+            const along = t * coneLen;
+            const spread = rad * (0.3 + 0.7 * dNorm) * (0.25 + 0.75 * t);
+            const perp = (Math.random() - 0.5) * 2 * spread;
+            const dx = px + Math.cos(angRad) * along - Math.sin(angRad) * perp;
+            const dy = py + Math.sin(angRad) * along + Math.cos(angRad) * perp;
+            if (randCol) {
+              const hue = Math.floor(Math.random() * 360);
+              ctx.fillStyle = `hsl(${hue}, 88%, 58%)`;
+            } else {
+              ctx.fillStyle = col;
+            }
             ctx.beginPath();
             ctx.arc(dx, dy, dot, 0, Math.PI * 2);
             ctx.fill();
@@ -3467,7 +3570,7 @@
           const pk = vidState.g3dDrag.hit.poseKey;
           const orig = vidState.g3dDrag.origPose && vidState.g3dDrag.origPose[pk];
           if (obj && obj.pose && orig) {
-            obj.pose[pk] = [Math.max(-150, Math.min(150, Math.round(orig[0] + dy * 0.8))), orig[1] || 0, Math.max(-150, Math.min(150, Math.round(orig[2] - dx * 0.8)))];
+            obj.pose[pk] = window.EdGuide3D.dragJointInScreen(sc, obj, pk, orig, dx, dy);
           }
         }
         renderStage();
@@ -3703,7 +3806,7 @@
     });
   }
 
-  window.vidOpenRigWizard = function () {
+  window.vidOpenRigWizard = function (opts) {
     const l = vidState.layers[vidState.activeLayer];
     if (!l || !window.VidRig2D) return;
     if (!l.keyframes[vidState.curFrame]) window.vidInsertKeyframe();
@@ -3724,6 +3827,15 @@
         });
         return out;
       },
+      previewRig: (rig) => {
+        const al = vidState.layers[vidState.activeLayer];
+        if (!al || isTrackLocked(al)) return;
+        al.rig = JSON.parse(JSON.stringify(rig));
+        Object.values(al.keyframes).forEach(k => {
+          if (!k.rigPose) k.rigPose = window.VidRig2D.createDefaultPose(al.rig);
+        });
+        renderStage();
+      },
       applyRig: (rig, parentLink) => {
         const al = vidState.layers[vidState.activeLayer];
         if (!al || isTrackLocked(al)) return;
@@ -3733,6 +3845,7 @@
           if (!k.rigPose) k.rigPose = window.VidRig2D.createDefaultPose(rig);
         });
         window.vidSetTool('rig');
+        renderAssetsList();
         renderStage();
         if (window.setStatus) setStatus('Rig 2D aplicado! Arraste as juntas no palco (segure Shift para girar apenas 1 osso).');
       },
@@ -3740,10 +3853,11 @@
         const al = vidState.layers[vidState.activeLayer];
         if (!al || isTrackLocked(al)) return;
         al.rig = null;
+        renderAssetsList();
         renderStage();
         if (window.setStatus) setStatus('Rig 2D removido da camada.');
       },
-    });
+    }, opts);
   };
 
   window.vidSetMorphMode = async function (modeVal) {

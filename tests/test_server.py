@@ -232,6 +232,28 @@ class ServerTest(unittest.TestCase):
         self.assertEqual((meta2["prompt"], meta2["width"], meta2["height"], meta2["modified"]), ("90s manga hero", 24, 18, True))
         self.assertNotEqual(meta1["sha256"], meta2["sha256"])
 
+        # 3b) Projeto em camadas: salva .btpic anexo, sobrescreve no mesmo arquivo e reabre pela API
+        proj = json.dumps({"format": "biazzitech-pic-v1", "w": 16, "h": 10, "layers": [{"name": "A"}, {"name": "B"}]})
+        st, _, raw = self.call("/api/image/upload", {"data_url": durl, "label": "proj", "file_name": "proj_camadas.png", "btpic": proj})
+        self.assertEqual(st, 200)
+        pj = json.loads(raw)
+        self.assertTrue(pj["has_btpic"])
+        pj_bt = os.path.join(out_dir, os.path.splitext(pj["file_name"])[0] + ".btpic")
+        self.assertTrue(os.path.isfile(pj_bt))
+        st, _, raw = self.call("/api/image/exists?name=" + pj["file_name"])
+        self.assertTrue(json.loads(raw)["has_btpic"])
+        proj2 = proj.replace('"B"', '"C"')
+        st, _, raw = self.call("/api/image/upload", {"data_url": durl, "label": "proj", "file_name": pj["file_name"], "overwrite": True, "btpic": proj2})
+        self.assertTrue(json.loads(raw)["overwritten"])
+        st, _, raw = self.call("/api/image/btpic?name=" + pj["file_name"])
+        self.assertEqual(st, 200)
+        self.assertEqual(json.loads(raw)["layers"][1]["name"], "C")
+        n_png = len([n for n in os.listdir(out_dir) if n.startswith("proj_camadas")])
+        self.assertEqual(n_png, 3)  # .png + .json + .btpic, sem duplicar
+        st, _, _ = self.call("/api/image/delete", {"name": pj["file_name"]})
+        self.assertEqual(st, 200)
+        self.assertFalse(os.path.exists(pj_bt))
+
         # 4) Se a imagem for excluída via /api/image/delete, o .json também é removido
         st, _, _ = self.call("/api/image/delete", {"name": up["file_name"]})
         self.assertEqual(st, 200)

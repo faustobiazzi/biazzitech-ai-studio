@@ -113,6 +113,15 @@
     return state.layers[state.activeLayer] || state.layers[0];
   }
 
+  function requireVisibleLayer() {
+    const l = curLayer();
+    if (!l || l.visible === false) {
+      if (window.setStatus) setStatus('🔒 Camada oculta — ative o olho (👁) para editar ou apagar.');
+      return null;
+    }
+    return l;
+  }
+
   function hexToRgba(hex) {
     const h = hex.replace('#', '');
     return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16), 255];
@@ -371,7 +380,7 @@
     state.undoStack.length = 0;
     state.redoStack.length = 0;
     state.sourceName = '';
-    state.galleryFileName = '';
+    state.galleryFileName = ''; state.galleryOwnedFile = '';
     renderLayersList();
     edFitView();
   };
@@ -487,6 +496,7 @@
           <option value="action" ${obj.poseName === 'action' ? 'selected' : ''}>🥊 Ação</option>
         </select>
         ${window.EdGuide3D.buildRotHtml(obj, 'edG3dSetObjProp')}
+        ${window.EdGuide3D.buildScaleHtml(obj, 'edG3dSetObjProp')}
         ${jv ? `<label title="Rotação Z/Y da junta selecionada">Junta Y: <input type="range" min="-150" max="150" value="${jv[1] || 0}" style="width:44px" oninput="edG3dSetJointY(this.value)"></label>` : '<span style="color:var(--muted)">Arraste juntas azuis</span>'}`;
     } else if (obj.type === 'hand') {
       box.innerHTML = `<span style="opacity:0.4">|</span>
@@ -503,13 +513,17 @@
           <option value="grab" ${obj.poseName === 'grab' ? 'selected' : ''}>🤏 Segurar</option>
         </select>
         ${window.EdGuide3D.buildRotHtml(obj, 'edG3dSetObjProp')}
-        <label>Esc: <input type="range" min="0.5" max="2.5" step="0.1" value="${obj.scale || 1.35}" style="width:40px" oninput="edG3dSetObjProp('scale',this.value)"></label>`;
+        ${window.EdGuide3D.buildScaleHtml(obj, 'edG3dSetObjProp')}`;
     } else if (obj.type === 'bust') {
       box.innerHTML = `<span style="opacity:0.4">|</span>
         ${buildModelSelect('bust', obj.modelId)}
         ${window.EdGuide3D.buildRotHtml(obj, 'edG3dSetObjProp')}
-        <label>Esc: <input type="range" min="0.6" max="2.2" step="0.1" value="${obj.scale || 1.25}" style="width:44px" oninput="edG3dSetObjProp('scale',this.value)"></label>
+        ${window.EdGuide3D.buildScaleHtml(obj, 'edG3dSetObjProp')}
         <span style="color:var(--muted)">Arraste cabeça/ombros</span>`;
+    } else if (obj.type === 'mesh') {
+      box.innerHTML = `<span style="opacity:0.4">|</span>
+        ${window.EdGuide3D.buildRotHtml(obj, 'edG3dSetObjProp')}
+        ${window.EdGuide3D.buildScaleHtml(obj, 'edG3dSetObjProp')}`;
     }
   }
 
@@ -1208,19 +1222,29 @@
 
     if (tool === 'spray' && !isErase) {
       const op = Math.max(0.05, Math.min(1, (Number($('ed-brush-op')?.value) || 100) / 100));
-      const rad = Math.max(3, size * 1.6);
-      const count = Math.max(8, Math.min(48, Math.round(rad * 2.2)));
+      const randCol = !!$('ed-spray-rand')?.checked;
+      const angRad = ((Number($('ed-spray-ang')?.value) || 0) * Math.PI) / 180;
+      const dNorm = Math.max(0.1, Math.min(1, (Number($('ed-spray-dist')?.value) || 35) / 100));
+      const rad = Math.max(2, size * (0.6 + 2.2 * dNorm));
+      const count = Math.max(8, Math.min(56, Math.round((8 + size * 1.4) * (1.25 - 0.55 * dNorm))));
+      const coneLen = rad * (0.55 + 0.85 * dNorm);
       ctx.save();
-      ctx.globalAlpha = op;
+      ctx.globalAlpha = op * (0.98 - 0.52 * dNorm);
       for (let i = 0; i < count; i++) {
-        const ang = Math.random() * Math.PI * 2;
-        const dist = Math.sqrt(Math.random()) * rad;
-        const px = Math.round(x + Math.cos(ang) * dist);
-        const py = Math.round(y + Math.sin(ang) * dist);
-        const hue = Math.floor(Math.random() * 360);
-        const sat = 75 + Math.floor(Math.random() * 25);
-        const lig = 45 + Math.floor(Math.random() * 25);
-        ctx.fillStyle = `hsl(${hue}, ${sat}%, ${lig}%)`;
+        const t = Math.pow(Math.random(), 1.35);
+        const along = t * coneLen;
+        const spread = rad * (0.3 + 0.7 * dNorm) * (0.25 + 0.75 * t);
+        const perp = (Math.random() - 0.5) * 2 * spread;
+        const px = Math.round(x + Math.cos(angRad) * along - Math.sin(angRad) * perp);
+        const py = Math.round(y + Math.sin(angRad) * along + Math.cos(angRad) * perp);
+        if (randCol) {
+          const hue = Math.floor(Math.random() * 360);
+          const sat = 75 + Math.floor(Math.random() * 25);
+          const lig = 45 + Math.floor(Math.random() * 25);
+          ctx.fillStyle = `hsl(${hue}, ${sat}%, ${lig}%)`;
+        } else {
+          ctx.fillStyle = color;
+        }
         const dot = size >= 12 ? 2 : 1;
         ctx.fillRect(px, py, dot, dot);
       }
@@ -2256,11 +2280,13 @@
       vp.setPointerCapture(e.pointerId);
       const pt = screenToPixel(e.clientX, e.clientY);
       if (e.button === 0 && !state.spaceDown && state.freeTransform) {
+        if (!requireVisibleLayer()) return;
         if (handleFreeTransformDown(pt)) return;
       }
       if (e.button === 0 && !state.spaceDown && (state.selection || state.polySelection)) {
         const isSelTool = state.tool === 'select' || state.tool === 'lasso' || state.tool === 'lasso_free';
         if (state.tool === 'pan' || (isSelTool && isPointInSelection(pt.x, pt.y))) {
+          if (state.tool !== 'pan' && !requireVisibleLayer()) return;
           if (startSelectionDrag(pt)) return;
         }
       }
@@ -2302,6 +2328,10 @@
       }
 
       const l = curLayer();
+      if (l && l.visible === false) {
+        if (window.setStatus) setStatus('🔒 Camada oculta — ative o olho (👁) para editar ou apagar.');
+        return;
+      }
       if (l && l.isGuide3D && l.guide3d && window.EdGuide3D) {
         const lx = pt.sx - state.panX, ly = pt.sy - state.panY;
         if (l.guide3d.sketchMode && window.EdGuide3D.hitTestSurface) {
@@ -2553,11 +2583,7 @@
           const pk = state.g3dDrag.hit.poseKey;
           const orig = state.g3dDrag.origPose && state.g3dDrag.origPose[pk];
           if (obj && obj.pose && orig) {
-            obj.pose[pk] = [
-              Math.max(-150, Math.min(150, Math.round(orig[0] + dy * 0.8))),
-              orig[1] || 0,
-              Math.max(-150, Math.min(150, Math.round(orig[2] - dx * 0.8))),
-            ];
+            obj.pose[pk] = window.EdGuide3D.dragJointInScreen(sc, obj, pk, orig, dx, dy);
             syncGuide3DBar();
           }
         }
@@ -2828,7 +2854,7 @@
       }
       if ((e.key === 'Delete' || e.key === 'Backspace') && (state.selection || state.polySelection)) {
         e.preventDefault();
-        const l = curLayer();
+        const l = requireVisibleLayer();
         if (l) {
           pushUndo();
           l.ctx.save();
@@ -2929,19 +2955,35 @@
       state.undoStack.length = 0;
       state.redoStack.length = 0;
       state.sourceName = name || 'editada';
-      state.galleryFileName = '';
+      state.galleryFileName = ''; state.galleryOwnedFile = '';
       renderLayersList();
       edFitView();
     };
     img.src = url;
   }
 
-  window.openInEditor = function (url, fileName) {
+  window.openInEditor = async function (url, fileName) {
     const tabBtn = document.querySelector('.tab-btn[data-tab="editors"]');
     if (tabBtn) tabBtn.click();
     if (window.switchEditorTab) switchEditorTab('image');
+    // Se a imagem da galeria tem projeto .btpic anexo, reabre com todas as camadas
+    if (fileName) {
+      try {
+        const chk = await fetch('/api/image/exists?name=' + encodeURIComponent(fileName)).then(r => r.json());
+        if (chk && chk.has_btpic) {
+          const r = await fetch('/api/image/btpic?name=' + encodeURIComponent(fileName));
+          if (r.ok) {
+            await loadBtpicData(await r.json(), fileName);
+            state.galleryFileName = fileName;
+            state.galleryOwnedFile = fileName;
+            if (window.setStatus) setStatus(`📂 "${fileName}" reaberto com ${state.layers.length} camadas (projeto .btpic da galeria).`);
+            return;
+          }
+        }
+      } catch (e) { }
+    }
     loadImageUrlIntoEditor(url, fileName || 'galeria');
-    setTimeout(() => { state.galleryFileName = fileName || ''; }, 50);
+    setTimeout(() => { state.galleryFileName = fileName || ''; state.galleryOwnedFile = ''; }, 50);
   };
 
   window.edCloseImage = function () {
@@ -2994,6 +3036,15 @@
     if ($('ed-exp-png-opts')) $('ed-exp-png-opts').style.display = fmt === 'png' ? 'flex' : 'none';
     if ($('ed-exp-jpg-opts')) $('ed-exp-jpg-opts').style.display = fmt === 'jpg' ? 'flex' : 'none';
     if ($('ed-exp-hint')) $('ed-exp-hint').textContent = EXP_HINTS[fmt] || '';
+    const destSel = $('ed-exp-dest');
+    if (destSel) {
+      const galOpt = destSel.querySelector('option[value="gallery"]');
+      const galOk = fmt === 'png' || fmt === 'jpg' || fmt === 'btpic';
+      if (galOpt) galOpt.disabled = !galOk;
+      if (!galOk && destSel.value === 'gallery') destSel.value = 'browser';
+    }
+    const destWrap = $('ed-exp-dest-wrap');
+    if (destWrap) destWrap.style.display = fmt === 'svg' ? 'none' : 'flex';
   };
 
   window.edOpenExportModal = function () {
@@ -3004,7 +3055,76 @@
     m.style.display = 'flex';
   };
 
-  function exportFlatRaster(fmt, baseName) {
+  async function saveBlobWithDest(blob, fileName, ext, dest, statusOk) {
+    if (dest === 'choose' && window.showSaveFilePicker) {
+      const mimeMap = {
+        png: { 'image/png': ['.png'] },
+        jpg: { 'image/jpeg': ['.jpg', '.jpeg'] },
+        btpic: { 'application/json': ['.btpic'] },
+        psd: { 'application/octet-stream': ['.psd'] },
+        pdf: { 'application/pdf': ['.pdf'] },
+      };
+      try {
+        const handle = await window.showSaveFilePicker({
+          suggestedName: fileName,
+          types: mimeMap[ext] ? [{ description: ext.toUpperCase(), accept: mimeMap[ext] }] : undefined,
+        });
+        const w = await handle.createWritable();
+        await w.write(blob);
+        await w.close();
+        if (window.setStatus && statusOk) setStatus(statusOk + ' (' + handle.name + ')');
+        return;
+      } catch (e) {
+        if (e && e.name === 'AbortError') return;
+      }
+    }
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = fileName;
+    a.click();
+    if (window.setStatus && statusOk) setStatus(statusOk);
+  }
+
+  async function saveRasterToGallery(dataUrl, fileName, withBtpic) {
+    const clean = (fileName || 'arte.png').replace(/[^\w.-]/g, '_');
+    let overwrite = false;
+    try {
+      const chk = await fetch('/api/image/exists?name=' + encodeURIComponent(clean)).then(r => r.json());
+      if (chk.exists) {
+        if (state.galleryOwnedFile && state.galleryOwnedFile === clean) {
+          overwrite = true;
+        } else {
+          const mode = await openSaveDialog(true, clean);
+          if (mode === 'cancel') return;
+          overwrite = mode === 'overwrite';
+        }
+      }
+    } catch (e) {}
+    const label = clean.replace(/\.[a-z0-9]+$/i, '');
+    if (window.setStatus) setStatus('Salvando na Galeria...');
+    const r = await fetch('/api/image/upload', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        label,
+        file_name: clean,
+        overwrite,
+        data_url: dataUrl,
+        btpic: withBtpic ? JSON.stringify(buildBtpicPayload()) : null,
+        prompt: 'Exportada no Editor de Imagens',
+      })
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.ok) throw new Error(d.message || d.error || ('HTTP ' + r.status));
+    state.galleryFileName = d.file_name || clean;
+    state.galleryOwnedFile = state.galleryFileName;
+    state.sourceName = state.galleryFileName.replace(/\.[a-z0-9]+$/i, '');
+    if (window.setStatus) setStatus((d.overwritten ? 'Atualizado na Galeria: ' : 'Salvo na Galeria: ') + state.galleryFileName + (d.has_btpic ? ' (+ .btpic)' : ''));
+    if (window.loadGallery && d.overwritten) loadGallery(true);
+    else if (window.prependGalleryCard) prependGalleryCard(d, 'Exportada no Editor');
+  }
+
+  async function exportFlatRaster(fmt, baseName, dest) {
     const flat = flattenToCanvas();
     const sc = fmt === 'png' ? (parseInt($('ed-exp-scale')?.value, 10) || 1) : 1;
     const out = document.createElement('canvas');
@@ -3020,14 +3140,18 @@
     ctx.drawImage(flat, 0, 0, out.width, out.height);
     const mime = fmt === 'jpg' ? 'image/jpeg' : 'image/png';
     const q = fmt === 'jpg' ? Math.max(0.1, Math.min(1, (parseInt($('ed-exp-q')?.value, 10) || 92) / 100)) : undefined;
-    const a = document.createElement('a');
-    a.href = out.toDataURL(mime, q);
-    a.download = `${baseName}.${fmt}`;
-    a.click();
+    const fileName = `${baseName}.${fmt}`;
+    if (dest === 'gallery') {
+      try { await saveRasterToGallery(out.toDataURL(mime, q), fileName, needsBtpic()); }
+      catch (e) { alert('Não deu para salvar na galeria: ' + e.message); }
+      return;
+    }
+    const blob = await new Promise(res => out.toBlob(res, mime, q));
+    await saveBlobWithDest(blob, fileName, fmt, dest, `💾 ${fileName} salvo!`);
   }
 
-  window.edSaveBtpic = function (baseName) {
-    const payload = {
+  function buildBtpicPayload() {
+    return {
       format: 'biazzitech-pic-v1',
       w: state.w,
       h: state.h,
@@ -3052,60 +3176,76 @@
         data_url: l.isGroup ? '' : l.canvas.toDataURL('image/png'),
       })),
     };
+  }
+
+  // Precisa do projeto editável? (mais de uma camada ou recursos que se perdem ao achatar)
+  function needsBtpic() {
+    return state.layers.length > 1 || state.layers.some(l => l.isGroup || l.isRef || l.isGuide3D || l.panelPoly || l.opacity < 1 || (l.blend && l.blend !== 'source-over'));
+  }
+
+  window.edSaveBtpic = async function (baseName, dest) {
+    if (dest === 'gallery') {
+      try { await saveRasterToGallery(flattenToCanvas().toDataURL('image/png'), `${baseName || 'projeto'}.png`, true); }
+      catch (e) { alert('Não deu para salvar na galeria: ' + e.message); }
+      return;
+    }
+    const payload = buildBtpicPayload();
     const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `${baseName || 'projeto'}.btpic`;
-    a.click();
-    if (window.setStatus) setStatus('💾 Projeto .btpic salvo com todas as camadas e quadros sem crop!');
+    await saveBlobWithDest(blob, `${baseName || 'projeto'}.btpic`, 'btpic', dest || 'browser', '💾 Projeto .btpic salvo com todas as camadas e quadros sem crop!');
   };
+
+  async function loadBtpicData(data, displayName) {
+    if (!data || !Array.isArray(data.layers)) throw new Error('Arquivo .btpic inválido.');
+    edInitOnce();
+    state.w = Math.max(1, Math.min(4096, Number(data.w) || 32));
+    state.h = Math.max(1, Math.min(4096, Number(data.h) || 32));
+    if ($('ed-w')) $('ed-w').value = state.w;
+    if ($('ed-h')) $('ed-h').value = state.h;
+    const loaded = [];
+    for (const ld of data.layers) {
+      const nl = createLayer(ld.name || 'Camada', state.w, state.h);
+      nl.id = ld.id || nl.id;
+      nl.visible = ld.visible !== false;
+      nl.opacity = ld.opacity != null ? ld.opacity : 1;
+      nl.blend = ld.blend || 'source-over';
+      if (ld.isGroup) nl.isGroup = true;
+      if (ld.groupId) nl.groupId = ld.groupId;
+      if (ld.collapsed) nl.collapsed = true;
+      if (ld.linked) nl.linked = true;
+      if (ld.isRef) nl.isRef = true;
+      if (ld.isGuide3D) nl.isGuide3D = true;
+      if (ld.exportable) nl.exportable = true;
+      if (ld.guide3d) nl.guide3d = ld.guide3d;
+      if (ld.panelPoly) nl.panelPoly = ld.panelPoly;
+      if (ld.panelOverflow) nl.panelOverflow = true;
+      if (ld.panelHiddenFrame) nl.panelHiddenFrame = true;
+      if (ld.data_url && !nl.isGroup) {
+        await new Promise(res => {
+          const im = new Image();
+          im.onload = () => { nl.ctx.drawImage(im, 0, 0, state.w, state.h); res(); };
+          im.onerror = res;
+          im.src = ld.data_url;
+        });
+      }
+      loaded.push(nl);
+    }
+    state.layers = loaded.length ? loaded : [createLayer('Camada 1', state.w, state.h)];
+    state.activeLayer = Math.max(0, Math.min(state.layers.length - 1, Number(data.activeLayer) || 0));
+    state.sourceName = String(displayName || 'projeto').replace(/\.[a-z0-9]+$/i, '');
+    state.undoStack.length = 0;
+    state.redoStack.length = 0;
+    renderLayersList();
+    edFitView();
+  }
 
   window.edOpenBtpicFile = async function (input) {
     const file = input.files && input.files[0];
     if (!file) return;
     try {
       const data = JSON.parse(await file.text());
-      if (!data || !Array.isArray(data.layers)) throw new Error('Arquivo .btpic inválido.');
-      edInitOnce();
-      state.w = Math.max(1, Math.min(4096, Number(data.w) || 32));
-      state.h = Math.max(1, Math.min(4096, Number(data.h) || 32));
-      if ($('ed-w')) $('ed-w').value = state.w;
-      if ($('ed-h')) $('ed-h').value = state.h;
-      const loaded = [];
-      for (const ld of data.layers) {
-        const nl = createLayer(ld.name || 'Camada', state.w, state.h);
-        nl.id = ld.id || nl.id;
-        nl.visible = ld.visible !== false;
-        nl.opacity = ld.opacity != null ? ld.opacity : 1;
-        nl.blend = ld.blend || 'source-over';
-        if (ld.isGroup) nl.isGroup = true;
-        if (ld.groupId) nl.groupId = ld.groupId;
-        if (ld.collapsed) nl.collapsed = true;
-        if (ld.linked) nl.linked = true;
-        if (ld.isRef) nl.isRef = true;
-        if (ld.isGuide3D) nl.isGuide3D = true;
-        if (ld.exportable) nl.exportable = true;
-        if (ld.guide3d) nl.guide3d = ld.guide3d;
-        if (ld.panelPoly) nl.panelPoly = ld.panelPoly;
-        if (ld.panelOverflow) nl.panelOverflow = true;
-        if (ld.panelHiddenFrame) nl.panelHiddenFrame = true;
-        if (ld.data_url && !nl.isGroup) {
-          await new Promise(res => {
-            const im = new Image();
-            im.onload = () => { nl.ctx.drawImage(im, 0, 0, state.w, state.h); res(); };
-            im.onerror = res;
-            im.src = ld.data_url;
-          });
-        }
-        loaded.push(nl);
-      }
-      state.layers = loaded.length ? loaded : [createLayer('Camada 1', state.w, state.h)];
-      state.activeLayer = Math.max(0, Math.min(state.layers.length - 1, Number(data.activeLayer) || 0));
-      state.sourceName = file.name.replace(/\.[a-z0-9]+$/i, '');
-      state.undoStack.length = 0;
-      state.redoStack.length = 0;
-      renderLayersList();
-      edFitView();
+      await loadBtpicData(data, file.name);
+      state.galleryFileName = ''; state.galleryOwnedFile = '';
+      state.galleryOwnedFile = '';
       if (window.setStatus) setStatus(`📂 Projeto "${file.name}" carregado com ${state.layers.length} camadas!`);
     } catch (err) {
       alert('Erro ao abrir .btpic: ' + err.message);
@@ -3115,13 +3255,14 @@
 
   window.edRunUnifiedExport = function () {
     const fmt = $('ed-exp-fmt')?.value || 'png';
+    const dest = $('ed-exp-dest')?.value || 'browser';
     const baseName = ($('ed-exp-name')?.value || state.sourceName || 'arte').trim().replace(/\.[a-z0-9]+$/i, '') || 'arte';
     if ($('ed-export-modal')) $('ed-export-modal').style.display = 'none';
-    if (fmt === 'png' || fmt === 'jpg') exportFlatRaster(fmt, baseName);
-    else if (fmt === 'btpic') window.edSaveBtpic(baseName);
-    else if (fmt === 'psd') window.edExportPsd();
+    if (fmt === 'png' || fmt === 'jpg') exportFlatRaster(fmt, baseName, dest);
+    else if (fmt === 'btpic') window.edSaveBtpic(baseName, dest);
+    else if (fmt === 'psd') window.edExportPsd(baseName, dest);
     else if (fmt === 'svg') window.edOpenVectorizeModal();
-    else if (fmt === 'pdf') window.edExportPdf();
+    else if (fmt === 'pdf') window.edExportPdf(baseName, dest);
   };
 
   function populateSaveStorySelect() {
@@ -3187,8 +3328,9 @@
       if (v) { try { storyMeta = JSON.parse(v); } catch (e) { } }
     };
 
-    if (!fileName) {
-      const suggested = (state.sourceName || 'pixelart').replace(/\.png$/i, '');
+    // Primeira vez salvando este desenho (novo ou vindo de fora do Editor): deixa escolher o nome
+    if (!fileName || state.galleryOwnedFile !== fileName) {
+      const suggested = (fileName || state.sourceName || 'pixelart').replace(/\.[a-z0-9]+$/i, '');
       const act = await openSaveDialog(false, suggested);
       if (act === 'cancel') return;
       const clean = (($('ed-save-name').value || suggested).trim()).replace(/[^\w-]/g, '_');
@@ -3201,6 +3343,8 @@
       if (chk.exists) {
         let mode = 'ask';
         try { mode = localStorage.getItem('bt_ed_save_mode') || 'ask'; } catch (e) { }
+        // Projeto já salvo/reaberto pelo próprio Editor: salvar de novo sobrescreve direto (sem duplicar)
+        if (mode !== 'copy' && state.galleryOwnedFile && state.galleryOwnedFile === fileName) mode = 'overwrite';
         if (mode !== 'overwrite' && mode !== 'copy') {
           mode = await openSaveDialog(true, fileName);
           if (mode === 'cancel') return;
@@ -3216,13 +3360,15 @@
       const r = await fetch('/api/image/upload', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ label, file_name: fileName, overwrite, data_url: dataUrl, prompt: 'Editada no Editor de Pixel Art', ...storyMeta })
+        body: JSON.stringify({ label, file_name: fileName, overwrite, data_url: dataUrl, btpic: needsBtpic() ? JSON.stringify(buildBtpicPayload()) : null, prompt: 'Editada no Editor de Pixel Art', ...storyMeta })
       });
       const d = await r.json().catch(() => ({}));
       if (!r.ok || !d.ok) throw new Error(d.message || d.error || ('HTTP ' + r.status));
       state.galleryFileName = d.file_name || fileName;
+      state.galleryOwnedFile = state.galleryFileName;
       state.sourceName = state.galleryFileName.replace(/\.png$/i, '');
-      if (window.setStatus) setStatus((d.overwritten ? 'Imagem sobrescrita na Galeria: ' : 'Imagem salva na Galeria: ') + state.galleryFileName);
+      const layersNote = d.has_btpic ? ` (+ projeto .btpic com ${state.layers.length} camadas)` : (needsBtpic() ? ' — ⚠ camadas NÃO salvas: reinicie o Studio (servidor antigo sem suporte a .btpic)' : '');
+      if (window.setStatus) setStatus((d.overwritten ? 'Imagem sobrescrita na Galeria: ' : 'Imagem salva na Galeria: ') + state.galleryFileName + layersNote);
       if (window.loadGallery && d.overwritten) loadGallery(true);
       else if (window.prependGalleryCard) prependGalleryCard(d, 'Editada no Editor');
     } catch (e) {
@@ -3501,8 +3647,8 @@
     return out;
   }
 
-  window.edExportPsd = async function () {
-    if (window.showLoading) showLoading('Exportando .PSD com camadas e pastas...', 40, state.sourceName || 'pagina.psd');
+  window.edExportPsd = async function (baseName, dest) {
+    if (window.showLoading) showLoading('Exportando .PSD com camadas e pastas...', 40, (baseName || state.sourceName || 'pagina') + '.psd');
     try {
       const flat = flattenToCanvas();
       const mergedB64 = u8ToBase64(flat.getContext('2d').getImageData(0, 0, state.w, state.h).data);
@@ -3510,15 +3656,12 @@
       const r = await fetch('/api/editor/export-psd', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ width: state.w, height: state.h, name: state.sourceName || 'pagina', merged_rgba_b64: mergedB64, layers: layersPayload })
+        body: JSON.stringify({ width: state.w, height: state.h, name: baseName || state.sourceName || 'pagina', merged_rgba_b64: mergedB64, layers: layersPayload })
       });
       if (!r.ok) throw new Error('HTTP ' + r.status);
       const blob = await r.blob();
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = (state.sourceName || 'pagina').replace(/\.[a-z0-9]+$/i, '') + '.psd';
-      a.click();
-      if (window.setStatus) setStatus('PSD exportado com camadas e recorte aplicado!');
+      const fn = (baseName || state.sourceName || 'pagina').replace(/\.[a-z0-9]+$/i, '') + '.psd';
+      await saveBlobWithDest(blob, fn, 'psd', dest || 'browser', 'PSD exportado com camadas e recorte aplicado!');
     } catch (e) {
       alert('Erro ao exportar PSD: ' + e.message);
     } finally {
@@ -3526,23 +3669,20 @@
     }
   };
 
-  window.edExportPdf = async function () {
-    if (window.showLoading) showLoading('Exportando página como .PDF...', 40, state.sourceName || 'pagina.pdf');
+  window.edExportPdf = async function (baseName, dest) {
+    if (window.showLoading) showLoading('Exportando página como .PDF...', 40, (baseName || state.sourceName || 'pagina') + '.pdf');
     try {
       const flat = flattenToCanvas();
       const mergedB64 = u8ToBase64(flat.getContext('2d').getImageData(0, 0, state.w, state.h).data);
       const r = await fetch('/api/editor/export-pdf', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ width: state.w, height: state.h, name: state.sourceName || 'pagina', merged_rgba_b64: mergedB64 })
+        body: JSON.stringify({ width: state.w, height: state.h, name: baseName || state.sourceName || 'pagina', merged_rgba_b64: mergedB64 })
       });
       if (!r.ok) throw new Error('HTTP ' + r.status);
       const blob = await r.blob();
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = (state.sourceName || 'pagina').replace(/\.[a-z0-9]+$/i, '') + '.pdf';
-      a.click();
-      if (window.setStatus) setStatus('Página exportada em .PDF!');
+      const fn = (baseName || state.sourceName || 'pagina').replace(/\.[a-z0-9]+$/i, '') + '.pdf';
+      await saveBlobWithDest(blob, fn, 'pdf', dest || 'browser', 'Página exportada em .PDF!');
     } catch (e) {
       alert('Erro ao exportar PDF: ' + e.message);
     } finally {
@@ -3972,7 +4112,7 @@
   };
 
   window.edFlip = function (axis) {
-    const l = curLayer();
+    const l = requireVisibleLayer();
     if (!l || l.isGroup || l.isGuide3D) return;
     pushUndo();
     const tmp = document.createElement('canvas');
@@ -4072,7 +4212,7 @@
   window.edApplyFilters = function () {
     const ov = $('ed-filters-overlay');
     if (ov) ov.style.display = 'none';
-    const l = curLayer();
+    const l = requireVisibleLayer();
     if (!l || l.isGroup || l.isGuide3D) return;
     const br = parseFloat($('ed-flt-br')?.value || '100');
     const ct = parseFloat($('ed-flt-ct')?.value || '100');
@@ -4592,6 +4732,7 @@
   };
 
   window.edCutSelection = function () {
+    if (!requireVisibleLayer()) return;
     if (state.floatingSel) {
       window.edCopySelection();
       state.floatingSel = null;
@@ -4632,6 +4773,7 @@
   }
 
   window.edPasteSelection = async function () {
+    if (!requireVisibleLayer()) return;
     const shared = window.btSharedClipboard;
     if (shared && shared.kind === 'image' && shared.dataUrl && (!state.clipboard || (shared.ts || 0) > (state.clipboard.ts || 0))) {
       const im = new Image();

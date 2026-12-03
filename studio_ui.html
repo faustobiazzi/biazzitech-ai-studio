@@ -374,6 +374,7 @@
       <option value="">Todas as histórias</option>
       <option value="__none__">Sem projeto/história</option>
     </select>
+    <button type="button" class="mini-btn" onclick="openGalleryImportModal()" title="Importar imagem do computador (JPG, BMP, GIF, PNG, PSD ou BTPIC) para a Galeria">📥 Importar imagens para galeria</button>
     <div id="image-gallery"></div>
   </div>
 
@@ -540,6 +541,13 @@
         </label>
         <label data-tool-opt="brush_shape" class="mini-btn" style="cursor:pointer;text-align:center" title="Importar imagem PNG como ponta de pincel personalizada">🖌 Importar ponta (PNG)
           <input type="file" accept="image/png,image/*" style="display:none" onchange="edImportBrushStamp(this)">
+        </label>
+        <label data-tool-opt="spray" class="ed-chk" style="display:none" title="Quando marcado, usa cores aleatórias estilo arco-íris; desmarcado usa a cor da paleta"><input id="ed-spray-rand" type="checkbox"> Pintura cores aleatórias</label>
+        <label data-tool-opt="spray" style="display:none" title="Ângulo de inclinação do jato do spray (0°–360°)">Ângulo: <strong id="ed-spray-ang-lbl">0</strong>°
+          <input id="ed-spray-ang" type="range" min="0" max="360" step="5" value="0" oninput="document.getElementById('ed-spray-ang-lbl').textContent=this.value">
+        </label>
+        <label data-tool-opt="spray" style="display:none" title="Distância do bico até a tela (perto = denso/fechado; longe = aberto/suave)">Distância: <strong id="ed-spray-dist-lbl">35</strong>%
+          <input id="ed-spray-dist" type="range" min="10" max="100" step="5" value="35" oninput="document.getElementById('ed-spray-dist-lbl').textContent=this.value">
         </label>
         <label data-tool-opt="tol" title="Tolerância do balde/varinha/remoção de fundo">Tol: <strong id="ed-tol-lbl">24</strong>
           <input id="ed-tol" type="range" min="0" max="120" value="24" oninput="edSetTol(this.value)">
@@ -1165,6 +1173,13 @@
         <label data-tool-opt="pressure" title="Pressão / Opacidade do pincel (5% a 100%)">Pressão: <strong id="vid-brush-op-lbl">100</strong>%
           <input id="vid-brush-op" type="range" min="5" max="100" value="100" oninput="document.getElementById('vid-brush-op-lbl').textContent=this.value">
         </label>
+        <label data-tool-opt="spray" class="ed-chk" style="display:none" title="Quando marcado, usa cores aleatórias estilo arco-íris; desmarcado usa a cor da paleta"><input id="vid-spray-rand" type="checkbox"> Pintura cores aleatórias</label>
+        <label data-tool-opt="spray" style="display:none" title="Ângulo de inclinação do jato do spray (0°–360°)">Ângulo: <strong id="vid-spray-ang-lbl">0</strong>°
+          <input id="vid-spray-ang" type="range" min="0" max="360" step="5" value="0" oninput="document.getElementById('vid-spray-ang-lbl').textContent=this.value">
+        </label>
+        <label data-tool-opt="spray" style="display:none" title="Distância do bico até a tela (perto = denso/fechado; longe = aberto/suave)">Distância: <strong id="vid-spray-dist-lbl">35</strong>%
+          <input id="vid-spray-dist" type="range" min="10" max="100" step="5" value="35" oninput="document.getElementById('vid-spray-dist-lbl').textContent=this.value">
+        </label>
         <label data-tool-opt="tol">Tol: <strong id="vid-tol-lbl">24</strong>
           <input id="vid-tol" type="range" min="0" max="120" value="24" oninput="document.getElementById('vid-tol-lbl').textContent=this.value">
         </label>
@@ -1419,6 +1434,7 @@
           <label class="mini-btn" style="cursor:pointer" title="Adicionar imagem do computador aos assets">📂 Img<input type="file" accept="image/*" style="display:none" onchange="vidAddAssetFromFile(this)"></label>
           <label class="mini-btn" style="cursor:pointer" title="Importar vídeo (.mp4, .avi, .wmv, .webm) para Assets & Timeline">🎬 Vídeo<input type="file" accept=".mp4,.avi,.wmv,.webm,.mov,video/*" style="display:none" onchange="vidImportVideoFile(this)"></label>
           <button class="mini-btn" onclick="vidOpenGalleryAssets()" title="Puxar imagem da Galeria do Studio">🖼 Galeria</button>
+          <label class="mini-btn" style="cursor:pointer" title="Importar projeto em camadas (.btpic) do Editor de Imagens e gerar Rig 2D">🗂 .btpic<input type="file" accept=".btpic,.json" style="display:none" onchange="vidImportBtpicFile(this)"></label>
           <label class="mini-btn" style="cursor:pointer" title="Importar componentes (.png, .jpg, .mp3/.wav, .svg) de um arquivo .SWF (Flash 4 / MX)">🎞️ .SWF<input type="file" accept=".swf" style="display:none" onchange="vidOnSwfFile(this)"></label>
         </div>
       </div>
@@ -1921,6 +1937,13 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
         <option value="pdf">PDF (Documento / Impressão)</option>
       </select>
     </label>
+    <label id="ed-exp-dest-wrap" style="font-size:12px;display:flex;flex-direction:column;gap:4px">Onde salvar:
+      <select id="ed-exp-dest">
+        <option value="browser">🌐 Padrão do navegador (Downloads)</option>
+        <option value="gallery">🖼 Galeria do Studio</option>
+        <option value="choose">📂 Escolher pasta / arquivo (Salvar como...)</option>
+      </select>
+    </label>
     <div id="ed-exp-opts" style="display:flex;flex-direction:column;gap:8px;padding:8px 10px;border:1px solid var(--border);border-radius:7px;background:var(--panel-alt);font-size:12px">
       <div id="ed-exp-png-opts" style="display:flex;flex-direction:column;gap:6px">
         <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="ed-exp-transp" checked onchange="document.getElementById('ed-exp-bg-wrap').style.display=this.checked?'none':'flex'"> Fundo transparente</label>
@@ -1944,6 +1967,34 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
     <div style="display:flex;gap:8px;justify-content:flex-end">
       <button type="button" class="mini-btn" onclick="document.getElementById('ed-export-modal').style.display='none'">Cancelar</button>
       <button type="button" class="mini-btn key-save" onclick="edRunUnifiedExport()">⬇ Exportar / Salvar</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL: IMPORTAR IMAGENS PARA A GALERIA -->
+<div id="gal-import-modal" class="overlay" style="display:none;z-index:120" onclick="if (event.target === this) this.style.display='none'">
+  <div class="login-box" role="dialog" style="width:min(460px, 94vw);gap:10px">
+    <div style="display:flex;justify-content:space-between;align-items:center">
+      <h3 style="margin:0;font-size:14px">📥 Importar Imagem para Galeria</h3>
+      <button type="button" class="mini-btn" onclick="document.getElementById('gal-import-modal').style.display='none'">✕</button>
+    </div>
+    <label class="mini-btn" style="cursor:pointer;text-align:center;padding:8px">
+      📂 Escolher arquivo (JPG, BMP, GIF, PNG, PSD ou BTPIC)
+      <input type="file" id="gal-imp-file" accept=".jpg,.jpeg,.bmp,.gif,.png,.psd,.btpic,image/*" style="display:none" onchange="onGalleryImportFile(this)">
+    </label>
+    <div id="gal-imp-prev-wrap" style="display:none;flex-direction:column;align-items:center;gap:6px;padding:8px;border:1px solid var(--border);border-radius:8px;background:repeating-conic-gradient(#1c2028 0% 25%,#252a35 0% 50%) 50%/16px 16px">
+      <img id="gal-imp-preview" alt="Pré-visualização" style="max-width:100%;max-height:220px;object-fit:contain;border-radius:4px">
+    </div>
+    <div id="gal-imp-info" class="ref-name" style="font-size:11.5px">Selecione um arquivo para visualizar.</div>
+    <label style="font-size:12px;display:flex;flex-direction:column;gap:4px">Nome na galeria:
+      <input id="gal-imp-name" placeholder="minha_imagem">
+    </label>
+    <label style="font-size:12px;display:flex;flex-direction:column;gap:4px">Vincular ao projeto / história:
+      <select id="gal-imp-story"><option value="">(Sem projeto/história)</option></select>
+    </label>
+    <div style="display:flex;gap:8px;justify-content:flex-end">
+      <button type="button" class="mini-btn" onclick="document.getElementById('gal-import-modal').style.display='none'">Cancelar</button>
+      <button type="button" class="mini-btn key-save" id="gal-imp-save-btn" disabled onclick="confirmGalleryImport()">💾 Salvar na Galeria</button>
     </div>
   </div>
 </div>

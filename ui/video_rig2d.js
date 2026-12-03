@@ -337,13 +337,19 @@
         if (img) {
           ctx.save();
           ctx.translate(wb.x1, wb.y1);
-          ctx.rotate(wb.worldAngle * DEG2RAD);
+          ctx.rotate((wb.worldAngle + (bone.part.rotOffset || 0)) * DEG2RAD);
           const sc = bone.part.scale != null ? bone.part.scale : 1;
           const dw = (bone.part.w || img.width) * sc;
           const dh = (bone.part.h || img.height) * sc;
           const ox = bone.part.offsetX != null ? bone.part.offsetX : 0;
           const oy = bone.part.offsetY != null ? bone.part.offsetY : -dh / 2;
-          ctx.drawImage(img, ox, oy, dw, dh);
+          if (bone.part.flipH) {
+            ctx.translate(ox + dw / 2, oy + dh / 2);
+            ctx.scale(-1, 1);
+            ctx.drawImage(img, -dw / 2, -dh / 2, dw, dh);
+          } else {
+            ctx.drawImage(img, ox, oy, dw, dh);
+          }
           ctx.restore();
           return;
         }
@@ -614,6 +620,7 @@ Traseira 78 0 ik</textarea>
                 <label class="mini-btn" style="cursor:pointer">📂 Imagem<input type="file" accept="image/*" style="display:none" onchange="VidRig2D._detectFromFile(this)"></label>
               </div>
             </div>
+            <div id="rig-wiz-btpic-box" style="display:none;background:rgba(212,155,56,0.09);border:1px solid rgba(212,155,56,0.4);border-radius:6px;padding:8px;margin-bottom:8px;font-size:11.5px;line-height:1.4"></div>
             <div id="rig-wiz-detect-msg" style="font-size:11px;opacity:0.85;margin-bottom:6px"></div>
             <div id="rig-wiz-parts-grid" style="display:flex;gap:6px;flex-wrap:wrap;max-height:135px;overflow:auto"></div>
             <div id="rig-wiz-bones-list" style="display:grid;grid-template-columns:1fr;gap:5px;margin-top:8px"></div>
@@ -633,22 +640,58 @@ Traseira 78 0 ik</textarea>
     return modal;
   }
 
+  let _wizOpenPartEditId = null;
+
+  function livePreviewRig() {
+    if (_wizApi && _wizApi.previewRig && _wizRig) _wizApi.previewRig(_wizRig);
+  }
+
   function renderWizardBones() {
     const box = document.getElementById('rig-wiz-bones-list');
     if (!box || !_wizRig) return;
     box.innerHTML = '';
+    const btLayers = (_wizBtpicState && _wizBtpicState.allLayers) || [];
     _wizRig.bones.filter(b => !b.isRoot).forEach(b => {
+      const wrap = document.createElement('div');
+      wrap.style.cssText = 'display:flex;flex-direction:column;gap:5px;padding:5px 7px;background:rgba(255,255,255,0.04);border-radius:6px;border:1px solid rgba(255,255,255,0.08)';
       const row = document.createElement('div');
-      row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:6px;padding:5px 7px;background:rgba(255,255,255,0.04);border-radius:6px;border:1px solid rgba(255,255,255,0.08)';
+      row.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:5px;flex-wrap:wrap';
       const hasPart = !!(b.part && b.part.dataUrl);
+      const btOpts = btLayers.length
+        ? `<select class="rig-bt-sel" style="max-width:118px;font-size:10.5px" title="Apontar camada do .btpic para este osso"><option value="">-- .btpic --</option>` +
+          btLayers.map(l => `<option value="${l.id}" ${b._btpicLayerId === l.id ? 'selected' : ''}>${l.name}</option>`).join('') + `</select>`
+        : '';
       row.innerHTML = `
-        <span style="font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${b.name}">${b.name}</span>
+        <span style="font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1;min-width:70px" title="${b.name}">${b.name}</span>
         <div style="display:flex;gap:4px;align-items:center">
           ${hasPart ? `<img src="${b.part.dataUrl}" style="width:20px;height:20px;object-fit:contain;background:#222;border-radius:3px">` : ''}
-          <label class="mini-btn" style="padding:2px 6px;font-size:10.5px;cursor:pointer" title="Anexar PNG para esta parte">📂<input type="file" accept="image/*" style="display:none"></label>
-          ${hasPart ? `<button class="mini-btn" style="padding:2px 5px;font-size:10.5px" title="Remover peça">✕</button>` : ''}
+          ${btOpts}
+          <label class="mini-btn" style="padding:2px 6px;font-size:10.5px;cursor:pointer" title="Anexar PNG do computador">📂<input type="file" accept="image/*" style="display:none"></label>
+          ${hasPart ? `<button type="button" class="mini-btn rig-part-cfg" style="padding:2px 5px;font-size:10.5px" title="Ajustar posição, escala, rotação e ordem desta camada">⚙️</button>` : ''}
+          ${hasPart ? `<button type="button" class="mini-btn rig-part-clr" style="padding:2px 5px;font-size:10.5px" title="Remover peça">✕</button>` : ''}
         </div>
       `;
+      const btSel = row.querySelector('.rig-bt-sel');
+      if (btSel) {
+        btSel.onchange = () => {
+          if (!btSel.value) {
+            b.part = null; b._btpicLayerId = '';
+          } else {
+            const info = btLayers.find(x => x.id === btSel.value);
+            const wb = _wizBtpicState.world && _wizBtpicState.world[b.id];
+            if (info && wb) {
+              bakeCanvasToBone(b, wb, info.canvas, _wizBtpicState.guideInfo.fitScale, _wizBtpicState.guideInfo.offX, _wizBtpicState.guideInfo.offY);
+              b._btpicLayerId = info.id;
+              _wizBtpicState.sourceByBone[b.id] = info;
+              _wizBtpicState.unmatched = _wizBtpicState.unmatched.filter(u => u.id !== info.id);
+              _wizBtpicState.matchedCount = _wizRig.bones.filter(x => !x.isRoot && x.part).length;
+            }
+          }
+          renderWizardBones();
+          renderBtpicWizardBox();
+          livePreviewRig();
+        };
+      }
       const inp = row.querySelector('input[type="file"]');
       inp.onchange = (e) => {
         const f = e.target.files && e.target.files[0];
@@ -658,16 +701,59 @@ Traseira 78 0 ik</textarea>
           const img = new Image();
           img.onload = () => {
             const sc = Math.max(0.15, Math.min(2.5, (b.len || 48) / Math.max(1, img.width)));
-            b.part = { dataUrl: r.result, w: img.width, h: img.height, scale: sc, offsetX: 0, offsetY: -(img.height * sc) / 2 };
+            b.part = { dataUrl: r.result, w: img.width, h: img.height, scale: sc, offsetX: 0, offsetY: -(img.height * sc) / 2, rotOffset: 0, flipH: false };
+            b._btpicLayerId = '';
             renderWizardBones();
+            livePreviewRig();
           };
           img.src = r.result;
         };
         r.readAsDataURL(f);
       };
-      const clr = row.querySelector('button');
-      if (clr) clr.onclick = () => { b.part = null; renderWizardBones(); };
-      box.appendChild(row);
+      const cfgBtn = row.querySelector('.rig-part-cfg');
+      if (cfgBtn) cfgBtn.onclick = () => { _wizOpenPartEditId = _wizOpenPartEditId === b.id ? null : b.id; renderWizardBones(); };
+      const clr = row.querySelector('.rig-part-clr');
+      if (clr) clr.onclick = () => { b.part = null; b._btpicLayerId = ''; if (_wizOpenPartEditId === b.id) _wizOpenPartEditId = null; renderWizardBones(); renderBtpicWizardBox(); livePreviewRig(); };
+      wrap.appendChild(row);
+
+      if (hasPart && _wizOpenPartEditId === b.id) {
+        const p = b.part;
+        const ed = document.createElement('div');
+        ed.style.cssText = 'display:grid;grid-template-columns:1fr 1fr;gap:5px;padding:6px;background:rgba(0,0,0,0.28);border-radius:5px;font-size:10.5px';
+        ed.innerHTML = `
+          <label>X: <input type="number" step="2" value="${Math.round(p.offsetX || 0)}" style="width:54px" data-k="offsetX"></label>
+          <label>Y: <input type="number" step="2" value="${Math.round(p.offsetY || 0)}" style="width:54px" data-k="offsetY"></label>
+          <label>Esc: <input type="number" step="0.05" min="0.1" max="4" value="${Number(p.scale != null ? p.scale : 1).toFixed(2)}" style="width:54px" data-k="scale"></label>
+          <label>Rot°: <input type="number" step="5" min="-180" max="180" value="${Math.round(p.rotOffset || 0)}" style="width:54px" data-k="rotOffset"></label>
+          <label style="display:flex;align-items:center;gap:4px"><input type="checkbox" ${p.flipH ? 'checked' : ''} data-k="flipH"> Espelhar H</label>
+          <div style="display:flex;gap:4px;justify-content:flex-end">
+            <button type="button" class="mini-btn" style="padding:1px 6px" title="Desenhar mais atrás" data-ord="-1">↑ Trás</button>
+            <button type="button" class="mini-btn" style="padding:1px 6px" title="Desenhar mais à frente" data-ord="1">↓ Frente</button>
+          </div>
+        `;
+        ed.querySelectorAll('input').forEach(el => {
+          el.oninput = () => {
+            const k = el.dataset.k;
+            p[k] = el.type === 'checkbox' ? !!el.checked : (Number(el.value) || 0);
+            livePreviewRig();
+          };
+        });
+        ed.querySelectorAll('button[data-ord]').forEach(btn => {
+          btn.onclick = () => {
+            const idx = _wizRig.bones.indexOf(b);
+            const ni = idx + Number(btn.dataset.ord);
+            if (idx > 0 && ni > 0 && ni < _wizRig.bones.length) {
+              const tmp = _wizRig.bones[ni];
+              _wizRig.bones[ni] = b;
+              _wizRig.bones[idx] = tmp;
+              renderWizardBones();
+              livePreviewRig();
+            }
+          };
+        });
+        wrap.appendChild(ed);
+      }
+      box.appendChild(wrap);
     });
   }
 
@@ -706,6 +792,206 @@ Traseira 78 0 ik</textarea>
     });
   }
 
+  // --- Importação inteligente de .btpic (camadas + Guia 3D) para Rig 2D ---
+  let _wizBtpicState = null;
+
+  function normPtStr(s) {
+    return String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  }
+
+  function loadImgAsync(src) {
+    return new Promise((res, rej) => {
+      const im = new Image();
+      im.onload = () => res(im);
+      im.onerror = rej;
+      im.src = src;
+    });
+  }
+
+  async function extractBtpicLayerInfo(layer, bw, bh) {
+    if (!layer || !layer.data_url || layer.isGroup || layer.isGuide3D || layer.visible === false) return null;
+    const im = await loadImgAsync(layer.data_url);
+    const c = document.createElement('canvas');
+    c.width = bw; c.height = bh;
+    const ctx = c.getContext('2d');
+    ctx.drawImage(im, 0, 0, bw, bh);
+    const d = ctx.getImageData(0, 0, bw, bh).data;
+    let minX = bw, minY = bh, maxX = -1, maxY = -1, sx = 0, sy = 0, cnt = 0;
+    for (let y = 0; y < bh; y++) {
+      for (let x = 0; x < bw; x++) {
+        if (d[(y * bw + x) * 4 + 3] > 20) {
+          if (x < minX) minX = x; if (x > maxX) maxX = x;
+          if (y < minY) minY = y; if (y > maxY) maxY = y;
+          sx += x; sy += y; cnt++;
+        }
+      }
+    }
+    if (cnt < 8 || maxX < minX) return null;
+    return {
+      id: layer.id || Math.random().toString(36).slice(2, 7),
+      name: layer.name || 'Camada',
+      canvas: c,
+      minX, minY, maxX, maxY,
+      cx: sx / cnt, cy: sy / cnt,
+      count: cnt,
+    };
+  }
+
+  // Converte a camada do .btpic (em coords do palco) para o espaço local do osso (pivô em wb.x1, wb.y1)
+  function bakeCanvasToBone(bone, wb, srcCanvas, fitScale, offX, offY) {
+    if (!bone || !wb || !srcCanvas) return;
+    const bw = srcCanvas.width, bh = srcCanvas.height;
+    const ang = (wb.worldAngle || 0) * DEG2RAD;
+    const cos = Math.cos(-ang), sin = Math.sin(-ang);
+    const corners = [
+      [offX, offY],
+      [offX + bw * fitScale, offY],
+      [offX, offY + bh * fitScale],
+      [offX + bw * fitScale, offY + bh * fitScale],
+    ].map(([px, py]) => {
+      const dx = px - wb.x1, dy = py - wb.y1;
+      return [dx * cos - dy * sin, dx * sin + dy * cos];
+    });
+    const xs = corners.map(c => c[0]), ys = corners.map(c => c[1]);
+    const minLX = Math.floor(Math.min(...xs)) - 2;
+    const maxLX = Math.ceil(Math.max(...xs)) + 2;
+    const minLY = Math.floor(Math.min(...ys)) - 2;
+    const maxLY = Math.ceil(Math.max(...ys)) + 2;
+    const pw = Math.max(2, maxLX - minLX), ph = Math.max(2, maxLY - minLY);
+    const out = document.createElement('canvas');
+    out.width = pw; out.height = ph;
+    const octx = out.getContext('2d');
+    octx.translate(-minLX, -minLY);
+    octx.rotate(-ang);
+    octx.translate(offX - wb.x1, offY - wb.y1);
+    octx.scale(fitScale, fitScale);
+    octx.drawImage(srcCanvas, 0, 0);
+    bone.part = { dataUrl: out.toDataURL('image/png'), w: pw, h: ph, scale: 1, offsetX: minLX, offsetY: minLY };
+  }
+
+  function applyGuide3DToRig(rig, btpicData, stageW, stageH) {
+    const bw = Math.max(1, Number(btpicData.w) || stageW);
+    const bh = Math.max(1, Number(btpicData.h) || stageH);
+    const fitScale = Math.min(stageW / bw, stageH / bh, 1);
+    const offX = Math.round((stageW - bw * fitScale) / 2);
+    const offY = Math.round((stageH - bh * fitScale) / 2);
+    const gLayer = (btpicData.layers || []).find(l => l.isGuide3D && l.guide3d && Array.isArray(l.guide3d.objects));
+    const man = gLayer && gLayer.guide3d.objects.find(o => o.type === 'mannequin');
+    if (!man || !window.EdGuide3D || !window.EdGuide3D.projectMannequin2D) {
+      return { fitScale, offX, offY, bw, bh, joints2d: null, hasGuide: false };
+    }
+    const proj = window.EdGuide3D.projectMannequin2D(gLayer.guide3d, man, bw, bh);
+    const j2d = proj && proj.joints2d;
+    if (!j2d || !j2d.hip) return { fitScale, offX, offY, bw, bh, joints2d: null, hasGuide: false };
+
+    const toStage = p => ({ x: offX + p.x * fitScale, y: offY + p.y * fitScale, z: p.z });
+    const sj = {};
+    Object.keys(j2d).forEach(k => { sj[k] = toStage(j2d[k]); });
+
+    rig.rootX = Math.round(sj.hip.x);
+    rig.rootY = Math.round(sj.hip.y);
+    const setBone = (id, pA, pB, parentWorldAng) => {
+      const b = rig.bones.find(x => x.id === id);
+      if (!b || !pA || !pB) return parentWorldAng;
+      const dx = pB.x - pA.x, dy = pB.y - pA.y;
+      const len = Math.max(8, Math.round(Math.hypot(dx, dy)));
+      const wa = Math.atan2(dy, dx) * RAD2DEG;
+      b.len = len;
+      b.angle = normAngle(wa - parentWorldAng);
+      return wa;
+    };
+    const wSpine = setBone('spine', sj.hip, sj.neck || sj.chest, 0);
+    setBone('head', sj.neck || sj.chest, sj.head, wSpine);
+    const wLArm = setBone('l_arm', sj.lShoulder || sj.chest, sj.lElbow, wSpine);
+    setBone('l_fore', sj.lElbow, sj.lHand, wLArm);
+    const wRArm = setBone('r_arm', sj.rShoulder || sj.chest, sj.rElbow, wSpine);
+    setBone('r_fore', sj.rElbow, sj.rHand, wRArm);
+    const wLThigh = setBone('l_thigh', sj.lHip || sj.hip, sj.lKnee, 0);
+    setBone('l_shin', sj.lKnee, sj.lFoot, wLThigh);
+    const wRThigh = setBone('r_thigh', sj.rHip || sj.hip, sj.rKnee, 0);
+    setBone('r_shin', sj.rKnee, sj.rFoot, wRThigh);
+    return { fitScale, offX, offY, bw, bh, joints2d: sj, hasGuide: true };
+  }
+
+  function guessSideForLimb(normName, kind, cx, cy, world, sj) {
+    if (/\b(esq|esquerda|left|l)\b/.test(normName)) return 'l';
+    if (/\b(dir|direita|right|r)\b/.test(normName)) return 'r';
+    const isArm = kind === 'arm' || kind === 'fore';
+    const lKey = isArm ? 'lElbow' : 'lKnee';
+    const rKey = isArm ? 'rElbow' : 'rKnee';
+    if (sj && sj[lKey] && sj[rKey]) {
+      if (/expost|frente|front|perto/.test(normName)) return sj[lKey].z <= sj[rKey].z ? 'l' : 'r';
+      if (/recuad|tras|atras|back|fundo/.test(normName)) return sj[lKey].z > sj[rKey].z ? 'l' : 'r';
+    }
+    const lb = world[isArm ? 'l_arm' : 'l_thigh'];
+    const rb = world[isArm ? 'r_arm' : 'r_thigh'];
+    if (lb && rb) {
+      const dl = Math.hypot(cx - (lb.x1 + lb.x2) / 2, cy - (lb.y1 + lb.y2) / 2);
+      const dr = Math.hypot(cx - (rb.x1 + rb.x2) / 2, cy - (rb.y1 + rb.y2) / 2);
+      return dl <= dr ? 'l' : 'r';
+    }
+    return 'l';
+  }
+
+  function splitCanvasAtPlane(srcCanvas, px, py, ux, uy) {
+    const w = srcCanvas.width, h = srcCanvas.height;
+    const sData = srcCanvas.getContext('2d').getImageData(0, 0, w, h).data;
+    const c1 = document.createElement('canvas'); c1.width = w; c1.height = h;
+    const c2 = document.createElement('canvas'); c2.width = w; c2.height = h;
+    const ctx1 = c1.getContext('2d'), ctx2 = c2.getContext('2d');
+    const id1 = ctx1.createImageData(w, h), id2 = ctx2.createImageData(w, h);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = (y * w + x) * 4;
+        if (sData[i + 3] <= 10) continue;
+        const dot = (x - px) * ux + (y - py) * uy;
+        const dst = dot <= 0 ? id1.data : id2.data;
+        dst[i] = sData[i]; dst[i + 1] = sData[i + 1]; dst[i + 2] = sData[i + 2]; dst[i + 3] = sData[i + 3];
+      }
+    }
+    ctx1.putImageData(id1, 0, 0);
+    ctx2.putImageData(id2, 0, 0);
+    return [c1, c2];
+  }
+
+  function renderBtpicWizardBox() {
+    const box = document.getElementById('rig-wiz-btpic-box');
+    if (!box) return;
+    if (!_wizBtpicState || !_wizRig) { box.style.display = 'none'; box.innerHTML = ''; return; }
+    box.style.display = 'block';
+    const st = _wizBtpicState;
+    const unsplit = [
+      ['l_arm', 'l_fore', 'Braço Esq / Antebraço Esq'],
+      ['r_arm', 'r_fore', 'Braço Dir / Antebraço Dir'],
+      ['l_thigh', 'l_shin', 'Coxa Esq / Canela Esq'],
+      ['r_thigh', 'r_shin', 'Coxa Dir / Canela Dir'],
+    ].filter(([u, lo]) => {
+      const bu = _wizRig.bones.find(b => b.id === u);
+      const bl = _wizRig.bones.find(b => b.id === lo);
+      return bu && bu.part && bl && !bl.part && !bl._ignoredSub;
+    });
+
+    let html = `<div><b>🗂 .btpic:</b> ${st.matchedCount} camada(s) vinculada(s)${st.guideInfo.hasGuide ? ' · <b>Guia 3D</b> alinhado' : ''}.</div>`;
+    if (unsplit.length) {
+      html += `<div style="margin-top:6px;padding:6px;background:rgba(0,0,0,0.22);border-radius:5px">
+        <div style="color:#ffd54f;margin-bottom:5px">⚠️ <b>Membros inteiros sem divisão</b> (${unsplit.map(x => x[2]).join(', ')}):<br>Deseja dividir no cotovelo/joelho ou ignorar esses pontos?</div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button type="button" class="mini-btn key-save" onclick="VidRig2D._btpicSplitLimbs()">✂️ Dividir componentes</button>
+          <button type="button" class="mini-btn" onclick="VidRig2D._btpicIgnoreSubJoints()">⏭️ Ignorar sub-juntas</button>
+        </div></div>`;
+    }
+    if (st.unmatched.length) {
+      const boneOpts = _wizRig.bones.filter(b => !b.isRoot).map(b => `<option value="${b.id}">${b.name}</option>`).join('');
+      html += `<div style="margin-top:6px"><b>Camadas restantes:</b>`;
+      st.unmatched.forEach((u, i) => {
+        html += `<div style="display:flex;align-items:center;gap:6px;margin-top:3px"><span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${u.name}</span>` +
+          `<select style="font-size:10.5px;width:130px" onchange="VidRig2D._btpicAssignLayer(${i},this.value)"><option value="">-- Ignorar --</option>${boneOpts}</select></div>`;
+      });
+      html += `</div>`;
+    }
+    box.innerHTML = html;
+  }
+
   window.VidRig2D = {
     RIG_TEMPLATES,
     createRigFromTemplate,
@@ -734,33 +1020,41 @@ Traseira 78 0 ik</textarea>
       const box = document.getElementById('rig-wiz-builder-list');
       if (!box || !_wizRig) return;
       box.innerHTML = '';
+      const rootRow = document.createElement('div');
+      rootRow.style.cssText = 'display:flex;gap:6px;align-items:center;font-size:10.5px;background:rgba(255,255,255,0.03);padding:3px 5px;border-radius:4px';
+      rootRow.innerHTML = `<span>Raiz X:</span><input type="number" step="5" value="${Math.round(_wizRig.rootX || 0)}" style="width:52px;font-size:10.5px">` +
+        `<span>Y:</span><input type="number" step="5" value="${Math.round(_wizRig.rootY || 0)}" style="width:52px;font-size:10.5px">`;
+      const [rxIn, ryIn] = rootRow.querySelectorAll('input');
+      rxIn.oninput = () => { _wizRig.rootX = Number(rxIn.value) || 0; livePreviewRig(); };
+      ryIn.oninput = () => { _wizRig.rootY = Number(ryIn.value) || 0; livePreviewRig(); };
+      box.appendChild(rootRow);
       _wizRig.bones.forEach((b, idx) => {
         const row = document.createElement('div');
         row.style.cssText = 'display:flex;gap:4px;align-items:center;font-size:10.5px;background:rgba(255,255,255,0.04);padding:3px 5px;border-radius:4px';
         const nm = document.createElement('input');
         nm.value = b.name; nm.style.cssText = 'width:82px;font-size:10.5px';
-        nm.onchange = () => { b.name = nm.value || b.id; renderWizardBones(); };
+        nm.onchange = () => { b.name = nm.value || b.id; renderWizardBones(); livePreviewRig(); };
         const ln = document.createElement('input');
         ln.type = 'number'; ln.value = b.len; ln.style.cssText = 'width:40px;font-size:10.5px';
         ln.disabled = !!b.isRoot; ln.title = 'Comprimento (px)';
-        ln.onchange = () => { b.len = Math.max(0, Number(ln.value) || 0); };
+        ln.oninput = () => { b.len = Math.max(0, Number(ln.value) || 0); livePreviewRig(); };
         const ang = document.createElement('input');
         ang.type = 'number'; ang.value = Math.round(b.angle || 0); ang.style.cssText = 'width:40px;font-size:10.5px';
         ang.title = 'Ângulo inicial (°)';
-        ang.onchange = () => { b.angle = Number(ang.value) || 0; };
+        ang.oninput = () => { b.angle = Number(ang.value) || 0; livePreviewRig(); };
         const spLbl = document.createElement('label');
         spLbl.title = 'Mola / Sanfona (divide a curva entre elos)';
         spLbl.innerHTML = `<input type="checkbox" ${b.isSpring ? 'checked' : ''}>〰️`;
-        spLbl.querySelector('input').onchange = e => { b.isSpring = !!e.target.checked; };
+        spLbl.querySelector('input').onchange = e => { b.isSpring = !!e.target.checked; livePreviewRig(); };
         const ikLbl = document.createElement('label');
         ikLbl.title = 'Ponta IK';
         ikLbl.innerHTML = `<input type="checkbox" ${b.ikEnd ? 'checked' : ''}>IK`;
-        ikLbl.querySelector('input').onchange = e => { b.ikEnd = !!e.target.checked; };
+        ikLbl.querySelector('input').onchange = e => { b.ikEnd = !!e.target.checked; livePreviewRig(); };
         row.append(nm, ln, ang, spLbl, ikLbl);
         if (idx > 0) {
           const rm = document.createElement('button');
           rm.className = 'ed-layer-btn'; rm.textContent = '✕';
-          rm.onclick = () => { _wizRig.bones.splice(idx, 1); this._renderBuilderList(); renderWizardBones(); };
+          rm.onclick = () => { _wizRig.bones.splice(idx, 1); this._renderBuilderList(); renderWizardBones(); livePreviewRig(); };
           row.appendChild(rm);
         }
         box.appendChild(row);
@@ -902,8 +1196,135 @@ Traseira 78 0 ik</textarea>
         if (btn) btn.disabled = false;
       }
     },
-    openWizard(api) {
+    async _setupBtpic(btpicData, opts) {
+      if (!_wizApi || !btpicData || !Array.isArray(btpicData.layers)) return;
+      const keepExisting = !!(opts && opts.editExisting && _wizRig && _wizRig.bones && _wizRig.bones.some(b => b.part));
+      if (!keepExisting) {
+        const gLayer = btpicData.layers.find(l => l.isGuide3D && l.guide3d && Array.isArray(l.guide3d.objects));
+        const hasHand = gLayer && gLayer.guide3d.objects.some(o => o.type === 'hand') && !gLayer.guide3d.objects.some(o => o.type === 'mannequin');
+        const tplKey = hasHand ? 'hand' : 'humanoid';
+        _wizRig = createRigFromTemplate(tplKey, _wizApi.w, _wizApi.h);
+        _wizRig.style.drawStick = false;
+        const tplSel = document.getElementById('rig-wiz-tpl');
+        if (tplSel) tplSel.value = tplKey;
+        const stickEl = document.getElementById('rig-wiz-stick');
+        if (stickEl) stickEl.checked = false;
+      }
+      if (opts && opts.assetId) _wizRig.sourceAssetId = opts.assetId;
+      if (opts && opts.btpicName) _wizRig.sourceName = opts.btpicName;
+      _wizRig.btpicData = btpicData;
+
+      const tmpRig = keepExisting ? JSON.parse(JSON.stringify(_wizRig)) : _wizRig;
+      const guideInfo = keepExisting
+        ? { fitScale: Math.min(_wizApi.w / Math.max(1, btpicData.w || _wizApi.w), _wizApi.h / Math.max(1, btpicData.h || _wizApi.h), 1), offX: Math.round((_wizApi.w - (btpicData.w || _wizApi.w) * Math.min(_wizApi.w / Math.max(1, btpicData.w || _wizApi.w), _wizApi.h / Math.max(1, btpicData.h || _wizApi.h), 1)) / 2), offY: Math.round((_wizApi.h - (btpicData.h || _wizApi.h) * Math.min(_wizApi.w / Math.max(1, btpicData.w || _wizApi.w), _wizApi.h / Math.max(1, btpicData.h || _wizApi.h), 1)) / 2), bw: Math.max(1, Number(btpicData.w) || _wizApi.w), bh: Math.max(1, Number(btpicData.h) || _wizApi.h), joints2d: null, hasGuide: false }
+        : applyGuide3DToRig(tmpRig, btpicData, _wizApi.w, _wizApi.h);
+      const world = computeWorldPose(_wizRig, createDefaultPose(_wizRig));
+      const infos = [];
+      for (const l of btpicData.layers) {
+        const info = await extractBtpicLayerInfo(l, guideInfo.bw, guideInfo.bh);
+        if (info) infos.push(info);
+      }
+
+      const assigned = new Set();
+      const sourceByBone = {};
+      const unmatched = [];
+      if (!keepExisting) {
+        const tryBind = (boneId, info) => {
+          if (!boneId || assigned.has(boneId)) return false;
+          const b = _wizRig.bones.find(x => x.id === boneId);
+          const wb = world[boneId];
+          if (!b || !wb) return false;
+          bakeCanvasToBone(b, wb, info.canvas, guideInfo.fitScale, guideInfo.offX, guideInfo.offY);
+          b._btpicLayerId = info.id;
+          assigned.add(boneId);
+          sourceByBone[boneId] = info;
+          return true;
+        };
+
+        infos.forEach(info => {
+          const nm = normPtStr(info.name);
+          const sx = guideInfo.offX + info.cx * guideInfo.fitScale;
+          const sy = guideInfo.offY + info.cy * guideInfo.fitScale;
+          let targetId = '';
+          if (/cabec|head|cranio|rosto|face/.test(nm)) targetId = 'head';
+          else if (/tronco|torso|corpo|body|peito|chest|costela|quadril/.test(nm)) targetId = 'spine';
+          else if (/antebrac|forearm|mao|hand|pulso/.test(nm)) targetId = guessSideForLimb(nm, 'fore', sx, sy, world, guideInfo.joints2d) + '_fore';
+          else if (/brac|arm|ombro/.test(nm)) targetId = guessSideForLimb(nm, 'arm', sx, sy, world, guideInfo.joints2d) + '_arm';
+          else if (/canel|shin|panturrilha|pe\b|foot|bota/.test(nm)) targetId = guessSideForLimb(nm, 'shin', sx, sy, world, guideInfo.joints2d) + '_shin';
+          else if (/coxa|thigh|perna|leg/.test(nm)) targetId = guessSideForLimb(nm, 'thigh', sx, sy, world, guideInfo.joints2d) + '_thigh';
+          if (!tryBind(targetId, info)) unmatched.push(info);
+        });
+      } else {
+        const usedIds = new Set(_wizRig.bones.map(b => b._btpicLayerId).filter(Boolean));
+        infos.forEach(info => {
+          const b = _wizRig.bones.find(x => x._btpicLayerId === info.id);
+          if (b) sourceByBone[b.id] = info;
+          else if (!usedIds.has(info.id)) unmatched.push(info);
+        });
+      }
+
+      _wizBtpicState = { btpicData, guideInfo, world, allLayers: infos, sourceByBone, unmatched, matchedCount: _wizRig.bones.filter(x => !x.isRoot && x.part).length };
+      if (keepExisting) {
+        const bld = document.getElementById('rig-wiz-builder');
+        if (bld) bld.open = true;
+      }
+      this._renderBuilderList();
+      renderWizardBones();
+      renderBtpicWizardBox();
+      livePreviewRig();
+    },
+    _btpicSplitLimbs() {
+      if (!_wizBtpicState || !_wizRig) return;
+      const st = _wizBtpicState;
+      const pairs = [['l_arm', 'l_fore'], ['r_arm', 'r_fore'], ['l_thigh', 'l_shin'], ['r_thigh', 'r_shin']];
+      pairs.forEach(([u, lo]) => {
+        const bu = _wizRig.bones.find(b => b.id === u);
+        const bl = _wizRig.bones.find(b => b.id === lo);
+        const info = st.sourceByBone[u];
+        const wu = st.world[u], wl = st.world[lo];
+        if (!bu || !bl || !info || !wu || !wl || bl.part) return;
+        const px = (wu.x2 - st.guideInfo.offX) / st.guideInfo.fitScale;
+        const py = (wu.y2 - st.guideInfo.offY) / st.guideInfo.fitScale;
+        const dx = wu.x2 - wu.x1, dy = wu.y2 - wu.y1;
+        const ln = Math.hypot(dx, dy) || 1;
+        const [cTop, cBot] = splitCanvasAtPlane(info.canvas, px, py, dx / ln, dy / ln);
+        bakeCanvasToBone(bu, wu, cTop, st.guideInfo.fitScale, st.guideInfo.offX, st.guideInfo.offY);
+        bakeCanvasToBone(bl, wl, cBot, st.guideInfo.fitScale, st.guideInfo.offX, st.guideInfo.offY);
+        st.matchedCount++;
+      });
+      renderWizardBones();
+      renderBtpicWizardBox();
+    },
+    _btpicIgnoreSubJoints() {
+      if (!_wizBtpicState || !_wizRig) return;
+      [['l_arm', 'l_fore'], ['r_arm', 'r_fore'], ['l_thigh', 'l_shin'], ['r_thigh', 'r_shin']].forEach(([u, lo]) => {
+        const bu = _wizRig.bones.find(b => b.id === u);
+        const bl = _wizRig.bones.find(b => b.id === lo);
+        if (bu && bu.part && bl && !bl.part) {
+          bl._ignoredSub = true;
+          bl.ikEnd = false;
+          bu.ikEnd = true;
+        }
+      });
+      renderBtpicWizardBox();
+    },
+    _btpicAssignLayer(idx, boneId) {
+      if (!_wizBtpicState || !_wizRig || !boneId) return;
+      const st = _wizBtpicState;
+      const info = st.unmatched[idx];
+      const b = _wizRig.bones.find(x => x.id === boneId);
+      const wb = st.world[boneId];
+      if (!info || !b || !wb) return;
+      bakeCanvasToBone(b, wb, info.canvas, st.guideInfo.fitScale, st.guideInfo.offX, st.guideInfo.offY);
+      st.sourceByBone[boneId] = info;
+      st.unmatched.splice(idx, 1);
+      st.matchedCount++;
+      renderWizardBones();
+      renderBtpicWizardBox();
+    },
+    openWizard(api, opts) {
       _wizApi = api;
+      _wizBtpicState = null;
       const modal = ensureWizardModal();
       syncCustomTemplatesFromServer().then(() => {
         this._refreshTplSelect();
@@ -934,9 +1355,17 @@ Traseira 78 0 ik</textarea>
 
       this._renderBuilderList();
       renderWizardBones();
+      renderBtpicWizardBox();
       modal.style.display = 'flex';
       const ws = document.getElementById('vid-workspace');
       if (ws) ws.classList.add('with-rig');
+      const btSrc = (opts && opts.btpicData) || (_wizRig && _wizRig.btpicData);
+      if (btSrc) {
+        this._setupBtpic(btSrc, {
+          ...(opts || {}),
+          editExisting: (opts && opts.editExisting != null) ? opts.editExisting : !!(existing && existing.bones && existing.bones.some(b => b.part)),
+        });
+      }
     },
     closeWizard() {
       const modal = document.getElementById('vid-rig-modal');
@@ -947,8 +1376,13 @@ Traseira 78 0 ik</textarea>
     _onTplChange(tpl) {
       if (!_wizApi) return;
       _wizRig = createRigFromTemplate(tpl, _wizApi.w, _wizApi.h);
+      if (_wizBtpicState && _wizBtpicState.btpicData) {
+        this._setupBtpic(_wizBtpicState.btpicData);
+        return;
+      }
       this._renderBuilderList();
       renderWizardBones();
+      renderBtpicWizardBox();
     },
     _detectFromCurrentLayer() {
       if (!_wizApi) return;
