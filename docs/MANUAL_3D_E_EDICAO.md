@@ -69,4 +69,15 @@ Guia rápido das novas ferramentas integradas entre o **Modelador 3D**, o **Edit
 
 ## 6. Modo Mobile do Modelador 3D
 
-- Em telas estreitas (`≤ 768px`), os painéis laterais (`Escultura` e `Código JS / Juntas Rig`) ficam recolhidos e abrem como gavetas flutuantes pelos botões inferiores (**`⚙ Ações`**, **`🖌 Ferramentas`**, **`🦴 Código/Rig`**), deixando o palco 3D em tela cheia com a barra de propriedades em uma linha rolável.
+- **Modo Mobile do Modelador 3D:**
+  - Em telas estreitas (`≤ 768px`), os painéis laterais (`Escultura` e `Código JS / Juntas Rig`) ficam recolhidos e abrem como gavetas flutuantes pelos botões inferiores (**`⚙ Ações`**, **`🖌 Ferramentas`**, **`🦴 Código/Rig`**), deixando o palco 3D em tela cheia com a barra de propriedades em uma linha rolável.
+
+---
+
+## 7. Novidades da 1.8.1 — Biblioteca 3D Compartilhada, Pastas/Limites de Rig e Múltiplas Luzes
+
+- **Modelos 3D nos dois sentidos:** os modelos do Modelador 3D (`Dorso`, `Mão`, `Boneco` e esculturas enviadas via `💡 → Guia 3D`) ficam disponíveis com preview 3D em **`📚 Modelos 3D`** no Editor de Imagens e na Animação / Vídeo; da mesma forma, os modelos articulados da Guia 3D (`Boneco Articulado`, `Mão Articulada`, `Dorso / Cabeça`) ficam na aba **`📚 Modelos`** do Modelador 3D já trazendo suas juntas Rig.
+- **Remover modelos customizados (`✕`):** cards customizados/externos exibem o botão `✕`, perguntando se deseja remover apenas da lista atual ou também apagar o arquivo do disco.
+- **Pastas de Rig por objeto e limites de rotação:** organize juntas em pastas/subpastas por objeto (`📁+ Pasta`) e restrinja os eixos de cada junta (**Vertical `Rot X`**, **Horizontal `Rot Z`**, **Giro `Rot Y`**) com presets (`🔓 Livre`, `↕ Só Vert.`, `↔ Só Horiz.`, `🔒 Travar`).
+- **Aba `💡 Luzes` e Painel de Pintura 3D:** adicione múltiplas luzes coloridas no Modelador 3D, use a paleta de cores/tamanho/opacidade/ponta na pintura, converta a malha em script com **`⇄ Modelo → Código`** e use **`Ctrl+Z` / `Ctrl+Y`** (até 25 ações).
+

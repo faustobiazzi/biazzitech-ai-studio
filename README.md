@@ -15,6 +15,12 @@ Estúdio de IA para quem cria jogos e histórias: código (Godot 4 / GDScript, L
 
 ![Chat](docs/img/01-chat.png)
 
+> ### Novidades da 1.8.1 — Biblioteca 3D Unificada, Pastas/Limites de Rig e Luzes
+> - **📚 Modelos 3D compartilhados nos 3 editores:** `Dorso`, `Mão` e `Boneco` do Modelador 3D agora aparecem com mini-preview 3D nas Guias 3D de **Editor de Imagens** e **Animação / Vídeo** (`📚 Modelos 3D`), e os modelos articulados da Guia 3D (`Boneco Articulado`, `Mão Articulada`, `Dorso / Cabeça`) podem ser abertos no Modelador 3D já com suas juntas Rig.
+> - **📂 Pastas de Rig por objeto e limites de rotação:** organize juntas em pastas e subpastas independentes (ex.: `Mão Esquerda` / `Mão Direita`), e defina limites **Vertical (`Rot X`)**, **Horizontal (`Rot Z`)** e **Giro (`Rot Y`)** por junta (`🔓 Livre`, `↕ Só Vert.`, `↔ Só Horiz.`, `🔒 Travar`).
+> - **💡 Múltiplas Luzes + Painel de Pintura 3D + `Ctrl+Z` completo:** aba `💡 Luzes` no Modelador 3D, paleta de cores/espessura/opacidade/ponta na pintura, botão **`⇄ Modelo → Código`** e histórico `Ctrl+Z` / `Ctrl+Y` (até 25 ações).
+> - **🧹 Remover modelos customizados:** botão `✕` nos cards customizados perguntando se remove só da lista ou também do disco.
+
 > ### Novidades da 1.8.0 — Modelador 3D, Guia 3D, Rig 2D e Seleção
 > 📖 **[Leia o Manual Ilustrado das Novidades (com screenshots)](docs/MANUAL_3D_E_EDICAO.md)**
 > - **🗿 Modelador 3D completo (Ribbon + Multi-objetos + 5 Vistas):**
@@ -29,6 +35,15 @@ Estúdio de IA para quem cria jogos e histórias: código (Godot 4 / GDScript, L
 >   - **⇄ Inverter Seleção (`Ctrl+Shift+I`)** nos dois editores (com ferramenta **`⬚ Seleção`** adicionada ao Editor de Vídeo) e template **`🖐 Mão Articulada (5 dedos)`** no Wizard de Rig 2D.
 >
 > ![Modelador 3D](docs/img/14-modelador-3d.png)
+>
+> ### 🎯 Para que usar o BiazziTech Studio (Comparativo Prático)
+>
+> | Categoria | Concorrentes Principais | Pontos Fortes do BiazziTech Studio | Limites / Onde Especialistas Ganham |
+> |---|---|---|---|
+> | **Ilustração 2D, Pixel Art & Quadrinhos** | Clip Studio Paint, Krita, Aseprite | Tudo integrado: camadas, laço magnético, vetorização `.SVG`, molduras de HQ, spritesheets + **Godot 4** e **Guia 3D** nativa; grátis, leve e roda local/PWA. | Menos variedade de pincéis artísticos simulados (aquarela/óleo) e foco em telas leves/médias em vez de arquivos 4K+ muito pesados. |
+> | **Animação 2D & Rigging** | Adobe Animate, Spine 2D, Synfig | Timeline multi-camadas com Tween, Morph vetorial, áudio com waveform, `.SWF`/`.MP4`, **Rig 2D** (humanoide, mão, sanfona) e **Guia 3D** no mesmo palco. | Sem *mesh-skinning* avançado por pesos ou simulação física pesada; exportação de vídeo usa recursos do navegador ou FFmpeg local. |
+> | **Modelagem 3D & Poser Auxiliar** | Blender, Nomad Sculpt, Tinkercad | Inicialização instantânea, **5 Vistas + Ref 2D**, **Rascunhar no 3D**, montagem multi-objetos com grupos, pastas/limites de Rig, código JS e `.OBJ`/`.STL`/`.bt3d`. | Focado em blocos rápidos, referência de desenho e low/mid-poly (~20–25 mil faces); não substitui escultura de milhões de polígonos ou render PBR. |
+> | **Texto, Lore & IA Multi-Provedor** | Scrivener, NovelAI, ChatGPT/Claude web | Editor `.DOCX`/`.PDF`/`.MD` com notas de Lore vinculadas ao projeto + rodízio automático de IAs (grátis primeiro, ou Ollama/SD offline) sem assinatura. | Voltado a roteiro e documentação de projeto; não substitui diagramação editorial pesada (InDesign) nem edição colaborativa em nuvem. |
 
 > ### Novidades da 1.4.0
 > - **📁 Projetos & Story IDE**: gerenciador de projetos/universos com explorador lateral de arquivos, notas de lore vinculadas e projeto de exemplo.

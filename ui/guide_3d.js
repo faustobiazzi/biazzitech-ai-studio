@@ -1087,17 +1087,18 @@
   function buildCustomMeshFaces(obj) {
     const sc = obj.scale != null ? obj.scale : 1;
     const ox = obj.x || 0, oy = obj.y || 0, oz = obj.z || 0;
-    const col = obj.color || '#cbd5e1';
+    const rgb = hexToRgb(obj.color || '#cbd5e1');
+    const euler = [obj.rotX || 0, obj.rotY || 0, obj.rotZ || 0];
     const xform = p => {
       const sp = [p[0] * sc, p[1] * sc, p[2] * sc];
-      const rp = applyEuler(sp, obj.rotX || 0, obj.rotY || 0, obj.rotZ || 0);
+      const rp = applyEuler(sp, euler);
       return [rp[0] + ox, rp[1] + oy, rp[2] + oz];
     };
     const tv = obj.mesh.verts.map(xform);
     const faces = [];
     for (const f of obj.mesh.faces) {
       const a = tv[f[0]], b = tv[f[1]], c = tv[f[2]];
-      if (a && b && c) faces.push({ pts: [a, b, c], col });
+      if (a && b && c) faces.push({ pts: [a, b, c], rgb });
     }
     return { faces };
   }

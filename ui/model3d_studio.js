@@ -16,7 +16,10 @@
     selectedLightId: 'l1',
     normals: [],
     adj: [],
-    joints: [], // { id, name, parentId, x, y, z, rx, ry, rz }
+    joints: [], // { id, name, parentId, objId, folderId, x, y, z, rx, ry, rz }
+    rigFolders: [], // { id, name, objId, parentFolderId, collapsed }
+    collapsedObjRigs: {},
+    selectedRigFolderId: null,
     selectedJointId: null,
     undo: [],
     redo: [],
@@ -280,7 +283,7 @@ return base;`,
     for (let y = 0; y < rings; y++) {
       for (let i = 0; i < n; i++) {
         const a = y * (n + 1) + i, b = a + n + 1;
-        faces.push([a, a + 1, b], [a + 1, b + 1, b]);
+        faces.push([a, b, a + 1], [b, b + 1, a + 1]);
       }
     }
     const topC = verts.length; verts.push([0, h * 0.5, 0]);
@@ -582,9 +585,15 @@ return base;`,
   function getDeformedVerts() {
     const posed = st.joints.some(j => j.rx || j.ry || j.rz);
     if (!posed || !st.joints.length) return st.mesh.verts;
-    return st.mesh.verts.map(v => {
+    const vertObj = new Array(st.mesh.verts.length);
+    for (const o of st.objects) {
+      for (let i = o.vertStart; i < o.vertStart + o.vertCount; i++) vertObj[i] = o.id;
+    }
+    return st.mesh.verts.map((v, vi) => {
+      const vo = vertObj[vi];
       let best = null, bestD = Infinity;
       for (const j of st.joints) {
+        if (j.objId && vo && j.objId !== vo) continue;
         const d = Math.hypot(v[0] - j.x, v[1] - j.y, v[2] - j.z);
         if (d < bestD) { bestD = d; best = j; }
       }
@@ -936,28 +945,73 @@ return base;`,
     rebuildTopology();
   }
 
+  function takeSceneSnapshot() {
+    return {
+      verts: st.mesh.verts.map(v => [...v]),
+      faces: st.mesh.faces.map(f => [...f]),
+      objects: st.objects.map(o => ({ ...o })),
+      selectedObjIds: [...st.selectedObjIds],
+      joints: st.joints.map(j => ({ ...j })),
+      rigFolders: st.rigFolders.map(rf => ({ ...rf })),
+      strokes: st.strokes.map(s => ({ ...s, pts: s.pts.map(p => [...p]), norms: s.norms ? s.norms.map(n => [...n]) : [] })),
+    };
+  }
+
+  function restoreSceneSnapshot(snap) {
+    if (!snap) return;
+    st.mesh = { verts: snap.verts.map(v => [...v]), faces: snap.faces.map(f => [...f]) };
+    st.objects = snap.objects.map(o => ({ ...o }));
+    st.selectedObjIds = [...snap.selectedObjIds];
+    st.joints = snap.joints.map(j => ({ ...j }));
+    st.rigFolders = (snap.rigFolders || []).map(rf => ({ ...rf }));
+    st.strokes = (snap.strokes || []).map(s => ({ ...s, pts: s.pts.map(p => [...p]), norms: s.norms ? s.norms.map(n => [...n]) : [] }));
+    st.uvs = computeAutoUVs(st.mesh.verts);
+    rebuildTopology();
+    renderJointsList();
+    syncObjectsUI();
+    syncHud();
+    m3dRender();
+  }
+
+  function pushUndoSnapshot(beforeSnap) {
+    if (!beforeSnap) return;
+    st.undo.push({ type: 'snapshot', before: beforeSnap, after: takeSceneSnapshot() });
+    if (st.undo.length > 25) st.undo.shift();
+    st.redo = [];
+  }
+
   function pushDeltaStroke(strokeMap) {
     if (!strokeMap || !strokeMap.size) return;
     const delta = [];
     strokeMap.forEach((oldPos, idx) => delta.push({ idx, oldPos, newPos: [...st.mesh.verts[idx]] }));
     st.undo.push(delta);
-    if (st.undo.length > 50) st.undo.shift();
+    if (st.undo.length > 25) st.undo.shift();
     st.redo = [];
   }
 
   window.m3dUndo = function () {
     const d = st.undo.pop();
     if (!d) return;
+    if (d.type === 'snapshot') {
+      restoreSceneSnapshot(d.before);
+      st.redo.push(d);
+      return;
+    }
     d.forEach(it => { st.mesh.verts[it.idx] = [...it.oldPos]; });
     st.redo.push(d);
-    rebuildTopology(); m3dRender();
+    rebuildTopology(); syncObjectsUI(); m3dRender();
   };
   window.m3dRedo = function () {
     const d = st.redo.pop();
     if (!d) return;
+    if (d.type === 'snapshot') {
+      restoreSceneSnapshot(d.after);
+      st.undo.push(d);
+      return;
+    }
     d.forEach(it => { st.mesh.verts[it.idx] = [...it.newPos]; });
     st.undo.push(d);
-    rebuildTopology(); m3dRender();
+    rebuildTopology(); syncObjectsUI(); m3dRender();
   };
 
   // ---------------- Eventos & Ferramentas ----------------
@@ -1020,9 +1074,11 @@ return base;`,
               cx += v[0]; cy += v[1]; cz += v[2];
             }
             const center = [cx / vertIds.length, cy / vertIds.length, cz / vertIds.length];
+            const selSet = new Set(st.selectedObjIds);
+            const origJoints = st.joints.filter(j => selSet.has(j.objId)).map(j => ({ j, x: j.x, y: j.y, z: j.z }));
             st.drag = {
               mode: 'moveObj', cam, w, h, sx: e.clientX, sy: e.clientY, depth: hit.dist,
-              vertIds, strokeMap, rotMode: e.ctrlKey, scaleMode: e.altKey, center,
+              vertIds, strokeMap, origJoints, rotMode: e.ctrlKey, scaleMode: e.altKey, center,
             };
           }
           m3dRender();
@@ -1037,6 +1093,7 @@ return base;`,
       if (st.tool === 'paint') {
         if (!hit) return;
         const pMode = $('m3d-paint-mode')?.value || st.paintMode || 'strokes';
+        const paintSnap = takeSceneSnapshot();
         const isErase = !!(st.invertTool ^ e.shiftKey);
         if (isErase) {
           if (pMode === 'strokes') {
@@ -1045,14 +1102,14 @@ return base;`,
           } else {
             paintUVAt(hit, true);
           }
-          st.drag = { mode: 'paint', cam, w, h, erase: true, pMode };
+          st.drag = { mode: 'paint', cam, w, h, erase: true, pMode, paintSnap };
           m3dRender();
           return;
         }
         if (pMode === 'uv') {
           if (st.engine !== 'webgl2' && !st.multiView) m3dSetEngine('webgl2', true);
           paintUVAt(hit, false);
-          st.drag = { mode: 'paint', cam, w, h, erase: false, pMode: 'uv' };
+          st.drag = { mode: 'paint', cam, w, h, erase: false, pMode: 'uv', paintSnap };
         } else {
           const col = $('m3d-paint-col')?.value || '#111111';
           const sz = Math.max(1, parseFloat($('m3d-paint-size')?.value || '4'));
@@ -1065,7 +1122,7 @@ return base;`,
             trSym = { color: col, size: sz, alpha: op, pts: [[-p3[0], p3[1], p3[2]]], norms: [[-hit.normal[0], hit.normal[1], hit.normal[2]]] };
             st.strokes.push(trSym);
           }
-          st.drag = { mode: 'paint', cam, w, h, erase: false, pMode: 'strokes', trMain, trSym };
+          st.drag = { mode: 'paint', cam, w, h, erase: false, pMode: 'strokes', trMain, trSym, paintSnap };
         }
         m3dRender();
         return;
@@ -1124,6 +1181,11 @@ return base;`,
             const orig = st.drag.strokeMap.get(vi);
             st.mesh.verts[vi] = [c[0] + (orig[0] - c[0]) * sc, c[1] + (orig[1] - c[1]) * sc, c[2] + (orig[2] - c[2]) * sc];
           }
+          (st.drag.origJoints || []).forEach(oj => {
+            oj.j.x = c[0] + (oj.x - c[0]) * sc;
+            oj.j.y = c[1] + (oj.y - c[1]) * sc;
+            oj.j.z = c[2] + (oj.z - c[2]) * sc;
+          });
         } else if (st.drag.rotMode) {
           const ry = dxPx * 0.012, rx = dyPx * 0.012;
           const cy = Math.cos(ry), sy = Math.sin(ry), cx = Math.cos(rx), sx = Math.sin(rx);
@@ -1134,6 +1196,12 @@ return base;`,
             const y2 = py * cx - z1 * sx, z2 = py * sx + z1 * cx;
             st.mesh.verts[vi] = [c[0] + x1, c[1] + y2, c[2] + z2];
           }
+          (st.drag.origJoints || []).forEach(oj => {
+            const px = oj.x - c[0], py = oj.y - c[1], pz = oj.z - c[2];
+            const x1 = px * cy + pz * sy, z1 = -px * sy + pz * cy;
+            const y2 = py * cx - z1 * sx, z2 = py * sx + z1 * cx;
+            oj.j.x = c[0] + x1; oj.j.y = c[1] + y2; oj.j.z = c[2] + z2;
+          });
         } else {
           const b = camBasis(st.drag.cam);
           const f = ((st.drag.h || 480) * 0.5) / Math.tan((st.cam.fov * 0.5) * DEG);
@@ -1143,6 +1211,9 @@ return base;`,
             const orig = st.drag.strokeMap.get(vi);
             st.mesh.verts[vi] = [orig[0] + dv[0], orig[1] + dv[1], orig[2] + dv[2]];
           }
+          (st.drag.origJoints || []).forEach(oj => {
+            oj.j.x = oj.x + dv[0]; oj.j.y = oj.y + dv[1]; oj.j.z = oj.z + dv[2];
+          });
         }
         rebuildTopology();
         m3dRender();
@@ -1195,6 +1266,7 @@ return base;`,
     const endDrag = (e) => {
       const drag = st.drag;
       if (drag && drag.strokeMap) pushDeltaStroke(drag.strokeMap);
+      if (drag && drag.paintSnap) pushUndoSnapshot(drag.paintSnap);
       st.drag = null;
       if (drag && drag.mode === 'moveObj') syncObjectsUI();
       if (e && e.type === 'pointerup' && drag && drag.rightClick && !drag.moved) {
@@ -1381,6 +1453,19 @@ return base;`,
   function bindEvents() {
     const sw = $('m3d-single-wrap');
     if (sw) bindCanvasInteractions(sw, () => st.cam, () => true);
+    window.addEventListener('keydown', e => {
+      const editorsView = $('view-editors');
+      const pane = $('ed-pane-model3d');
+      if (!editorsView || !editorsView.classList.contains('active') || !pane || pane.style.display === 'none' || pane.offsetParent === null) return;
+      if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+      if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        window.m3dUndo();
+      } else if ((e.ctrlKey && e.key.toLowerCase() === 'y') || (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'z')) {
+        e.preventDefault();
+        window.m3dRedo();
+      }
+    });
   }
 
   // ---------------- Código JS, Rig & Exportação ----------------
@@ -1458,10 +1543,33 @@ return base;`,
     for (const f of built.faces) {
       if (!f.pts || f.pts.length < 3) continue;
       const i0 = verts.length;
-      verts.push([...f.pts[0]], [...f.pts[1]], [...f.pts[2]]);
-      faces.push([i0, i0 + 1, i0 + 2]);
+      for (const p of f.pts) verts.push([...p]);
+      for (let k = 1; k + 1 < f.pts.length; k++) {
+        faces.push([i0, i0 + k, i0 + k + 1]);
+      }
     }
-    return verts.length ? weldMesh(verts, faces) : null;
+    if (!verts.length) return null;
+    let minY = Infinity, maxY = -Infinity;
+    for (const v of verts) { if (v[1] < minY) minY = v[1]; if (v[1] > maxY) maxY = v[1]; }
+    const cy = (minY + maxY) * 0.5;
+    const centeredVerts = verts.map(v => [v[0], v[1] - cy, v[2]]);
+    const welded = weldMesh(centeredVerts, faces);
+    if (built.joints && typeof built.joints === 'object') {
+      const parentOf = new Map();
+      if (Array.isArray(built.bones)) {
+        built.bones.forEach(bn => { if (bn.b && bn.a) parentOf.set(bn.b, bn.a); });
+      }
+      welded.joints = Object.entries(built.joints).map(([jid, pos]) => ({
+        id: jid,
+        name: jid,
+        parentId: parentOf.get(jid) || null,
+        x: pos[0],
+        y: pos[1] - cy,
+        z: pos[2],
+        rx: 0, ry: 0, rz: 0,
+      }));
+    }
+    return welded;
   }
 
   function renderModelsLibrary() {
@@ -1509,10 +1617,26 @@ return base;`,
       });
     }
     entries.forEach(item => {
-      const card = document.createElement('button');
-      card.type = 'button';
+      const card = document.createElement('div');
       card.className = 'mini-btn';
-      card.style.cssText = 'display:flex;flex-direction:column;align-items:center;gap:4px;padding:5px;text-align:center;background:#161b22;border:1px solid #30363d;border-radius:6px;';
+      card.style.cssText = 'position:relative;display:flex;flex-direction:column;align-items:center;gap:4px;padding:5px;text-align:center;background:#161b22;border:1px solid #30363d;border-radius:6px;cursor:pointer;';
+      if (item.badge === 'Custom' && window.EdGuide3DModels && window.EdGuide3DModels.unregister) {
+        const del = document.createElement('button');
+        del.type = 'button';
+        del.textContent = '✕';
+        del.title = 'Remover modelo customizado';
+        del.style.cssText = 'position:absolute;top:3px;right:3px;background:#4c1d24;color:#fca5a5;border:1px solid #7f1d1d;border-radius:4px;padding:0 4px;font-size:9.5px;cursor:pointer;line-height:14px;';
+        del.onclick = ev => {
+          ev.stopPropagation();
+          if (window.EdGuide3DModels.removeCustomModelPrompt) {
+            window.EdGuide3DModels.removeCustomModelPrompt({ id: item.id, name: item.name }, () => renderModelsLibrary());
+          } else {
+            window.EdGuide3DModels.unregister(item.id);
+            renderModelsLibrary();
+          }
+        };
+        card.appendChild(del);
+      }
       const cv = document.createElement('canvas');
       cv.width = 110; cv.height = 68;
       cv.style.cssText = 'width:100%;height:68px;border-radius:4px;background:#0d1117;display:block;';
@@ -1530,9 +1654,29 @@ return base;`,
           const m = item.buildMesh();
           if (!m) return;
           if ($('m3d-add-mode')?.checked && st.mesh.verts.length > 0) {
-            appendObjectToScene(m.verts, m.faces, item.name, [0.75, 0, 0]);
+            const dx = (st.objects.length % 2 === 1 ? 1 : -1) * Math.min(1.8, Math.ceil(st.objects.length / 2) * 0.85);
+            appendObjectToScene(m.verts, m.faces, item.name, [dx, 0, 0]);
+            const newObjId = st.selectedObjIds[0];
+            if (Array.isArray(m.joints) && m.joints.length) {
+              const pfx = 'j' + st.nextObjNum + '_';
+              m.joints.forEach(j => st.joints.push({
+                ...j,
+                id: pfx + j.id,
+                parentId: j.parentId ? pfx + j.parentId : null,
+                objId: newObjId,
+                x: (j.x || 0) + dx,
+              }));
+              st.selectedJointId = st.joints[st.joints.length - 1].id;
+              renderJointsList();
+              m3dRender();
+            }
           } else {
-            setMesh(m, true, item.name);
+            setMesh({ verts: m.verts, faces: m.faces }, true, item.name);
+            const oid = st.selectedObjIds[0] || null;
+            st.joints = Array.isArray(m.joints) ? m.joints.map(j => ({ ...j, objId: oid })) : [];
+            st.selectedJointId = st.joints.length ? st.joints[0].id : null;
+            renderJointsList();
+            m3dRender();
           }
         }
       };
@@ -1635,10 +1779,15 @@ return base;`,
     }
     st.mesh = { verts: newVerts, faces: newFaces };
     st.objects = newObjs;
+    st.joints = st.joints.filter(j => !selSet.has(j.objId));
+    if (st.selectedJointId && !st.joints.some(j => j.id === st.selectedJointId)) {
+      st.selectedJointId = st.joints.length ? st.joints[0].id : null;
+    }
     st.selectedObjIds = newObjs.length ? [newObjs[newObjs.length - 1].id] : [];
     st.undo = []; st.redo = [];
     st.uvs = computeAutoUVs(st.mesh.verts);
     rebuildTopology();
+    renderJointsList();
     syncObjectsUI();
     syncHud();
     m3dRender();
@@ -1679,6 +1828,15 @@ return base;`,
       st.mesh.verts[vi] = [cx + x + dx, cy + y + dy, cz + z + dz];
     }
     selObjs.forEach(o => { o.rx = rx; o.ry = ry; o.rz = rz; });
+    const selSet = new Set(st.selectedObjIds);
+    st.joints.forEach(j => {
+      if (!selSet.has(j.objId)) return;
+      let x = j.x - cx, y = j.y - cy, z = j.z - cz;
+      if (drx) { const y1 = y * cxA - z * sxA, z1 = y * sxA + z * cxA; y = y1; z = z1; }
+      if (dry) { const x1 = x * cyA + z * syA, z1 = -x * syA + z * cyA; x = x1; z = z1; }
+      if (drz) { const x1 = x * czA - y * szA, y1 = x * szA + y * czA; x = x1; y = y1; }
+      j.x = cx + x + dx; j.y = cy + y + dy; j.z = cz + z + dz;
+    });
     pushDeltaStroke(strokeMap);
     rebuildTopology();
     syncObjectsUI();
@@ -1808,6 +1966,9 @@ return base;`,
     }
     renderJointsList();
     window.m3dRunCode(labels[kind] || 'Modelo', { kind, segs: kind === 'sphere' ? 16 : kind === 'cube' ? 6 : kind === 'cylinder' ? 16 : null });
+    const oid = st.selectedObjIds[0] || null;
+    st.joints.forEach(j => { j.objId = oid; });
+    m3dRender();
   };
 
   window.m3dMeshToCode = function () {
@@ -1846,33 +2007,172 @@ return base;`,
     const list = $('m3d-joints-list');
     if (!list) return;
     list.innerHTML = '';
-    st.joints.forEach(j => {
+    const objMap = new Map(st.objects.map(o => [o.id, o]));
+
+    const renderJointRow = (j, depth) => {
       const row = document.createElement('div');
       row.className = 'm3d-j-item' + (j.id === st.selectedJointId ? ' on' : '');
+      row.style.marginLeft = (depth * 10) + 'px';
       const nm = document.createElement('span');
       nm.style.flex = '1';
       nm.textContent = `${j.name} (${j.x.toFixed(2)}, ${j.y.toFixed(2)}, ${j.z.toFixed(2)})`;
       const del = document.createElement('button');
       del.className = 'ed-layer-btn'; del.textContent = '✕';
-      del.onclick = e => { e.stopPropagation(); st.joints = st.joints.filter(x => x.id !== j.id); if (st.selectedJointId === j.id) st.selectedJointId = null; renderJointsList(); m3dRender(); };
+      del.onclick = e => {
+        e.stopPropagation();
+        const snap = takeSceneSnapshot();
+        st.joints = st.joints.filter(x => x.id !== j.id);
+        if (st.selectedJointId === j.id) st.selectedJointId = null;
+        pushUndoSnapshot(snap);
+        renderJointsList();
+        m3dRender();
+      };
       row.onclick = () => { st.selectedJointId = j.id; renderJointsList(); m3dRender(); };
       row.append(nm, del);
       list.appendChild(row);
+    };
+
+    const renderFolderTree = (objId, parentFolderId, depth) => {
+      const childFolders = st.rigFolders.filter(f => (f.objId || null) === (objId || null) && (f.parentFolderId || null) === (parentFolderId || null));
+      childFolders.forEach(fld => {
+        const isSel = st.selectedRigFolderId === fld.id;
+        const fRow = document.createElement('div');
+        fRow.className = 'm3d-j-item' + (isSel ? ' on' : '');
+        fRow.style.cssText = `margin-left:${depth * 10}px;background:#1b2330;border-color:${isSel ? '#38bdf8' : '#30363d'};font-weight:600;`;
+        const tog = document.createElement('span');
+        tog.textContent = fld.collapsed ? '▸' : '▾';
+        tog.style.cssText = 'cursor:pointer;width:12px;';
+        tog.onclick = e => { e.stopPropagation(); fld.collapsed = !fld.collapsed; renderJointsList(); };
+        const fnm = document.createElement('span');
+        fnm.style.flex = '1';
+        fnm.textContent = `📁 ${fld.name}`;
+        const addSub = document.createElement('button');
+        addSub.className = 'ed-layer-btn'; addSub.textContent = '+📁'; addSub.title = 'Nova subpasta aqui';
+        addSub.onclick = e => { e.stopPropagation(); m3dAddRigFolder(fld.objId, fld.id); };
+        const delF = document.createElement('button');
+        delF.className = 'ed-layer-btn'; delF.textContent = '✕'; delF.title = 'Remover pasta (mantém juntas no pai)';
+        delF.onclick = e => {
+          e.stopPropagation();
+          st.joints.forEach(j => { if (j.folderId === fld.id) j.folderId = fld.parentFolderId || null; });
+          st.rigFolders.forEach(rf => { if (rf.parentFolderId === fld.id) rf.parentFolderId = fld.parentFolderId || null; });
+          st.rigFolders = st.rigFolders.filter(rf => rf.id !== fld.id);
+          if (st.selectedRigFolderId === fld.id) st.selectedRigFolderId = null;
+          renderJointsList();
+        };
+        fRow.onclick = () => { st.selectedRigFolderId = isSel ? null : fld.id; renderJointsList(); };
+        fRow.append(tog, fnm, addSub, delF);
+        list.appendChild(fRow);
+        if (!fld.collapsed) {
+          renderFolderTree(objId, fld.id, depth + 1);
+          st.joints.filter(j => (j.objId || null) === (objId || null) && j.folderId === fld.id).forEach(j => renderJointRow(j, depth + 1));
+        }
+      });
+    };
+
+    const groupKeys = [];
+    st.objects.forEach(o => {
+      if (st.joints.some(j => j.objId === o.id) || st.rigFolders.some(f => f.objId === o.id)) groupKeys.push(o.id);
     });
+    if (st.joints.some(j => !j.objId || !objMap.has(j.objId)) || st.rigFolders.some(f => !f.objId || !objMap.has(f.objId))) {
+      groupKeys.push(null);
+    }
+
+    groupKeys.forEach(oid => {
+      const obj = oid ? objMap.get(oid) : null;
+      const key = oid || '__none__';
+      const collapsed = !!st.collapsedObjRigs[key];
+      const count = st.joints.filter(j => (j.objId || null) === (oid || null)).length;
+      const hdr = document.createElement('div');
+      hdr.className = 'm3d-j-item';
+      hdr.style.cssText = 'background:#0f172a;border-color:#334155;font-weight:700;color:#38bdf8;';
+      const tog = document.createElement('span');
+      tog.textContent = collapsed ? '▸' : '▾';
+      tog.style.width = '12px';
+      const ttl = document.createElement('span');
+      ttl.style.flex = '1';
+      ttl.textContent = `${obj ? '📦 ' + obj.name : '🦴 Juntas Gerais'} (${count})`;
+      const addF = document.createElement('button');
+      addF.className = 'ed-layer-btn'; addF.textContent = '+📁'; addF.title = 'Nova pasta de Rig dentro deste objeto';
+      addF.onclick = e => { e.stopPropagation(); m3dAddRigFolder(oid, null); };
+      hdr.onclick = () => { st.collapsedObjRigs[key] = !collapsed; renderJointsList(); };
+      hdr.append(tog, ttl, addF);
+      list.appendChild(hdr);
+      if (!collapsed) {
+        renderFolderTree(oid, null, 1);
+        st.joints.filter(j => (j.objId || null) === (oid || null) && !j.folderId).forEach(j => renderJointRow(j, 1));
+      }
+    });
+
     const sel = st.joints.find(j => j.id === st.selectedJointId);
     if ($('m3d-joint-pose')) $('m3d-joint-pose').style.display = sel ? 'block' : 'none';
     if (sel) {
       if ($('m3d-j-name')) $('m3d-j-name').textContent = sel.name;
-      if ($('m3d-j-rx')) $('m3d-j-rx').value = String(sel.rx || 0);
-      if ($('m3d-j-ry')) $('m3d-j-ry').value = String(sel.ry || 0);
-      if ($('m3d-j-rz')) $('m3d-j-rz').value = String(sel.rz || 0);
+      const syncAxis = (ax, minK, maxK, sliderId, minId, maxId) => {
+        const lo = sel[minK] != null ? sel[minK] : -150;
+        const hi = sel[maxK] != null ? sel[maxK] : 150;
+        sel[ax] = Math.max(lo, Math.min(hi, sel[ax] || 0));
+        const sl = $(sliderId);
+        if (sl) { sl.min = String(lo); sl.max = String(hi); sl.disabled = lo >= hi; sl.value = String(sel[ax]); }
+        if ($(minId)) $(minId).value = String(lo);
+        if ($(maxId)) $(maxId).value = String(hi);
+      };
+      syncAxis('rx', 'minRx', 'maxRx', 'm3d-j-rx', 'm3d-j-min-rx', 'm3d-j-max-rx');
+      syncAxis('ry', 'minRy', 'maxRy', 'm3d-j-ry', 'm3d-j-min-ry', 'm3d-j-max-ry');
+      syncAxis('rz', 'minRz', 'maxRz', 'm3d-j-rz', 'm3d-j-min-rz', 'm3d-j-max-rz');
+      const fSel = $('m3d-j-folder');
+      if (fSel) {
+        fSel.innerHTML = '';
+        const rootOpt = document.createElement('option');
+        rootOpt.value = '';
+        rootOpt.textContent = '📦 Raiz do Objeto';
+        fSel.appendChild(rootOpt);
+        const addOpts = (pfId, depth) => {
+          st.rigFolders.filter(f => (f.objId || null) === (sel.objId || null) && (f.parentFolderId || null) === (pfId || null)).forEach(f => {
+            const opt = document.createElement('option');
+            opt.value = f.id;
+            opt.textContent = `${'  '.repeat(depth)}📁 ${f.name}`;
+            fSel.appendChild(opt);
+            addOpts(f.id, depth + 1);
+          });
+        };
+        addOpts(null, 0);
+        fSel.value = sel.folderId || '';
+      }
     }
   }
 
+  window.m3dAddRigFolder = function (objIdOpt, parentFolderIdOpt) {
+    let oid = objIdOpt !== undefined ? objIdOpt : null;
+    let pfId = parentFolderIdOpt !== undefined ? parentFolderIdOpt : null;
+    if (objIdOpt === undefined && st.selectedRigFolderId) {
+      const selF = st.rigFolders.find(f => f.id === st.selectedRigFolderId);
+      if (selF) { oid = selF.objId; pfId = selF.id; }
+    } else if (oid === null) {
+      oid = st.selectedObjIds[0] || (st.objects[0] && st.objects[0].id) || null;
+    }
+    const name = prompt('Nome da pasta de Rig (ex.: Mão Esquerda, Mão Direita, Rosto):', 'Sub-Rig');
+    if (!name || !name.trim()) return;
+    const id = 'rf_' + Math.random().toString(36).slice(2, 7);
+    st.rigFolders.push({ id, name: name.trim(), objId: oid, parentFolderId: pfId, collapsed: false });
+    st.selectedRigFolderId = id;
+    renderJointsList();
+  };
+
+  window.m3dMoveJointToFolder = function (folderId) {
+    const sel = st.joints.find(j => j.id === st.selectedJointId);
+    if (!sel) return;
+    sel.folderId = folderId || null;
+    renderJointsList();
+  };
+
   function addJointAt(x, y, z) {
+    const snap = takeSceneSnapshot();
     const id = 'j' + (st.joints.length + 1) + '_' + Math.random().toString(36).slice(2, 5);
-    st.joints.push({ id, name: 'Junta ' + (st.joints.length + 1), parentId: st.selectedJointId, x, y, z, rx: 0, ry: 0, rz: 0 });
+    const selF = st.selectedRigFolderId ? st.rigFolders.find(f => f.id === st.selectedRigFolderId) : null;
+    const oid = selF ? selF.objId : (st.selectedObjIds[0] || (st.objects[0] && st.objects[0].id) || null);
+    st.joints.push({ id, name: 'Junta ' + (st.joints.length + 1), parentId: st.selectedJointId, objId: oid, folderId: selF ? selF.id : null, x, y, z, rx: 0, ry: 0, rz: 0 });
     st.selectedJointId = id;
+    pushUndoSnapshot(snap);
     renderJointsList();
     m3dRender();
   }
@@ -1882,7 +2182,37 @@ return base;`,
   window.m3dPoseJoint = function (axis, val) {
     const sel = st.joints.find(j => j.id === st.selectedJointId);
     if (!sel) return;
-    sel[axis] = Number(val) || 0;
+    const cap = axis === 'rx' ? ['minRx', 'maxRx'] : (axis === 'ry' ? ['minRy', 'maxRy'] : ['minRz', 'maxRz']);
+    const lo = sel[cap[0]] != null ? sel[cap[0]] : -150;
+    const hi = sel[cap[1]] != null ? sel[cap[1]] : 150;
+    sel[axis] = Math.max(lo, Math.min(hi, Number(val) || 0));
+    m3dRender();
+  };
+
+  window.m3dUpdateJointLimits = function () {
+    const sel = st.joints.find(j => j.id === st.selectedJointId);
+    if (!sel) return;
+    const rd = (id, def) => { const v = parseInt($(id)?.value, 10); return isNaN(v) ? def : v; };
+    sel.minRx = rd('m3d-j-min-rx', -150); sel.maxRx = Math.max(sel.minRx, rd('m3d-j-max-rx', 150));
+    sel.minRy = rd('m3d-j-min-ry', -150); sel.maxRy = Math.max(sel.minRy, rd('m3d-j-max-ry', 150));
+    sel.minRz = rd('m3d-j-min-rz', -150); sel.maxRz = Math.max(sel.minRz, rd('m3d-j-max-rz', 150));
+    renderJointsList();
+    m3dRender();
+  };
+
+  window.m3dSetJointLimitPreset = function (preset) {
+    const sel = st.joints.find(j => j.id === st.selectedJointId);
+    if (!sel) return;
+    if (preset === 'free') {
+      sel.minRx = -150; sel.maxRx = 150; sel.minRy = -150; sel.maxRy = 150; sel.minRz = -150; sel.maxRz = 150;
+    } else if (preset === 'vertical') {
+      sel.minRx = -150; sel.maxRx = 150; sel.minRy = 0; sel.maxRy = 0; sel.minRz = 0; sel.maxRz = 0;
+    } else if (preset === 'horizontal') {
+      sel.minRx = 0; sel.maxRx = 0; sel.minRy = 0; sel.maxRy = 0; sel.minRz = -150; sel.maxRz = 150;
+    } else if (preset === 'lock') {
+      sel.minRx = 0; sel.maxRx = 0; sel.minRy = 0; sel.maxRy = 0; sel.minRz = 0; sel.maxRz = 0;
+    }
+    renderJointsList();
     m3dRender();
   };
 

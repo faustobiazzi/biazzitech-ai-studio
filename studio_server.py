@@ -1491,6 +1491,31 @@ class StudioHandler(BaseHTTPRequestHandler):
             })
             return
 
+        if parsed_path == "/api/guide3d/delete":
+            if not self._is_local() and not self._is_admin():
+                self._send_json(403, {"ok": False, "message": "Acesso negado."})
+                return
+            try:
+                req = json.loads(body.decode("utf-8") or "{}")
+            except Exception:
+                req = {}
+            fn = os.path.basename(str(req.get("filename") or "").strip())
+            ext_dir = get_models3d_dir()
+            if not fn or not _valid_model_filename(fn) or not ext_dir:
+                self._send_json(400, {"ok": False, "message": "Arquivo inválido."})
+                return
+            target = os.path.abspath(os.path.join(ext_dir, fn))
+            base = os.path.abspath(ext_dir)
+            if os.path.commonpath([base, target]) != base or not os.path.isfile(target):
+                self._send_json(404, {"ok": False, "message": "Arquivo não encontrado na pasta de modelos."})
+                return
+            try:
+                os.remove(target)
+                self._send_json(200, {"ok": True, "deleted": fn})
+            except Exception as e:
+                self._send_json(500, {"ok": False, "message": str(e)})
+            return
+
         if parsed_path.startswith("/api/access/"):
             if not self._guard("admin", check_origin=True):
                 return

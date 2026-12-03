@@ -982,8 +982,8 @@
       vidAddGuide3D('mannequin');
       return;
     }
-    window.EdGuide3DModels.openPicker(null, null, id => {
-      const m = window.EdGuide3DModels.get(id);
+    window.EdGuide3DModels.openPicker(null, null, (id, itemMeta) => {
+      const m = itemMeta || window.EdGuide3DModels.get(id);
       if (m && m.meshData && window.EdGuide3D.makeCustomMeshObj) {
         const curL = vidState.layers[vidState.activeLayer];
         if (curL && !curL.isGuide3D) vidState.lastNormalLayer = vidState.activeLayer;

@@ -555,8 +555,8 @@
       edAddGuide3D('mannequin');
       return;
     }
-    window.EdGuide3DModels.openPicker(null, null, id => {
-      const m = window.EdGuide3DModels.get(id);
+    window.EdGuide3DModels.openPicker(null, null, (id, itemMeta) => {
+      const m = itemMeta || window.EdGuide3DModels.get(id);
       if (m && m.meshData && window.EdGuide3D.makeCustomMeshObj) {
         if (!curLayer()?.isGuide3D && state.activeLayer > 0) state.lastNormalLayer = state.activeLayer;
         let idx = state.layers.findIndex(x => x.isGuide3D);

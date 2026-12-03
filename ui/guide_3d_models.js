@@ -220,6 +220,13 @@
     return true;
   }
 
+  function unregister(id) {
+    if (!id || !_registry.has(id)) return false;
+    _registry.delete(id);
+    _notify();
+    return true;
+  }
+
   function _notify() {
     _listeners.forEach(fn => {
       try { fn(list()); } catch (_) {}
@@ -239,7 +246,11 @@
     if (!idOrType) return null;
     if (_registry.has(idOrType)) return _registry.get(idOrType);
     const defId = _defaultsByType.get(idOrType);
-    return defId ? _registry.get(defId) : null;
+    if (defId) return _registry.get(defId);
+    if (idOrType === 'hand') return { id: 'hand', type: 'hand', name: 'Mão Articulada' };
+    if (idOrType === 'bust') return { id: 'bust', type: 'bust', name: 'Dorso / Cabeça' };
+    if (idOrType === 'mannequin') return { id: 'mannequin', type: 'mannequin', name: 'Boneco Articulado' };
+    return null;
   }
 
   // Constrói um modelo definido em JSON (malha + juntas + morphs + pesos)
@@ -318,6 +329,7 @@
     if (typeof def.build === 'function') {
       return def.build(obj, HELPERS);
     }
+    if (!def.parts && !def.bones && !def.mesh && !def.verts) return null;
     return buildFromJsonDef(def, obj);
   }
 
@@ -358,11 +370,19 @@
       const data = await resp.json();
       if (!data || !data.ok) return list();
       _serverState = { dir: data.dir || '', models: data.models || [] };
-      const tasks = (data.models || []).map(item => {
+      const tasks = (data.models || []).map(async item => {
         if (force) _loadedUrls.delete(item.url);
-        if (item.format === 'js') return _loadScript(item.url).catch(() => false);
-        if (item.format === 'json') return _loadJsonModel(item).catch(() => false);
-        return Promise.resolve(false);
+        let ok = false;
+        if (item.format === 'js') ok = await _loadScript(item.url).catch(() => false);
+        else if (item.format === 'json') ok = await _loadJsonModel(item).catch(() => false);
+        if (ok && item.source === 'custom') {
+          _registry.forEach(reg => {
+            if (!reg._serverFile && (reg.id === item.name || reg.name === item.name || String(item.name).startsWith(reg.id))) {
+              reg._serverFile = item.name;
+            }
+          });
+        }
+        return ok;
       });
       await Promise.all(tasks);
       _notify();
@@ -437,9 +457,23 @@
     });
     items.forEach(m => {
       const isSel = currentId === m.id || (!currentId && m.isDefault);
-      const card = document.createElement('button');
-      card.type = 'button';
-      card.style.cssText = `display:flex;flex-direction:column;align-items:center;gap:6px;padding:8px;border-radius:8px;cursor:pointer;text-align:center;background:var(--panel-alt);color:var(--text);border:1.5px solid ${isSel ? 'var(--accent)' : 'var(--border)'}`;
+      const card = document.createElement('div');
+      card.style.cssText = `position:relative;display:flex;flex-direction:column;align-items:center;gap:6px;padding:8px;border-radius:8px;cursor:pointer;text-align:center;background:var(--panel-alt);color:var(--text);border:1.5px solid ${isSel ? 'var(--accent)' : 'var(--border)'}`;
+      if (m.source === 'custom') {
+        const del = document.createElement('button');
+        del.type = 'button';
+        del.textContent = '✕';
+        del.title = 'Remover modelo customizado';
+        del.style.cssText = 'position:absolute;top:4px;right:4px;background:#4c1d24;color:#fca5a5;border:1px solid #7f1d1d;border-radius:4px;padding:0 5px;font-size:10px;cursor:pointer;line-height:16px;';
+        del.onclick = ev => {
+          ev.stopPropagation();
+          removeCustomModelPrompt(m, () => {
+            ov.remove();
+            openPicker(typeFilter, currentId, onSelect);
+          });
+        };
+        card.appendChild(del);
+      }
       const cv = document.createElement('canvas');
       cv.width = 116; cv.height = 116;
       cv.style.cssText = 'background:#12151c;border-radius:6px;width:116px;height:116px';
@@ -454,7 +488,7 @@
       card.appendChild(meta);
       if (m.description) card.title = m.description;
       card.onclick = () => {
-        if (typeof onSelect === 'function') onSelect(m.id);
+        if (typeof onSelect === 'function') onSelect(m.id, m);
         ov.remove();
       };
       grid.appendChild(card);
@@ -482,10 +516,53 @@
     });
   }
 
+  function removeCustomModelPrompt(m, onDone) {
+    if (!m || typeof document === 'undefined') return;
+    const srvFile = m._serverFile || ((_serverState.models || []).find(s => s.source === 'custom' && (s.name === m.name || s.name.replace(/\.(js|json)$/i, '') === m.id)) || {}).name;
+    const ov = document.createElement('div');
+    ov.className = 'overlay';
+    ov.style.cssText = 'display:flex;z-index:260';
+    const box = document.createElement('div');
+    box.className = 'login-box';
+    box.style.cssText = 'max-width:360px;padding:16px;display:flex;flex-direction:column;gap:10px';
+    box.innerHTML = `<div style="font-weight:700;font-size:13.5px">Remover "${m.name || m.id}"?</div>
+      <div style="font-size:12px;color:var(--muted)">Escolha se deseja remover apenas da lista/importação atual ou também apagar o arquivo do disco.</div>
+      <div style="display:flex;flex-direction:column;gap:6px">
+        <button type="button" class="mini-btn" id="g3d-rm-list">🧹 Remover só da importação (lista)</button>
+        ${srvFile ? '<button type="button" class="mini-btn danger" id="g3d-rm-disk">🗑️ Excluir também do disco (' + srvFile + ')</button>' : ''}
+        <button type="button" class="mini-btn" id="g3d-rm-cancel">Cancelar</button>
+      </div>`;
+    ov.appendChild(box);
+    document.body.appendChild(ov);
+    box.querySelector('#g3d-rm-cancel').onclick = () => ov.remove();
+    box.querySelector('#g3d-rm-list').onclick = () => {
+      unregister(m.id);
+      ov.remove();
+      if (onDone) onDone('list');
+    };
+    const diskBtn = box.querySelector('#g3d-rm-disk');
+    if (diskBtn) {
+      diskBtn.onclick = async () => {
+        try {
+          await fetch('/api/guide3d/delete', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ filename: srvFile }),
+          });
+        } catch (_) {}
+        unregister(m.id);
+        ov.remove();
+        if (onDone) onDone('disk');
+      };
+    }
+  }
+
   const api = {
     version: '2.0.0',
     helpers: HELPERS,
     register,
+    unregister,
+    removeCustomModelPrompt,
     list,
     get,
     build,

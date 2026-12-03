@@ -1706,16 +1706,37 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
         <div id="m3d-code-err" style="font-size:11px;color:#f87171"></div>
       </div>
       <div id="m3d-side-rig" class="m3d-side-pane" style="display:none">
-        <div class="row" style="gap:4px;margin-bottom:6px">
-          <button class="mini-btn" onclick="m3dAddJointAuto()" title="Adicionar junta no centro/seleção">+Junta</button>
+        <div class="row" style="gap:4px;margin-bottom:6px;flex-wrap:wrap">
+          <button class="mini-btn" onclick="m3dAddJointAuto()" title="Adicionar junta na pasta/objeto selecionado">+Junta</button>
+          <button class="mini-btn" onclick="m3dAddRigFolder()" title="Criar pasta/subpasta de Rig dentro do objeto ou pasta selecionada">📁+ Pasta</button>
           <button class="mini-btn danger" onclick="m3dClearJoints()" title="Limpar todas as juntas">Limpar</button>
         </div>
         <div id="m3d-joints-list" style="flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:4px;font-size:11.5px"></div>
         <div id="m3d-joint-pose" style="display:none;border-top:1px solid var(--border);padding-top:6px;margin-top:6px;font-size:11px">
-          <div><strong>Testar Pose da Junta:</strong> <span id="m3d-j-name"></span></div>
-          <label>Rot X: <input id="m3d-j-rx" type="range" min="-150" max="150" value="0" oninput="m3dPoseJoint('rx',this.value)"></label>
-          <label>Rot Y: <input id="m3d-j-ry" type="range" min="-150" max="150" value="0" oninput="m3dPoseJoint('ry',this.value)"></label>
-          <label>Rot Z: <input id="m3d-j-rz" type="range" min="-150" max="150" value="0" oninput="m3dPoseJoint('rz',this.value)"></label>
+          <div style="margin-bottom:4px"><strong>Testar Pose:</strong> <span id="m3d-j-name"></span></div>
+          <label style="display:flex;align-items:center;gap:4px;margin-bottom:3px">Pasta: <select id="m3d-j-folder" onchange="m3dMoveJointToFolder(this.value)" style="flex:1;font-size:11px"></select></label>
+          <label style="display:flex;align-items:center;gap:6px">Rot X (Vert.): <input id="m3d-j-rx" type="range" min="-150" max="150" value="0" style="flex:1" oninput="m3dPoseJoint('rx',this.value)"></label>
+          <label style="display:flex;align-items:center;gap:6px">Rot Y (Giro): <input id="m3d-j-ry" type="range" min="-150" max="150" value="0" style="flex:1" oninput="m3dPoseJoint('ry',this.value)"></label>
+          <label style="display:flex;align-items:center;gap:6px">Rot Z (Horiz.): <input id="m3d-j-rz" type="range" min="-150" max="150" value="0" style="flex:1" oninput="m3dPoseJoint('rz',this.value)"></label>
+          <div style="margin-top:5px;padding-top:5px;border-top:1px dashed #30363d;display:flex;flex-direction:column;gap:3px">
+            <div style="display:flex;gap:3px;flex-wrap:wrap">
+              <button type="button" class="mini-btn" style="font-size:10px;padding:2px 5px" onclick="m3dSetJointLimitPreset('free')" title="Liberar todos os eixos (±150°)">🔓 Livre</button>
+              <button type="button" class="mini-btn" style="font-size:10px;padding:2px 5px" onclick="m3dSetJointLimitPreset('vertical')" title="Permitir apenas rotação Vertical (Rot X)">↕ Só Vert.</button>
+              <button type="button" class="mini-btn" style="font-size:10px;padding:2px 5px" onclick="m3dSetJointLimitPreset('horizontal')" title="Permitir apenas rotação Horizontal (Rot Z)">↔ Só Horiz.</button>
+              <button type="button" class="mini-btn" style="font-size:10px;padding:2px 5px" onclick="m3dSetJointLimitPreset('lock')" title="Travar rotação da junta (0°)">🔒 Travar</button>
+            </div>
+            <div style="display:grid;grid-template-columns:56px 1fr 1fr;gap:3px;align-items:center;font-size:10px">
+              <span>Vert (X):</span>
+              <input id="m3d-j-min-rx" type="number" min="-180" max="0" step="5" value="-150" style="width:100%;font-size:10px" onchange="m3dUpdateJointLimits()" title="Mínimo Vertical (°)">
+              <input id="m3d-j-max-rx" type="number" min="0" max="180" step="5" value="150" style="width:100%;font-size:10px" onchange="m3dUpdateJointLimits()" title="Máximo Vertical (°)">
+              <span>Giro (Y):</span>
+              <input id="m3d-j-min-ry" type="number" min="-180" max="0" step="5" value="-150" style="width:100%;font-size:10px" onchange="m3dUpdateJointLimits()" title="Mínimo Giro (°)">
+              <input id="m3d-j-max-ry" type="number" min="0" max="180" step="5" value="150" style="width:100%;font-size:10px" onchange="m3dUpdateJointLimits()" title="Máximo Giro (°)">
+              <span>Horiz (Z):</span>
+              <input id="m3d-j-min-rz" type="number" min="-180" max="0" step="5" value="-150" style="width:100%;font-size:10px" onchange="m3dUpdateJointLimits()" title="Mínimo Horizontal (°)">
+              <input id="m3d-j-max-rz" type="number" min="0" max="180" step="5" value="150" style="width:100%;font-size:10px" onchange="m3dUpdateJointLimits()" title="Máximo Horizontal (°)">
+            </div>
+          </div>
         </div>
       </div>
       <div id="m3d-side-models" class="m3d-side-pane" style="display:none">
