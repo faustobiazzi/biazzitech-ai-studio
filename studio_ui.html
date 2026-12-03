@@ -695,12 +695,13 @@
           <strong style="font-size:12px">Referência 3D</strong>
           <button class="mini-btn" id="ed-g3d-sec-btn" onclick="edToggleG3dSection()" title="Recolher/expandir Referência 3D">▾</button>
         </div>
-        <div id="ed-g3d-sec-body" class="ed-layers-btns" style="margin-top:4px" title="Adiciona camada auxiliar 3D no fundo (NUNCA exportada) para estudar perspectiva, pose e luz/sombra">
-          <button class="mini-btn" onclick="edAddGuide3D('cube')" title="Adicionar Cubo 3D dimensionável/deformável na camada auxiliar">+Cubo 3D</button>
-          <button class="mini-btn" onclick="edAddGuide3D('sphere')" title="Adicionar Esfera 3D para estudo de luz/sombra">+Esfera</button>
-          <button class="mini-btn" onclick="edAddGuide3D('mannequin')" title="Adicionar Boneco 3D articulado manipulável">+Boneco</button>
-          <button class="mini-btn" onclick="edAddGuide3D('hand')" title="Adicionar Mão 3D articulada (Esquerda ou Direita)">+Mão</button>
-          <button class="mini-btn" onclick="edAddGuide3D('bust')" title="Adicionar Dorso + Cabeça com posição de olhos, nariz, orelha e boca">+Dorso</button>
+        <div id="ed-g3d-sec-body" class="ed-layers-btns" style="margin-top:4px" title="Adiciona camada auxiliar 3D no fundo (NUNCA exportada por padrão) para estudar perspectiva, pose e luz/sombra">
+          <button class="mini-btn" onclick="edAddGuide3D('cube')" title="Adicionar Cubo 3D">+Cubo 3D</button>
+          <button class="mini-btn" onclick="edAddGuide3D('sphere')" title="Adicionar Esfera 3D">+Esfera</button>
+          <button class="mini-btn" onclick="edAddGuide3D('cylinder')" title="Adicionar Cilindro 3D">+Cilindro</button>
+          <button class="mini-btn" onclick="edAddGuide3D('pyramid')" title="Adicionar Pirâmide 3D">+Pirâmide</button>
+          <button class="mini-btn" onclick="edAddGuide3D('trapezoid')" title="Adicionar Trapézio 3D">+Trapézio</button>
+          <button class="mini-btn key-save" onclick="edOpenGuide3DModels()" title="Abrir catálogo de modelos 3D complexos e personalizados (Boneco, Mão, Dorso e pasta)">📚 Modelos 3D</button>
           <label class="mini-btn" style="cursor:pointer" title="Importar modelo 3D externo (.OBJ, .STL ou .bt3d)">📥 .OBJ/.STL/.bt3d<input type="file" accept=".obj,.stl,.bt3d,.json" style="display:none" onchange="edG3dImportMesh(this)"></label>
         </div>
       </div>
@@ -1124,11 +1125,12 @@
         <button class="mini-btn" onclick="vidDeleteSelectedClip()" title="Remover clipe selecionado (e camada irmã se vinculada)">🗑️ Clipe</button>
       </div>
       <div id="vid-rib-guide3d" class="toolbar ed-toolbar doc-ribbon-pane vid-rib-pane" style="display:none;gap:6px;flex-wrap:wrap">
-        <button class="mini-btn" onclick="vidAddGuide3D('cube')" title="Adicionar Cubo 3D na camada auxiliar (nunca exportada)">+Cubo 3D</button>
-        <button class="mini-btn" onclick="vidAddGuide3D('sphere')" title="Adicionar Esfera 3D na camada auxiliar (nunca exportada)">+Esfera</button>
-        <button class="mini-btn" onclick="vidAddGuide3D('mannequin')" title="Adicionar Boneco 3D articulado na camada auxiliar (nunca exportada)">+Boneco</button>
-        <button class="mini-btn" onclick="vidAddGuide3D('hand')" title="Adicionar Mão 3D articulada (Esquerda/Direita) na camada auxiliar">+Mão</button>
-        <button class="mini-btn" onclick="vidAddGuide3D('bust')" title="Adicionar Dorso + Cabeça (olhos, nariz, orelha, boca) na camada auxiliar">+Dorso</button>
+        <button class="mini-btn" onclick="vidAddGuide3D('cube')" title="Adicionar Cubo 3D na camada auxiliar">+Cubo 3D</button>
+        <button class="mini-btn" onclick="vidAddGuide3D('sphere')" title="Adicionar Esfera 3D na camada auxiliar">+Esfera</button>
+        <button class="mini-btn" onclick="vidAddGuide3D('cylinder')" title="Adicionar Cilindro 3D na camada auxiliar">+Cilindro</button>
+        <button class="mini-btn" onclick="vidAddGuide3D('pyramid')" title="Adicionar Pirâmide 3D na camada auxiliar">+Pirâmide</button>
+        <button class="mini-btn" onclick="vidAddGuide3D('trapezoid')" title="Adicionar Trapézio 3D na camada auxiliar">+Trapézio</button>
+        <button class="mini-btn key-save" onclick="vidOpenGuide3DModels()" title="Abrir catálogo de modelos 3D complexos e personalizados (Boneco, Mão, Dorso e pasta)">📚 Modelos 3D</button>
         <label class="mini-btn" style="cursor:pointer" title="Importar modelo 3D externo (.OBJ, .STL ou .bt3d) para a Guia 3D">📥 .OBJ/.STL/.bt3d<input type="file" accept=".obj,.stl,.bt3d,.json" style="display:none" onchange="vidG3dImportMesh(this)"></label>
       </div>
     </div>
@@ -1532,6 +1534,7 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
       <button class="doc-rib-tab m3d-rib-tab active" onclick="m3dSwitchRibbon('objects', this)">🧱 Objetos &amp; Formas</button>
       <button class="doc-rib-tab m3d-rib-tab" onclick="m3dSwitchRibbon('mesh', this)">🔨 Malha &amp; Simetria</button>
       <button class="doc-rib-tab m3d-rib-tab" onclick="m3dSwitchRibbon('view', this)">👁️ Vistas &amp; Motor</button>
+      <button class="doc-rib-tab m3d-rib-tab" onclick="m3dSwitchRibbon('lights', this)">💡 Luzes</button>
       <div class="doc-ribbon-quick">
         <button class="mini-btn" id="m3d-undo-btn" onclick="m3dUndo()" title="Desfazer (Ctrl+Z)">↶</button>
         <button class="mini-btn" id="m3d-redo-btn" onclick="m3dRedo()" title="Refazer (Ctrl+Y)">↷</button>
@@ -1553,9 +1556,8 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
         <button class="mini-btn" onclick="m3dLoadPrimitive('sphere')" title="Esfera subdividida para escultura">+Esfera</button>
         <button class="mini-btn" onclick="m3dLoadPrimitive('cube')" title="Cubo subdividido">+Cubo</button>
         <button class="mini-btn" onclick="m3dLoadPrimitive('cylinder')" title="Cilindro">+Cilindro</button>
-        <button class="mini-btn" onclick="m3dLoadPrimitive('bust')" title="Busto/Dorso base editável">+Dorso</button>
-        <button class="mini-btn" onclick="m3dLoadPrimitive('hand')" title="Mão 3D articulável editável">+Mão</button>
-        <button class="mini-btn" onclick="m3dLoadPrimitive('mannequin')" title="Boneco 3D articulável editável">+Boneco</button>
+        <button class="mini-btn" onclick="m3dLoadPrimitive('pyramid')" title="Pirâmide">+Pirâmide</button>
+        <button class="mini-btn" onclick="m3dLoadPrimitive('trapezoid')" title="Trapézio / Tronco de pirâmide">+Trapézio</button>
         <label class="ed-chk" style="font-size:11.5px" title="Quando marcado, adiciona a nova forma ao palco atual em vez de substituir o modelo"><input id="m3d-add-mode" type="checkbox" checked> Adicionar ao palco</label>
         <span class="ed-sep"></span>
         <select id="m3d-obj-sel" onchange="m3dSelectObjFromList(this.value)" style="font-size:11.5px;max-width:170px" title="Objetos e grupos no palco"></select>
@@ -1579,6 +1581,16 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
             <option value="webgl2">WebGL2 (MatCap GPU)</option>
           </select>
         </label>
+      </div>
+      <div id="m3d-rib-lights" class="toolbar ed-toolbar doc-ribbon-pane m3d-rib-pane" style="display:none;gap:6px;flex-wrap:wrap">
+        <select id="m3d-light-sel" onchange="m3dSelectLight(this.value)" style="font-size:11.5px" title="Luz selecionada"></select>
+        <button class="mini-btn" onclick="m3dAddLight()" title="Adicionar nova luz à cena">+Luz</button>
+        <button class="mini-btn danger" id="m3d-light-del" onclick="m3dRemoveLight()" title="Remover luz selecionada">✕</button>
+        <span class="ed-sep"></span>
+        <label style="font-size:11px">Azimute: <input id="m3d-l-az" type="range" min="-180" max="180" value="38" style="width:70px" oninput="m3dUpdateLight()"></label>
+        <label style="font-size:11px">Elevação: <input id="m3d-l-el" type="range" min="-60" max="89" value="52" style="width:70px" oninput="m3dUpdateLight()"></label>
+        <label style="font-size:11px">Força: <input id="m3d-l-int" type="range" min="0.1" max="2" step="0.05" value="1" style="width:60px" oninput="m3dUpdateLight()"></label>
+        <label style="font-size:11px;display:inline-flex;align-items:center;gap:4px">Cor: <input id="m3d-l-col" type="color" value="#ffffff" style="width:28px;height:20px;padding:0;border:none" oninput="m3dUpdateLight()"></label>
       </div>
     </div>
   </div>
@@ -1620,25 +1632,53 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
           <input id="m3d-str" type="range" min="0.05" max="1" step="0.05" value="0.35" oninput="document.getElementById('m3d-str-lbl').textContent=this.value">
         </label>
         <button class="mini-btn" id="m3d-invert-btn" onclick="m3dToggleInvert()" title="Inverter comando da ferramenta (Clay: +Agregar / −Remover; Pintura: Pintar / Apagar) — também no botão direito" style="font-size:10.5px">⇄ Modo: + Normal</button>
-        <label style="display:flex;align-items:center;justify-content:space-between;gap:4px">Cor:
-          <input id="m3d-paint-col" type="color" value="#111111" style="width:32px;height:20px;padding:0;border:none">
-        </label>
-        <div style="display:flex;align-items:center;gap:3px">
-          <select id="m3d-paint-mode" onchange="m3dSetPaintMode(this.value)" style="flex:1;font-size:10.5px" title="Modo de pintura 3D">
-            <option value="strokes">Traços 3D</option>
-            <option value="uv">Textura UV</option>
+        <div id="m3d-paint-panel" style="display:flex;flex-direction:column;gap:5px;border-top:1px solid #30363d;padding-top:5px;margin-top:2px">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:4px">
+            <span style="font-size:10.5px;color:#94a3b8;font-weight:600">🖌️ Pintura</span>
+            <input id="m3d-paint-col" type="color" value="#111111" style="width:32px;height:20px;padding:0;border:none" title="Cor do pincel 3D">
+          </div>
+          <div id="m3d-paint-palette" style="display:grid;grid-template-columns:repeat(4,1fr);gap:3px">
+            <button type="button" class="mini-btn" style="background:#111111;height:16px;padding:0" onclick="m3dPickPaintColor('#111111')" title="Preto"></button>
+            <button type="button" class="mini-btn" style="background:#ffffff;height:16px;padding:0" onclick="m3dPickPaintColor('#ffffff')" title="Branco"></button>
+            <button type="button" class="mini-btn" style="background:#ef4444;height:16px;padding:0" onclick="m3dPickPaintColor('#ef4444')" title="Vermelho"></button>
+            <button type="button" class="mini-btn" style="background:#f59e0b;height:16px;padding:0" onclick="m3dPickPaintColor('#f59e0b')" title="Âmbar"></button>
+            <button type="button" class="mini-btn" style="background:#eab308;height:16px;padding:0" onclick="m3dPickPaintColor('#eab308')" title="Amarelo"></button>
+            <button type="button" class="mini-btn" style="background:#22c55e;height:16px;padding:0" onclick="m3dPickPaintColor('#22c55e')" title="Verde"></button>
+            <button type="button" class="mini-btn" style="background:#38bdf8;height:16px;padding:0" onclick="m3dPickPaintColor('#38bdf8')" title="Azul Claro"></button>
+            <button type="button" class="mini-btn" style="background:#3b82f6;height:16px;padding:0" onclick="m3dPickPaintColor('#3b82f6')" title="Azul"></button>
+            <button type="button" class="mini-btn" style="background:#a855f7;height:16px;padding:0" onclick="m3dPickPaintColor('#a855f7')" title="Roxo"></button>
+            <button type="button" class="mini-btn" style="background:#ec4899;height:16px;padding:0" onclick="m3dPickPaintColor('#ec4899')" title="Rosa"></button>
+            <button type="button" class="mini-btn" style="background:#92400e;height:16px;padding:0" onclick="m3dPickPaintColor('#92400e')" title="Marrom"></button>
+            <button type="button" class="mini-btn" style="background:#94a3b8;height:16px;padding:0" onclick="m3dPickPaintColor('#94a3b8')" title="Cinza"></button>
+          </div>
+          <label style="font-size:10.5px">Pincel: <strong id="m3d-psize-lbl">4</strong>px
+            <input id="m3d-paint-size" type="range" min="1" max="30" step="1" value="4" oninput="document.getElementById('m3d-psize-lbl').textContent=this.value">
+          </label>
+          <label style="font-size:10.5px">Opac.: <strong id="m3d-pop-lbl">100</strong>%
+            <input id="m3d-paint-op" type="range" min="10" max="100" step="5" value="100" oninput="document.getElementById('m3d-pop-lbl').textContent=this.value">
+          </label>
+          <select id="m3d-paint-tip" style="font-size:10.5px" title="Formato da ponta (Textura UV)">
+            <option value="round">Ponta: Redonda</option>
+            <option value="square">Ponta: Quadrada</option>
+            <option value="soft">Ponta: Macia</option>
           </select>
-          <span class="vid-hint-wrap">
-            <button class="mini-btn" type="button" onclick="this.parentElement.classList.toggle('open')" title="Diferença entre Traços 3D e Textura UV" style="padding:1px 5px">?</button>
-            <div class="vid-hintbox" style="left:0;right:auto;width:250px">
-              <strong>🖌️ Modos de Pintura 3D</strong>
-              <div><b>1. Traços 3D (Leve):</b> grava linhas vetoriais coladas na superfície. Funciona nos <b>2 motores</b> (Canvas 2D e WebGL2) e sem precisar de UV.</div>
-              <div><b>2. Textura UV (WebGL2):</b> pinta direto em um mapa 2D (<code>1024×1024</code>) projetado na malha. Ideal para preenchimentos e detalhes estilo Clip Studio (usa WebGL2).</div>
-            </div>
-          </span>
+          <div style="display:flex;align-items:center;gap:3px">
+            <select id="m3d-paint-mode" onchange="m3dSetPaintMode(this.value)" style="flex:1;font-size:10.5px" title="Modo de pintura 3D">
+              <option value="strokes">Traços 3D</option>
+              <option value="uv">Textura UV</option>
+            </select>
+            <span class="vid-hint-wrap">
+              <button class="mini-btn" type="button" onclick="this.parentElement.classList.toggle('open')" title="Diferença entre Traços 3D e Textura UV" style="padding:1px 5px">?</button>
+              <div class="vid-hintbox" style="left:0;right:auto;width:250px">
+                <strong>🖌️ Modos de Pintura 3D</strong>
+                <div><b>1. Traços 3D (Leve):</b> grava linhas vetoriais coladas na superfície. Funciona nos <b>2 motores</b> (Canvas 2D e WebGL2) e sem precisar de UV.</div>
+                <div><b>2. Textura UV (WebGL2):</b> pinta direto em um mapa 2D (<code>1024×1024</code>) projetado na malha. Ideal para preenchimentos e detalhes estilo Clip Studio (usa WebGL2).</div>
+              </div>
+            </span>
+          </div>
+          <button class="mini-btn" onclick="m3dClearPaint()" title="Limpar pintura/traços do modelo" style="font-size:10.5px">🧹 Limpar Pint.</button>
+          <button class="mini-btn" onclick="m3dExportTexture()" title="Baixar mapa de textura UV (.PNG)" style="font-size:10.5px">⬇ Textura</button>
         </div>
-        <button class="mini-btn" onclick="m3dClearPaint()" title="Limpar pintura/traços do modelo" style="font-size:10.5px">🧹 Limpar Pint.</button>
-        <button class="mini-btn" onclick="m3dExportTexture()" title="Baixar mapa de textura UV (.PNG)" style="font-size:10.5px">⬇ Textura</button>
       </div>
     </div>
     <div class="m3d-viewport" id="m3d-viewport">
@@ -1654,12 +1694,14 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
       <div class="toolbar cfg-tabs" style="padding:4px 6px">
         <button class="mini-btn on" id="m3d-tab-code" onclick="m3dSwitchSide('code')">📜 Código JS</button>
         <button class="mini-btn" id="m3d-tab-rig" onclick="m3dSwitchSide('rig')">🦴 Juntas Rig</button>
+        <button class="mini-btn" id="m3d-tab-models" onclick="m3dSwitchSide('models')">📚 Modelos</button>
       </div>
       <div id="m3d-side-code" class="m3d-side-pane">
         <div class="ref-name" style="font-size:11px;padding:4px 6px">Programe o modelo em JS (use <code>sphere(r,seg)</code>, <code>cube(s,seg)</code>, <code>cylinder(r,h,seg)</code>, <code>merge(a,b)</code>, <code>move(m,x,y,z)</code>) e clique Executar:</div>
         <textarea id="m3d-code" spellcheck="false" style="flex:1;width:100%;min-height:220px;background:#0d1117;color:#e6edf3;border:1px solid #30363d;border-radius:4px;padding:8px;font-family:monospace;font-size:12px;resize:none" onkeydown="if(event.ctrlKey&&event.key==='Enter'){event.preventDefault();m3dRunCode();}"></textarea>
-        <div class="row" style="gap:6px;padding:6px 0">
+        <div class="row" style="gap:6px;padding:6px 0;flex-wrap:wrap">
           <button class="mini-btn key-save" style="flex:1" onclick="m3dRunCode()">▶ Executar Código (Ctrl+Enter)</button>
+          <button class="mini-btn" onclick="m3dMeshToCode()" title="Transformar o modelo esculpido/montado atual em código JS editável">⇄ Modelo → Código</button>
         </div>
         <div id="m3d-code-err" style="font-size:11px;color:#f87171"></div>
       </div>
@@ -1675,6 +1717,13 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
           <label>Rot Y: <input id="m3d-j-ry" type="range" min="-150" max="150" value="0" oninput="m3dPoseJoint('ry',this.value)"></label>
           <label>Rot Z: <input id="m3d-j-rz" type="range" min="-150" max="150" value="0" oninput="m3dPoseJoint('rz',this.value)"></label>
         </div>
+      </div>
+      <div id="m3d-side-models" class="m3d-side-pane" style="display:none">
+        <div class="row" style="gap:4px;margin-bottom:6px;align-items:center">
+          <span style="font-size:11px;color:#94a3b8;flex:1">Embutidos e Pasta 3D</span>
+          <button class="mini-btn" onclick="m3dRefreshModelsSidebar()" title="Recarregar modelos da pasta">🔄</button>
+        </div>
+        <div id="m3d-models-grid" style="flex:1;overflow-y:auto;display:grid;grid-template-columns:repeat(2,1fr);gap:6px;align-content:start;padding:2px"></div>
       </div>
     </div>
   </div>

@@ -533,6 +533,9 @@
     let obj = null;
     if (kind === 'cube') obj = window.EdGuide3D.makeCubeObj(count);
     else if (kind === 'sphere') obj = window.EdGuide3D.makeSphereObj(count);
+    else if (kind === 'cylinder') obj = window.EdGuide3D.makeCylinderObj(count);
+    else if (kind === 'pyramid') obj = window.EdGuide3D.makePyramidObj(count);
+    else if (kind === 'trapezoid') obj = window.EdGuide3D.makeTrapezoidObj(count);
     else if (kind === 'mannequin') obj = window.EdGuide3D.makeMannequinObj(count);
     else if (kind === 'hand') obj = window.EdGuide3D.makeHandObj(count);
     else if (kind === 'bust') obj = window.EdGuide3D.makeBustObj(count);
@@ -545,6 +548,39 @@
     renderLayersList();
     renderAll();
     if (window.setStatus) setStatus('💡 Camada Guia 3D selecionada (nunca exportada). Clique em "✕ Fechar (Desenhar)" para voltar à última camada.');
+  };
+
+  window.edOpenGuide3DModels = function () {
+    if (!window.EdGuide3DModels || !window.EdGuide3DModels.openPicker) {
+      edAddGuide3D('mannequin');
+      return;
+    }
+    window.EdGuide3DModels.openPicker(null, null, id => {
+      const m = window.EdGuide3DModels.get(id);
+      if (m && m.meshData && window.EdGuide3D.makeCustomMeshObj) {
+        if (!curLayer()?.isGuide3D && state.activeLayer > 0) state.lastNormalLayer = state.activeLayer;
+        let idx = state.layers.findIndex(x => x.isGuide3D);
+        if (idx < 0) { edAddGuide3D('cube'); idx = state.layers.findIndex(x => x.isGuide3D); state.layers[idx].guide3d.objects = []; }
+        const gl = state.layers[idx];
+        const obj = window.EdGuide3D.makeCustomMeshObj(m.name || 'Modelo 3D', m.meshData);
+        gl.guide3d.objects.push(obj);
+        gl.guide3d.selectedObjId = obj.id;
+        gl.guide3d.editFocus = 'object';
+        state.activeLayer = idx;
+        renderLayersList();
+        renderAll();
+        return;
+      }
+      const t = (m && m.type) || 'mannequin';
+      edAddGuide3D(t);
+      const gl = getGuide3DLayer();
+      if (gl && gl.guide3d && gl.guide3d.objects && gl.guide3d.objects.length) {
+        const last = gl.guide3d.objects[gl.guide3d.objects.length - 1];
+        last.modelId = id;
+        if (m && m.name) last.name = m.name;
+        renderAll();
+      }
+    });
   };
 
   window.edToggleG3dSection = function () {

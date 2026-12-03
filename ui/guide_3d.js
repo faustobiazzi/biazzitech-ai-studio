@@ -351,9 +351,8 @@
       const built = window.EdGuide3DModels.build(obj);
       if (built) return built;
     }
-    // Fallback mínimo enquanto os modelos externos terminam de carregar
-    const s = buildSphereFaces({ x: obj.x || 0, y: (obj.y || 0) + 0.6, z: obj.z || 0, r: 0.25, color: obj.color || '#cbd5e1' });
-    return { joints: { hip: [obj.x || 0, obj.y || 0.6, obj.z || 0] }, bones: [], faces: s.faces, rootKey: 'hip' };
+    return obj.type === 'hand' ? buildHandFaces(obj)
+      : (obj.type === 'bust' ? buildBustFaces(obj) : buildMannequinFaces(obj));
   }
   function computeMannequinJoints(obj) {
     const pose = obj.pose || POSE_PRESETS.stand;
@@ -1206,6 +1205,48 @@
     };
   }
 
+  function buildPrismMesh(rTop, rBot, h, segs) {
+    const verts = [[0, h * 0.5, 0], [0, -h * 0.5, 0]];
+    const faces = [];
+    for (let i = 0; i < segs; i++) {
+      const a = (i / segs) * Math.PI * 2 + (segs === 4 ? Math.PI * 0.25 : 0);
+      verts.push([Math.cos(a) * rTop, h * 0.5, Math.sin(a) * rTop]);
+      verts.push([Math.cos(a) * rBot, -h * 0.5, Math.sin(a) * rBot]);
+    }
+    for (let i = 0; i < segs; i++) {
+      const ni = (i + 1) % segs;
+      const t0 = 2 + i * 2, b0 = t0 + 1, t1 = 2 + ni * 2, b1 = t1 + 1;
+      faces.push([0, t1, t0], [1, b0, b1], [t0, t1, b1], [t0, b1, b0]);
+    }
+    return { verts, faces };
+  }
+
+  function makeCylinderObj(n) {
+    const o = makeCustomMeshObj('Cilindro ' + (n || 1), buildPrismMesh(0.55, 0.55, 1.3, 16));
+    o.color = '#cbd5e1';
+    return o;
+  }
+
+  function makePyramidObj(n) {
+    const o = makeCustomMeshObj('Pirâmide ' + (n || 1), buildPrismMesh(0.001, 0.78, 1.35, 4));
+    o.color = '#cbd5e1';
+    return o;
+  }
+
+  function makeTrapezoidObj(n) {
+    const o = makeCustomMeshObj('Trapézio ' + (n || 1), buildPrismMesh(0.42, 0.82, 1.15, 4));
+    o.color = '#cbd5e1';
+    return o;
+  }
+
+  function buildObjectFaces(obj) {
+    if (!obj) return null;
+    if (obj.type === 'cube') return buildCubeFaces(obj);
+    if (obj.type === 'sphere') return buildSphereFaces(obj);
+    if (obj.type === 'mesh' && obj.mesh) return buildCustomMeshFaces(obj);
+    return buildArticulatedModel(obj);
+  }
+
   window.EdGuide3D = {
     POSE_PRESETS,
     HAND_PRESETS,
@@ -1214,10 +1255,14 @@
     makeLightObj,
     makeCubeObj,
     makeSphereObj,
+    makeCylinderObj,
+    makePyramidObj,
+    makeTrapezoidObj,
     makeMannequinObj,
     makeHandObj,
     makeBustObj,
     makeCustomMeshObj,
+    buildObjectFaces,
     parseMeshFile,
     clonePose,
     interpolateScene,

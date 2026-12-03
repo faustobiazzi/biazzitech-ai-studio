@@ -12,6 +12,8 @@
     selectedObjIds: [],
     nextGroupNum: 1,
     nextObjNum: 1,
+    lights: [{ id: 'l1', name: 'Luz Principal', az: 38, el: 52, intensity: 1.0, color: '#ffffff' }],
+    selectedLightId: 'l1',
     normals: [],
     adj: [],
     joints: [], // { id, name, parentId, x, y, z, rx, ry, rz }
@@ -115,6 +117,8 @@ return base;`,
     let bestT = Infinity, bestFace = -1;
     for (let i = 0; i < st.mesh.faces.length; i++) {
       const [ia, ib, ic] = st.mesh.faces[i];
+      const fn = vCross(vSub(V[ib], V[ia]), vSub(V[ic], V[ia]));
+      if (vDot(fn, dir) >= 0) continue;
       const t = rayTriangle(orig, dir, V[ia], V[ib], V[ic]);
       if (t !== null && t < bestT) { bestT = t; bestFace = i; }
     }
@@ -165,8 +169,40 @@ return base;`,
     for (let y = 0; y < lat; y++) {
       for (let x = 0; x < lon; x++) {
         const a = y * (lon + 1) + x, b = a + lon + 1;
-        faces.push([a, b, a + 1], [b, b + 1, a + 1]);
+        faces.push([a, a + 1, b], [a + 1, b + 1, b]);
       }
+    }
+    return weldMesh(verts, faces);
+  }
+
+  function primPyramid(r = 0.78, h = 1.35, segs = 4) {
+    const n = Math.max(3, segs);
+    const verts = [[0, h * 0.5, 0], [0, -h * 0.5, 0]];
+    const faces = [];
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2 + (n === 4 ? Math.PI * 0.25 : 0);
+      verts.push([Math.cos(a) * r, -h * 0.5, Math.sin(a) * r]);
+    }
+    for (let i = 0; i < n; i++) {
+      const ni = (i + 1) % n;
+      faces.push([0, 2 + ni, 2 + i], [1, 2 + i, 2 + ni]);
+    }
+    return weldMesh(verts, faces);
+  }
+
+  function primTrapezoid(rTop = 0.42, rBot = 0.82, h = 1.15, segs = 4) {
+    const n = Math.max(3, segs);
+    const verts = [[0, h * 0.5, 0], [0, -h * 0.5, 0]];
+    const faces = [];
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2 + (n === 4 ? Math.PI * 0.25 : 0);
+      verts.push([Math.cos(a) * rTop, h * 0.5, Math.sin(a) * rTop]);
+      verts.push([Math.cos(a) * rBot, -h * 0.5, Math.sin(a) * rBot]);
+    }
+    for (let i = 0; i < n; i++) {
+      const ni = (i + 1) % n;
+      const t0 = 2 + i * 2, b0 = t0 + 1, t1 = 2 + ni * 2, b1 = t1 + 1;
+      faces.push([0, t1, t0], [1, b0, b1], [t0, t1, b1], [t0, b1, b0]);
     }
     return weldMesh(verts, faces);
   }
@@ -200,6 +236,38 @@ return base;`,
     return weldMesh(verts, faces);
   }
 
+  function primPyramid(r = 0.78, h = 1.35, segs = 4) {
+    const n = Math.max(3, segs);
+    const verts = [[0, h * 0.5, 0], [0, -h * 0.5, 0]];
+    const faces = [];
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2 + (n === 4 ? Math.PI * 0.25 : 0);
+      verts.push([Math.cos(a) * r, -h * 0.5, Math.sin(a) * r]);
+    }
+    for (let i = 0; i < n; i++) {
+      const ni = (i + 1) % n;
+      faces.push([0, 2 + ni, 2 + i], [1, 2 + i, 2 + ni]);
+    }
+    return weldMesh(verts, faces);
+  }
+
+  function primTrapezoid(rTop = 0.42, rBot = 0.82, h = 1.15, segs = 4) {
+    const n = Math.max(3, segs);
+    const verts = [[0, h * 0.5, 0], [0, -h * 0.5, 0]];
+    const faces = [];
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2 + (n === 4 ? Math.PI * 0.25 : 0);
+      verts.push([Math.cos(a) * rTop, h * 0.5, Math.sin(a) * rTop]);
+      verts.push([Math.cos(a) * rBot, -h * 0.5, Math.sin(a) * rBot]);
+    }
+    for (let i = 0; i < n; i++) {
+      const ni = (i + 1) % n;
+      const t0 = 2 + i * 2, b0 = t0 + 1, t1 = 2 + ni * 2, b1 = t1 + 1;
+      faces.push([0, t1, t0], [1, b0, b1], [t0, t1, b1], [t0, b1, b0]);
+    }
+    return weldMesh(verts, faces);
+  }
+
   function primCylinder(r = 0.7, h = 1.6, seg = 16) {
     const verts = [], faces = [], n = Math.max(6, seg), rings = 6;
     for (let y = 0; y <= rings; y++) {
@@ -212,7 +280,7 @@ return base;`,
     for (let y = 0; y < rings; y++) {
       for (let i = 0; i < n; i++) {
         const a = y * (n + 1) + i, b = a + n + 1;
-        faces.push([a, b, a + 1], [b, b + 1, a + 1]);
+        faces.push([a, a + 1, b], [a + 1, b + 1, b]);
       }
     }
     const topC = verts.length; verts.push([0, h * 0.5, 0]);
@@ -221,6 +289,38 @@ return base;`,
     for (let i = 0; i < n; i++) {
       faces.push([topC, topOff + i + 1, topOff + i]);
       faces.push([botC, i, i + 1]);
+    }
+    return weldMesh(verts, faces);
+  }
+
+  function primPyramid(r = 0.78, h = 1.35, segs = 4) {
+    const n = Math.max(3, segs);
+    const verts = [[0, h * 0.5, 0], [0, -h * 0.5, 0]];
+    const faces = [];
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2 + (n === 4 ? Math.PI * 0.25 : 0);
+      verts.push([Math.cos(a) * r, -h * 0.5, Math.sin(a) * r]);
+    }
+    for (let i = 0; i < n; i++) {
+      const ni = (i + 1) % n;
+      faces.push([0, 2 + ni, 2 + i], [1, 2 + i, 2 + ni]);
+    }
+    return weldMesh(verts, faces);
+  }
+
+  function primTrapezoid(rTop = 0.42, rBot = 0.82, h = 1.15, segs = 4) {
+    const n = Math.max(3, segs);
+    const verts = [[0, h * 0.5, 0], [0, -h * 0.5, 0]];
+    const faces = [];
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2 + (n === 4 ? Math.PI * 0.25 : 0);
+      verts.push([Math.cos(a) * rTop, h * 0.5, Math.sin(a) * rTop]);
+      verts.push([Math.cos(a) * rBot, -h * 0.5, Math.sin(a) * rBot]);
+    }
+    for (let i = 0; i < n; i++) {
+      const ni = (i + 1) % n;
+      const t0 = 2 + i * 2, b0 = t0 + 1, t1 = 2 + ni * 2, b1 = t1 + 1;
+      faces.push([0, t1, t0], [1, b0, b1], [t0, t1, b1], [t0, b1, b0]);
     }
     return weldMesh(verts, faces);
   }
@@ -514,7 +614,12 @@ return base;`,
     const basis = camBasis(camObj);
     const V = getDeformedVerts();
     const proj = V.map(v => projectPt(v, w, h, basis));
-    const lightDir = vNorm([0.55, 0.78, 0.45]);
+    const lightList = (st.lights && st.lights.length ? st.lights : [{ az: 38, el: 52, intensity: 1, color: '#ffffff' }]).map(lt => {
+      const az = (lt.az || 0) * DEG, el = (lt.el || 0) * DEG;
+      const dir = vNorm([Math.cos(el) * Math.sin(az), Math.sin(el), Math.cos(el) * Math.cos(az)]);
+      const lc = hexToRgbArr(lt.color || '#ffffff');
+      return { dir, inten: lt.intensity != null ? lt.intensity : 1, lc: [lc[0] / 255, lc[1] / 255, lc[2] / 255] };
+    });
     const faceRgb = new Array(st.mesh.faces.length);
     for (const o of st.objects) {
       const rgb = hexToRgbArr(o.color);
@@ -528,15 +633,20 @@ return base;`,
       const cross2d = (pb.sx - pa.sx) * (pc.sy - pa.sy) - (pb.sy - pa.sy) * (pc.sx - pa.sx);
       if (cross2d >= 0) continue;
       const n = vNorm(vCross(vSub(V[ib], V[ia]), vSub(V[ic], V[ia])));
-      const ndl = Math.max(0, vDot(n, lightDir));
-      const shade = 0.24 + 0.76 * ndl;
-      tris.push({ pa, pb, pc, z: (pa.z + pb.z + pc.z) / 3, shade, rgb: faceRgb[i] || [198, 140, 122] });
+      let lr = 0.22, lg = 0.22, lb = 0.22;
+      for (const lt of lightList) {
+        const ndl = Math.max(0, vDot(n, lt.dir)) * lt.inten * 0.78;
+        lr += ndl * lt.lc[0];
+        lg += ndl * lt.lc[1];
+        lb += ndl * lt.lc[2];
+      }
+      tris.push({ pa, pb, pc, z: (pa.z + pb.z + pc.z) / 3, lr: Math.min(1.25, lr), lg: Math.min(1.25, lg), lb: Math.min(1.25, lb), rgb: faceRgb[i] || [198, 140, 122] });
     }
     tris.sort((a, b) => b.z - a.z);
     const wire = !!$('m3d-wire')?.checked;
     ctx.lineWidth = 0.7;
     for (const t of tris) {
-      const r = Math.round(t.rgb[0] * t.shade), g = Math.round(t.rgb[1] * t.shade), b = Math.round(t.rgb[2] * t.shade);
+      const r = Math.min(255, Math.round(t.rgb[0] * t.lr)), g = Math.min(255, Math.round(t.rgb[1] * t.lg)), b = Math.min(255, Math.round(t.rgb[2] * t.lb));
       ctx.fillStyle = `rgb(${r},${g},${b})`;
       ctx.beginPath();
       ctx.moveTo(t.pa.sx, t.pa.sy);
@@ -676,6 +786,7 @@ return base;`,
       ctx.lineJoin = 'round';
       for (const tr of st.strokes) {
         if (!tr.pts || tr.pts.length < 2) continue;
+        ctx.globalAlpha = tr.alpha != null ? tr.alpha : 1;
         ctx.strokeStyle = tr.color || '#111111';
         ctx.lineWidth = tr.size || 2.5;
         ctx.beginPath();
@@ -944,13 +1055,14 @@ return base;`,
           st.drag = { mode: 'paint', cam, w, h, erase: false, pMode: 'uv' };
         } else {
           const col = $('m3d-paint-col')?.value || '#111111';
-          const sz = Math.max(1.5, parseFloat($('m3d-rad')?.value || '0.45') * 7);
+          const sz = Math.max(1, parseFloat($('m3d-paint-size')?.value || '4'));
+          const op = Math.max(0.1, Math.min(1, (parseFloat($('m3d-paint-op')?.value || '100')) / 100));
           const p3 = vAdd(hit.pt, vScale(hit.normal, 0.015));
-          const trMain = { color: col, size: sz, pts: [p3], norms: [hit.normal] };
+          const trMain = { color: col, size: sz, alpha: op, pts: [p3], norms: [hit.normal] };
           st.strokes.push(trMain);
           let trSym = null;
           if ($('m3d-sym')?.checked) {
-            trSym = { color: col, size: sz, pts: [[-p3[0], p3[1], p3[2]]], norms: [[-hit.normal[0], hit.normal[1], hit.normal[2]]] };
+            trSym = { color: col, size: sz, alpha: op, pts: [[-p3[0], p3[1], p3[2]]], norms: [[-hit.normal[0], hit.normal[1], hit.normal[2]]] };
             st.strokes.push(trSym);
           }
           st.drag = { mode: 'paint', cam, w, h, erase: false, pMode: 'strokes', trMain, trSym };
@@ -1288,9 +1400,157 @@ return base;`,
   window.m3dSwitchSide = function (tab) {
     if ($('m3d-side-code')) $('m3d-side-code').style.display = tab === 'code' ? 'flex' : 'none';
     if ($('m3d-side-rig')) $('m3d-side-rig').style.display = tab === 'rig' ? 'flex' : 'none';
+    if ($('m3d-side-models')) $('m3d-side-models').style.display = tab === 'models' ? 'flex' : 'none';
     $('m3d-tab-code')?.classList.toggle('on', tab === 'code');
     $('m3d-tab-rig')?.classList.toggle('on', tab === 'rig');
+    $('m3d-tab-models')?.classList.toggle('on', tab === 'models');
+    if (tab === 'models') renderModelsLibrary();
   };
+
+  function renderMiniMeshPreview(canvas, mesh) {
+    if (!canvas || !mesh || !mesh.verts || !mesh.faces) return;
+    const w = canvas.width, h = canvas.height;
+    const ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, w, h);
+    ctx.fillStyle = '#0d1117';
+    ctx.fillRect(0, 0, w, h);
+    const basis = camBasis({ yaw: 32, pitch: 22, dist: 3.6 });
+    let minX = Infinity, minY = Infinity, minZ = Infinity, maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    for (const v of mesh.verts) {
+      if (v[0] < minX) minX = v[0]; if (v[0] > maxX) maxX = v[0];
+      if (v[1] < minY) minY = v[1]; if (v[1] > maxY) maxY = v[1];
+      if (v[2] < minZ) minZ = v[2]; if (v[2] > maxZ) maxZ = v[2];
+    }
+    const cx = (minX + maxX) * 0.5, cy = (minY + maxY) * 0.5, cz = (minZ + maxZ) * 0.5;
+    const sc = 1.65 / (Math.max(maxX - minX, maxY - minY, maxZ - minZ) || 1);
+    const nv = mesh.verts.map(v => [(v[0] - cx) * sc, (v[1] - cy) * sc, (v[2] - cz) * sc]);
+    const proj = nv.map(v => {
+      const rel = vSub(v, basis.eye);
+      const x = vDot(rel, basis.right), y = vDot(rel, basis.up), z = vDot(rel, basis.fwd);
+      if (z <= 0.1) return null;
+      const f = h * 0.95;
+      return { sx: w * 0.5 + (x / z) * f, sy: h * 0.5 - (y / z) * f, z };
+    });
+    const light = vNorm([0.5, 0.8, 0.5]);
+    const tris = [];
+    const step = mesh.faces.length > 600 ? Math.ceil(mesh.faces.length / 600) : 1;
+    for (let i = 0; i < mesh.faces.length; i += step) {
+      const [ia, ib, ic] = mesh.faces[i];
+      const pa = proj[ia], pb = proj[ib], pc = proj[ic];
+      if (!pa || !pb || !pc) continue;
+      if ((pb.sx - pa.sx) * (pc.sy - pa.sy) - (pb.sy - pa.sy) * (pc.sx - pa.sx) >= 0) continue;
+      const n = vNorm(vCross(vSub(nv[ib], nv[ia]), vSub(nv[ic], nv[ia])));
+      const sh = 0.25 + 0.75 * Math.max(0, vDot(n, light));
+      tris.push({ pa, pb, pc, z: (pa.z + pb.z + pc.z) / 3, sh });
+    }
+    tris.sort((a, b) => b.z - a.z);
+    for (const t of tris) {
+      ctx.fillStyle = `rgb(${Math.round(198 * t.sh)},${Math.round(145 * t.sh)},${Math.round(125 * t.sh)})`;
+      ctx.beginPath();
+      ctx.moveTo(t.pa.sx, t.pa.sy); ctx.lineTo(t.pb.sx, t.pb.sy); ctx.lineTo(t.pc.sx, t.pc.sy);
+      ctx.closePath(); ctx.fill();
+    }
+  }
+
+  function builtFacesToMesh(built) {
+    if (!built || !Array.isArray(built.faces) || !built.faces.length) return null;
+    const verts = [], faces = [];
+    for (const f of built.faces) {
+      if (!f.pts || f.pts.length < 3) continue;
+      const i0 = verts.length;
+      verts.push([...f.pts[0]], [...f.pts[1]], [...f.pts[2]]);
+      faces.push([i0, i0 + 1, i0 + 2]);
+    }
+    return verts.length ? weldMesh(verts, faces) : null;
+  }
+
+  function renderModelsLibrary() {
+    const grid = $('m3d-models-grid');
+    if (!grid) return;
+    grid.innerHTML = '';
+    const entries = [
+      { id: 'builtin_bust', name: 'Dorso / Busto', badge: 'Modelador 3D', kind: 'bust', buildMesh: () => primBust() },
+      { id: 'builtin_hand', name: 'Mão (Escultura)', badge: 'Modelador 3D', kind: 'hand', buildMesh: () => primHand() },
+      { id: 'builtin_mannequin', name: 'Boneco (Escultura)', badge: 'Modelador 3D', kind: 'mannequin', buildMesh: () => primMannequin() },
+    ];
+    if (window.EdGuide3D && window.EdGuide3D.buildObjectFaces) {
+      [
+        ['g3d_mannequin', 'Boneco Articulado', () => window.EdGuide3D.makeMannequinObj(1)],
+        ['g3d_hand', 'Mão Articulada', () => window.EdGuide3D.makeHandObj(1)],
+        ['g3d_bust', 'Dorso / Cabeça', () => window.EdGuide3D.makeBustObj(1)],
+      ].forEach(([gid, gname, mk]) => {
+        entries.push({
+          id: gid,
+          name: gname,
+          badge: 'Guia 3D',
+          kind: 'custom',
+          buildMesh: () => {
+            const o = mk();
+            o.x = 0; o.y = 0; o.z = 0;
+            return builtFacesToMesh(window.EdGuide3D.buildObjectFaces(o)) || primBust();
+          },
+        });
+      });
+    }
+    if (window.EdGuide3DModels && window.EdGuide3DModels.list) {
+      window.EdGuide3DModels.list().forEach(m => {
+        if (String(m.id || '').startsWith('m3d_')) return;
+        entries.push({
+          id: m.id,
+          name: m.name || m.id,
+          badge: m.source === 'server' ? 'Pasta' : 'Custom',
+          kind: m.type || 'bust',
+          buildMesh: () => {
+            if (m.meshData) return m.meshData;
+            const b = window.EdGuide3DModels.build({ type: m.type || 'bust', modelId: m.id, scale: 1 });
+            return builtFacesToMesh(b) || primBust();
+          },
+        });
+      });
+    }
+    entries.forEach(item => {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'mini-btn';
+      card.style.cssText = 'display:flex;flex-direction:column;align-items:center;gap:4px;padding:5px;text-align:center;background:#161b22;border:1px solid #30363d;border-radius:6px;';
+      const cv = document.createElement('canvas');
+      cv.width = 110; cv.height = 68;
+      cv.style.cssText = 'width:100%;height:68px;border-radius:4px;background:#0d1117;display:block;';
+      const nm = document.createElement('span');
+      nm.textContent = item.name;
+      nm.style.cssText = 'font-size:11px;font-weight:600;color:#e6edf3;line-height:1.2;word-break:break-word;';
+      const bd = document.createElement('span');
+      bd.textContent = item.badge;
+      bd.style.cssText = 'font-size:9.5px;color:#38bdf8;background:rgba(56,189,248,0.12);padding:1px 6px;border-radius:99px;';
+      card.append(cv, nm, bd);
+      card.onclick = () => {
+        if (item.id.startsWith('builtin_')) {
+          m3dLoadPrimitive(item.kind);
+        } else {
+          const m = item.buildMesh();
+          if (!m) return;
+          if ($('m3d-add-mode')?.checked && st.mesh.verts.length > 0) {
+            appendObjectToScene(m.verts, m.faces, item.name, [0.75, 0, 0]);
+          } else {
+            setMesh(m, true, item.name);
+          }
+        }
+      };
+      grid.appendChild(card);
+      try { renderMiniMeshPreview(cv, item.buildMesh()); } catch (e) {}
+    });
+  }
+
+  window.m3dRefreshModelsSidebar = async function () {
+    if (window.EdGuide3DModels && window.EdGuide3DModels.loadFromServer) {
+      await window.EdGuide3DModels.loadFromServer();
+    }
+    renderModelsLibrary();
+  };
+
+  if (window.EdGuide3DModels && window.EdGuide3DModels.onChange) {
+    window.EdGuide3DModels.onChange(() => renderModelsLibrary());
+  }
 
   window.m3dSwitchRibbon = function (tab, btn) {
     document.querySelectorAll('.m3d-rib-pane').forEach(p => { p.style.display = 'none'; });
@@ -1481,6 +1741,7 @@ return base;`,
   window.m3dLoadPrimitive = function (kind) {
     const labels = {
       sphere: 'Esfera', cube: 'Cubo', cylinder: 'Cilindro',
+      pyramid: 'Pirâmide', trapezoid: 'Trapézio',
       bust: 'Dorso', hand: 'Mão', mannequin: 'Boneco',
     };
     const defSegs = kind === 'sphere' ? 14 : kind === 'cube' ? 5 : kind === 'cylinder' ? 14 : null;
@@ -1490,6 +1751,8 @@ return base;`,
         sphere: () => primSphere(0.75, 14),
         cube: () => primCube(1.1, 5),
         cylinder: () => primCylinder(0.55, 1.3, 14),
+        pyramid: () => primPyramid(0.78, 1.35, 4),
+        trapezoid: () => primTrapezoid(0.42, 0.82, 1.15, 4),
         bust: () => primBust(),
         hand: () => primHand(),
         mannequin: () => primMannequin(),
@@ -1505,6 +1768,8 @@ return base;`,
       sphere: 'return sphere(0.95, 16);',
       cube: 'return cube(1.4, 6);',
       cylinder: 'return cylinder(0.7, 1.6, 16);',
+      pyramid: 'return pyramid(0.85, 1.4, 4);',
+      trapezoid: 'return trapezoid(0.45, 0.85, 1.2, 4);',
       bust: 'return bust();',
       hand: 'return hand();',
       mannequin: 'return mannequin();',
@@ -1545,14 +1810,29 @@ return base;`,
     window.m3dRunCode(labels[kind] || 'Modelo', { kind, segs: kind === 'sphere' ? 16 : kind === 'cube' ? 6 : kind === 'cylinder' ? 16 : null });
   };
 
+  window.m3dMeshToCode = function () {
+    const V = getDeformedVerts();
+    const F = st.mesh.faces || [];
+    if (!V.length || !F.length) {
+      if (window.setStatus) setStatus('Palco vazio — adicione ou esculpa um modelo antes de gerar código.');
+      return;
+    }
+    const vStr = V.map(v => `[${+v[0].toFixed(4)},${+v[1].toFixed(4)},${+v[2].toFixed(4)}]`).join(',');
+    const fStr = F.map(f => `[${f[0]},${f[1]},${f[2]}]`).join(',');
+    const code = `// Modelo convertido para JS (${V.length} vértices, ${F.length} faces)\nconst verts = [${vStr}];\nconst faces = [${fStr}];\nreturn { verts, faces };`;
+    st.code = code;
+    if ($('m3d-code')) $('m3d-code').value = code;
+    if (window.setStatus) setStatus(`Modelo convertido em código JS (${V.length} vértices, ${F.length} faces).`);
+  };
+
   window.m3dRunCode = function (label, meta) {
     const code = $('m3d-code')?.value || st.code;
     st.code = code;
     const errEl = $('m3d-code-err');
     if (errEl) errEl.textContent = '';
     try {
-      const fn = new Function('sphere', 'cube', 'cylinder', 'bust', 'hand', 'mannequin', 'merge', 'move', 'scale', code);
-      const res = fn(primSphere, primCube, primCylinder, primBust, primHand, primMannequin, primMerge, primMove, primScale);
+      const fn = new Function('sphere', 'cube', 'cylinder', 'pyramid', 'trapezoid', 'bust', 'hand', 'mannequin', 'merge', 'move', 'scale', code);
+      const res = fn(primSphere, primCube, primCylinder, primPyramid, primTrapezoid, primBust, primHand, primMannequin, primMerge, primMove, primScale);
       if (!res || !Array.isArray(res.verts) || !Array.isArray(res.faces)) {
         throw new Error('O script deve retornar { verts, faces } (ex: return sphere(1, 16);).');
       }
@@ -1646,16 +1926,32 @@ return base;`,
     const [b0, b1, b2] = hit.bary;
     const u = Math.max(0, Math.min(1, ua[0] * b0 + ub[0] * b1 + uc[0] * b2));
     const v = Math.max(0, Math.min(1, ua[1] * b0 + ub[1] * b1 + uc[1] * b2));
-    const rPx = Math.max(4, Math.round(parseFloat($('m3d-rad')?.value || '0.45') * 34));
+    const rPx = Math.max(2, Math.round((parseFloat($('m3d-paint-size')?.value || '4')) * 2.5));
+    const op = Math.max(0.1, Math.min(1, (parseFloat($('m3d-paint-op')?.value || '100')) / 100));
+    const tip = $('m3d-paint-tip')?.value || 'round';
     const col = $('m3d-paint-col')?.value || '#111111';
     const stamp = (uu, vv) => {
       const px = uu * tc.width, py = vv * tc.height;
       ctx.save();
+      ctx.globalAlpha = op;
       if (erase) ctx.globalCompositeOperation = 'destination-out';
-      ctx.fillStyle = col;
-      ctx.beginPath();
-      ctx.arc(px, py, rPx, 0, Math.PI * 2);
-      ctx.fill();
+      if (tip === 'square') {
+        ctx.fillStyle = col;
+        ctx.fillRect(px - rPx, py - rPx, rPx * 2, rPx * 2);
+      } else if (tip === 'soft' && !erase) {
+        const gr = ctx.createRadialGradient(px, py, 0, px, py, rPx);
+        gr.addColorStop(0, col);
+        gr.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = gr;
+        ctx.beginPath();
+        ctx.arc(px, py, rPx, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.arc(px, py, rPx, 0, Math.PI * 2);
+        ctx.fill();
+      }
       ctx.restore();
     };
     stamp(u, v);
@@ -1665,6 +1961,11 @@ return base;`,
     }
     st.texDirty = true;
   }
+
+  window.m3dPickPaintColor = function (hex) {
+    const inp = $('m3d-paint-col');
+    if (inp) inp.value = hex;
+  };
 
   window.m3dSetPaintMode = function (mode) {
     st.paintMode = mode === 'uv' ? 'uv' : 'strokes';
@@ -1992,6 +2293,28 @@ return base;`,
     requestAnimationFrame(() => m3dRender());
   };
 
+  function registerM3dModelsInGuide() {
+    if (!window.EdGuide3DModels || !window.EdGuide3DModels.register) return;
+    [
+      { id: 'm3d_bust', name: 'Dorso (Modelador 3D)', fn: primBust },
+      { id: 'm3d_hand', name: 'Mão (Modelador 3D)', fn: primHand },
+      { id: 'm3d_mannequin', name: 'Boneco (Modelador 3D)', fn: primMannequin },
+    ].forEach(it => {
+      if (window.EdGuide3DModels.get && window.EdGuide3DModels.get(it.id)) return;
+      const meshData = it.fn();
+      window.EdGuide3DModels.register({
+        id: it.id,
+        name: it.name,
+        type: 'mesh',
+        source: 'builtin',
+        format: '3d',
+        meshData,
+        build: () => [],
+      });
+    });
+  }
+  registerM3dModelsInGuide();
+
   window.m3dSendToGuide3D = function () {
     const modelData = { verts: getDeformedVerts().map(v => [...v]), faces: st.mesh.faces.map(f => [...f]), joints: st.joints.map(j => ({ ...j })) };
     window.btCustomMesh3D = modelData;
@@ -2000,11 +2323,66 @@ return base;`,
       window.EdGuide3DModels.register({
         id,
         name: 'Escultura Custom (' + modelData.verts.length + 'v)',
-        type: 'bust',
+        type: 'mesh',
+        source: 'custom',
+        format: '3d',
+        meshData: modelData,
         build: () => [],
       });
     }
-    if (window.setStatus) setStatus('Modelo 3D registrado para as ferramentas! Você também pode salvar em .bt3d / .OBJ / .STL.');
+    if (window.setStatus) setStatus('Modelo 3D registrado para as ferramentas (disponível em 📚 Modelos 3D)! Você também pode salvar em .bt3d / .OBJ / .STL.');
+  };
+
+  function syncLightsUI() {
+    const sel = $('m3d-light-sel');
+    if (sel) {
+      sel.innerHTML = '';
+      st.lights.forEach(lt => {
+        const opt = document.createElement('option');
+        opt.value = lt.id;
+        opt.textContent = lt.name;
+        sel.appendChild(opt);
+      });
+      if (st.selectedLightId) sel.value = st.selectedLightId;
+    }
+    const cur = st.lights.find(x => x.id === st.selectedLightId) || st.lights[0];
+    if (cur) {
+      st.selectedLightId = cur.id;
+      if ($('m3d-l-az')) $('m3d-l-az').value = String(cur.az || 0);
+      if ($('m3d-l-el')) $('m3d-l-el').value = String(cur.el || 0);
+      if ($('m3d-l-int')) $('m3d-l-int').value = String(cur.intensity != null ? cur.intensity : 1);
+      if ($('m3d-l-col')) $('m3d-l-col').value = cur.color || '#ffffff';
+    }
+    if ($('m3d-light-del')) $('m3d-light-del').disabled = st.lights.length <= 1;
+  }
+
+  window.m3dSelectLight = function (id) { st.selectedLightId = id; syncLightsUI(); };
+
+  window.m3dAddLight = function () {
+    const idx = st.lights.length + 1;
+    const id = 'l_' + Date.now().toString(36).slice(-4) + idx;
+    st.lights.push({ id, name: 'Luz ' + idx, az: -120, el: 30, intensity: 0.7, color: '#93c5fd' });
+    st.selectedLightId = id;
+    syncLightsUI();
+    m3dRender();
+  };
+
+  window.m3dRemoveLight = function () {
+    if (st.lights.length <= 1) return;
+    st.lights = st.lights.filter(x => x.id !== st.selectedLightId);
+    st.selectedLightId = st.lights[0].id;
+    syncLightsUI();
+    m3dRender();
+  };
+
+  window.m3dUpdateLight = function () {
+    const cur = st.lights.find(x => x.id === st.selectedLightId);
+    if (!cur) return;
+    cur.az = parseFloat($('m3d-l-az')?.value || '0') || 0;
+    cur.el = parseFloat($('m3d-l-el')?.value || '0') || 0;
+    cur.intensity = parseFloat($('m3d-l-int')?.value || '1') || 1;
+    cur.color = $('m3d-l-col')?.value || '#ffffff';
+    m3dRender();
   };
 
   window.m3dInitOnce = function () {
@@ -2014,6 +2392,7 @@ return base;`,
     if ($('m3d-engine')) $('m3d-engine').value = st.engine;
     if ($('m3d-code')) $('m3d-code').value = st.code;
     bindEvents();
+    syncLightsUI();
     window.m3dLoadPrimitive('sphere');
     renderJointsList();
   };

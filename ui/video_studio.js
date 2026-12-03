@@ -899,6 +899,9 @@
     let obj = null;
     if (kind === 'cube') obj = window.EdGuide3D.makeCubeObj(count);
     else if (kind === 'sphere') obj = window.EdGuide3D.makeSphereObj(count);
+    else if (kind === 'cylinder') obj = window.EdGuide3D.makeCylinderObj(count);
+    else if (kind === 'pyramid') obj = window.EdGuide3D.makePyramidObj(count);
+    else if (kind === 'trapezoid') obj = window.EdGuide3D.makeTrapezoidObj(count);
     else if (kind === 'mannequin') obj = window.EdGuide3D.makeMannequinObj(count);
     else if (kind === 'hand') obj = window.EdGuide3D.makeHandObj(count);
     else if (kind === 'bust') obj = window.EdGuide3D.makeBustObj(count);
@@ -972,6 +975,42 @@
     renderTimeline();
     renderStage();
     if (window.setStatus) setStatus('🎬 Modelo 3D convertido em camada de animação editável na cena!');
+  };
+
+  window.vidOpenGuide3DModels = function () {
+    if (!window.EdGuide3DModels || !window.EdGuide3DModels.openPicker) {
+      vidAddGuide3D('mannequin');
+      return;
+    }
+    window.EdGuide3DModels.openPicker(null, null, id => {
+      const m = window.EdGuide3DModels.get(id);
+      if (m && m.meshData && window.EdGuide3D.makeCustomMeshObj) {
+        const curL = vidState.layers[vidState.activeLayer];
+        if (curL && !curL.isGuide3D) vidState.lastNormalLayer = vidState.activeLayer;
+        let idx = vidState.layers.findIndex(x => x.isGuide3D);
+        if (idx < 0) { vidAddGuide3D('cube'); idx = vidState.layers.findIndex(x => x.isGuide3D); const kf0 = getVidGuide3DKf(); if (kf0) kf0.guide3d.objects = []; }
+        const kf = getVidGuide3DKf();
+        if (kf && kf.guide3d) {
+          const obj = window.EdGuide3D.makeCustomMeshObj(m.name || 'Modelo 3D', m.meshData);
+          kf.guide3d.objects.push(obj);
+          kf.guide3d.selectedObjId = obj.id;
+          kf.guide3d.editFocus = 'object';
+          vidState.activeLayer = idx;
+          renderTimeline();
+          renderStage();
+        }
+        return;
+      }
+      const t = (m && m.type) || 'mannequin';
+      vidAddGuide3D(t);
+      const kf = getVidGuide3DKf();
+      if (kf && kf.guide3d && kf.guide3d.objects && kf.guide3d.objects.length) {
+        const last = kf.guide3d.objects[kf.guide3d.objects.length - 1];
+        last.modelId = id;
+        if (m && m.name) last.name = m.name;
+        renderStage();
+      }
+    });
   };
 
   window.vidCloseGuide3D = function () {

@@ -424,7 +424,17 @@
     };
 
     const grid = box.querySelector('#g3d-pk-grid');
-    const items = list(typeFilter);
+    let items = list(typeFilter);
+    const builtins = [
+      { id: 'mannequin', name: 'Boneco Articulado', type: 'mannequin', source: 'builtin', format: '3d', description: 'Manequim humano articulado completo' },
+      { id: 'hand', name: 'Mão Articulada', type: 'hand', source: 'builtin', format: '3d', description: 'Mão com 5 dedos articulados (E/D)' },
+      { id: 'bust', name: 'Dorso / Cabeça', type: 'bust', source: 'builtin', format: '3d', description: 'Busto com cabeça e traços faciais' },
+    ];
+    builtins.forEach(b => {
+      if ((!typeFilter || b.type === typeFilter) && !items.some(it => it.type === b.type && it.isDefault)) {
+        items.push(b);
+      }
+    });
     items.forEach(m => {
       const isSel = currentId === m.id || (!currentId && m.isDefault);
       const card = document.createElement('button');
@@ -459,10 +469,12 @@
             : (m.type === 'hand'
               ? { yaw: 22, pitch: 15, dist: 2.3, fov: 42, panX: 0, panY: 16 }
               : { yaw: 26, pitch: 14, dist: 4.5, fov: 42, panX: 0, panY: 24 });
-          let obj = m.type === 'bust' ? root.EdGuide3D.makeBustObj(1)
-            : (m.type === 'hand' ? root.EdGuide3D.makeHandObj(1) : root.EdGuide3D.makeMannequinObj(1));
+          let obj = m.meshData
+            ? root.EdGuide3D.makeCustomMeshObj(m.name, m.meshData)
+            : (m.type === 'bust' ? root.EdGuide3D.makeBustObj(1)
+              : (m.type === 'hand' ? root.EdGuide3D.makeHandObj(1) : root.EdGuide3D.makeMannequinObj(1)));
           obj.modelId = m.id;
-          obj.x = 0; obj.y = 0; obj.z = 0;
+          obj.x = 0; obj.y = m.meshData ? 0 : 0; obj.z = 0;
           sc.objects = [obj];
           root.EdGuide3D.render(ctx, sc, cv.width, cv.height, { hideHandles: true });
         } catch (_) {}
