@@ -4,7 +4,7 @@
 Roteador de provedores de IA (rodízio automático entre planos gratuitos/pagos).
 
 - Chaves no ~/.env (GEMINI_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY, DEEPSEEK_API_KEY,
-  OPENAI_API_KEY, CLAUDE_API_KEY, XAI_API_KEY, POLLINATIONS_API_KEY...). Chaves extras do
+  OPENAI_API_KEY, CLAUDE_API_KEY, XAI_API_KEY, META_API_KEY, POLLINATIONS_API_KEY...). Chaves extras do
   mesmo provedor usam sufixo: GROQ_API_KEY_2, GROQ_API_KEY_3... (viram instâncias "groq#2").
   Entre o uso de uma chave e outra do mesmo provedor há uma pausa (ROUTER_KEY_DELAY, padrão 5 s).
 - Tenta os provedores em ordem; se um devolver limite (429), falta de saldo (402),
@@ -14,6 +14,7 @@ Roteador de provedores de IA (rodízio automático entre planos gratuitos/pagos)
 - Só usa a biblioteca padrão do Python.
 """
 
+import ipaddress
 import os
 import re
 import json
@@ -132,6 +133,20 @@ PROVIDERS = {
         "prefer": ["grok-4-fast", "grok-3-mini", "grok"],
         "free": False,
     },
+    "meta": {
+        # Meta Model API (modelos Muse). API compatível com OpenAI; chave criada em dev.meta.ai
+        # (Billing -> cartão -> API keys). Preço de referência (dez/2026, confira no painel):
+        # muse-wonder-1.0 US$ 4,00/1M entrada, 0,20/1M entrada em cache, 20,00/1M saída.
+        "label": "Meta Muse",
+        "base": "https://api.meta.ai/v1",
+        "key_env": "META_API_KEY",
+        "key_url": "https://dev.meta.ai",
+        "key_hint": "Chave LLM_... criada em dev.meta.ai > API keys (precisa de cartão em Billing). Pago por token.",
+        "default_model": "muse-wonder-1.0",
+        # spark (mais barato) antes do wonder: no rodízio automático gasta menos; para fixar use META_MODEL
+        "prefer": ["muse-spark", "muse-wonder", "muse"],
+        "free": False,
+    },
     "ollama": {
         "label": "Ollama (local)",
         "no_images": True,
@@ -237,7 +252,7 @@ PROVIDERS.update({
 })
 
 DEFAULT_ORDER = ["gemini", "groq", "openrouter", "ollama_cloud", "deepseek", "openai", "anthropic", "xai",
-                 "ollama", "pollinations"]
+                 "meta", "ollama", "pollinations"]
 IMAGE_PROVIDERS = ["pixellab", "retrodiffusion", "scenario", "sdlocal", "huggingface", "together", "fal", "stability"]
 MAX_INSTANCES = 9
 ANTHROPIC_VERSION = "2026-10-21"
@@ -438,6 +453,25 @@ def _save_custom_list(items):
     os.replace(tmp, path)
 
 
+def is_blocked_custom_base(url):
+    """True se a base de um provedor personalizado aponta para endereço link-local
+    (169.254.0.0/16, fe80::/10 — incluindo 169.254.169.254, o endpoint de metadados
+    de nuvem) ou para o hostname de metadados. Um provedor personalizado nunca
+    precisa disso: servidores locais legítimos (localhost, rede local, SD local,
+    Ollama) continuam liberados, e a chave do provedor não vai parar num serviço
+    interno da máquina/nuvem por engano ou por um cadastro malicioso."""
+    try:
+        host = (urllib.parse.urlparse(normalize_base_url(url)).hostname or "").lower()
+    except Exception:
+        return False
+    if host in ("metadata.google.internal", "metadata"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_link_local
+    except ValueError:
+        return False
+
+
 def normalize_base_url(url):
     """Aceita 'host:porta', '.../v1', '.../v1/chat/completions' e devolve a base '.../v1'."""
     u = (url or "").strip().rstrip("/")
@@ -539,6 +573,8 @@ def test_custom(base, key="", uses="texto"):
     base = normalize_base_url(base)
     if not base:
         return False, "Informe a URL do servidor.", []
+    if is_blocked_custom_base(base):
+        return False, "URL bloqueada: endereço link-local (ex.: 169.254.x.x, endpoint de metadados).", []
     kinds = _uses(uses)
     msgs, models = [], []
     for k in kinds:
@@ -556,6 +592,8 @@ def save_custom(data):
     base = normalize_base_url(data.get("base"))
     if not label or not base:
         return False, "Informe nome e URL.", None
+    if is_blocked_custom_base(base):
+        return False, "URL bloqueada: endereço link-local (ex.: 169.254.x.x, endpoint de metadados).", None
     key = (data.get("key") or "").strip()
     items = list_custom_providers()
     pid = data.get("id") or ("custom_" + _slug(label))
@@ -1017,6 +1055,7 @@ _COLON_PREFIX = {
     "groq": "groq/", "openrouter": "openrouter/", "ollama": "ollama_cloud/", "ollama-cloud": "ollama_cloud/",
     "ollama_cloud": "ollama_cloud/", "ollama-local": "ollama/", "local": "ollama/", "gemini": "gemini/",
     "claude": "claude/", "anthropic": "claude/", "chatgpt": "chatgpt/", "xai": "xai/",
+    "meta": "meta/", "muse": "meta/",
     "deepseek": "", "pollinations": "",
 }
 
@@ -1050,6 +1089,8 @@ def native_provider(model):
         return "openrouter"
     if low.startswith("xai/") or low.startswith("grok-"):
         return "xai"
+    if low.startswith("meta/") or low.startswith("muse-"):
+        return "meta"
     if low.startswith("claude/") or low.startswith("anthropic/") or low.startswith("claude-"):
         return "anthropic"
     if low.startswith("chatgpt/") or low.startswith("gpt-") or re.match(r"^o\d", low):

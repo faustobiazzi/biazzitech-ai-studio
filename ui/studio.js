@@ -45,13 +45,14 @@ function syncToolOptsVisibility(rootSelector, tool) {
   const root = document.querySelector(rootSelector);
   if (!root) return;
   const GEO = new Set(['rect', 'ellipse', 'tri_iso', 'tri_eq', 'tri_right', 'diamond', 'star', 'arrow']);
-  const DRAW = new Set(['pencil', 'brush', 'spray', 'eraser']);
+  const DRAW = new Set(['pencil', 'brush', 'spray', 'eraser', 'clone']);
   const SHAPES = new Set(['line', 'freeform', 'polygon', ...GEO]);
   const FILL = new Set(['fill', 'wand']);
   const show = {
     size: DRAW.has(tool) || SHAPES.has(tool),
     pressure: DRAW.has(tool),
-    brush_shape: tool === 'pencil' || tool === 'brush' || tool === 'eraser',
+    brush_shape: tool === 'pencil' || tool === 'brush' || tool === 'eraser' || tool === 'clone',
+    clone: tool === 'clone',
     spray: tool === 'spray',
     tol: FILL.has(tool),
     mirror: DRAW.has(tool) || SHAPES.has(tool),
@@ -2103,6 +2104,26 @@ async function refreshDemo() {
   }
 }
 
+// Recursos de IA ativos? (há provedor de texto disponível e não está em modo demo)
+window.btAiActive = function () {
+  if (demoState && demoState.demo) return false;
+  const list = (lastProvidersData && lastProvidersData.providers) || null;
+  if (!list) return true; // lista ainda não carregou: deixa tentar
+  return list.some(p => p.available && p.kind !== 'image');
+};
+
+// Abre o Auxiliar de Código & Lore e pergunta sobre um trecho (menu de contexto do editor de texto)
+window.btAskAssistant = function (text) {
+  const b = document.querySelector('.tab-btn[data-tab="chat"]');
+  if (b) b.click();
+  const input = document.getElementById('chat-input');
+  if (!input) return;
+  const t = String(text || '').trim().slice(0, 4000);
+  input.value = `Pesquise e explique este trecho (contexto, significado, referências e coerência com a lore, se houver):\n\n"${t}"`;
+  input.focus();
+  setTimeout(() => sendChat(), 50);
+};
+
 async function loadProviders(refresh) {
   if (isEditingKey()) return;
   try {
@@ -3331,15 +3352,71 @@ window.btToggleMobNav = function () {
 
 window.btToggleToolsPanel = function (btn) {
   const panel = btn && btn.closest('.ed-tools');
-  const ws = btn && btn.closest('.ed-workspace, .vid-workspace');
+  const ws = btn && btn.closest('.ed-workspace, .vid-workspace, .m3d-workspace');
   if (!panel) return;
   const col = panel.classList.toggle('collapsed');
   if (ws) ws.classList.toggle('tools-collapsed', col);
   btn.textContent = col ? '»' : '«';
+  try { if (panel.id) localStorage.setItem('bt_tools_col_' + panel.id, col ? '1' : '0'); } catch (e) { /* ok */ }
   setTimeout(() => {
     if (ws && ws.classList.contains('ed-workspace') && window.edRender) window.edRender();
+    window.dispatchEvent(new Event('resize')); // palcos/canvas se reajustam
   }, 20);
 };
+
+// Painel lateral do Modelador 3D (Código / Juntas / Modelos) recolhível
+window.btToggleM3dSide = function (btn) {
+  const ws = btn && btn.closest('.m3d-workspace');
+  if (!ws) return;
+  const col = ws.classList.toggle('side-collapsed');
+  btn.textContent = col ? '«' : '»';
+  try { localStorage.setItem('bt_m3d_side_col', col ? '1' : '0'); } catch (e) { /* ok */ }
+  setTimeout(() => window.dispatchEvent(new Event('resize')), 20);
+};
+
+// Todas as faixas (ribbons) podem ser recolhidas: botão ▴ na linha das abas ou duplo clique numa aba.
+// Recolhida, fica só a linha das abas; clicar numa aba abre de novo.
+function btInitCollapsibles() {
+  document.querySelectorAll('.doc-ribbon').forEach((rib, idx) => {
+    const tabs = rib.querySelector('.doc-ribbon-tabs');
+    if (!tabs || tabs.querySelector('.rib-collapse-btn')) return;
+    const key = 'bt_rib_col_' + (rib.id || ('r' + idx));
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'mini-btn rib-collapse-btn';
+    btn.title = 'Recolher/expandir a faixa de botões (ribbon). Duplo clique numa aba também recolhe.';
+    btn.textContent = '▴';
+    const apply = col => {
+      rib.classList.toggle('rib-collapsed', col);
+      btn.textContent = col ? '▾' : '▴';
+      try { localStorage.setItem(key, col ? '1' : '0'); } catch (e) { /* ok */ }
+      setTimeout(() => { if (window.edRender) window.edRender(); window.dispatchEvent(new Event('resize')); }, 20);
+    };
+    btn.onclick = e => { e.stopPropagation(); apply(!rib.classList.contains('rib-collapsed')); };
+    const quick = tabs.querySelector('.doc-ribbon-quick');
+    if (quick) quick.appendChild(btn); else { btn.style.marginLeft = 'auto'; tabs.appendChild(btn); }
+    tabs.querySelectorAll('.doc-rib-tab').forEach(t => {
+      t.addEventListener('click', () => { if (rib.classList.contains('rib-collapsed')) apply(false); });
+      t.addEventListener('dblclick', () => apply(true));
+    });
+    let saved = false;
+    try { saved = localStorage.getItem(key) === '1'; } catch (e) { /* ok */ }
+    if (saved) apply(true);
+  });
+  // ferramentas e painel 3D: lembram se estavam recolhidos
+  document.querySelectorAll('.ed-tools[id]').forEach(panel => {
+    let col = false;
+    try { col = localStorage.getItem('bt_tools_col_' + panel.id) === '1'; } catch (e) { /* ok */ }
+    const b = panel.querySelector('.ed-tools-collapse-btn');
+    if (col && b && !panel.classList.contains('collapsed')) window.btToggleToolsPanel(b);
+  });
+  try {
+    const b = document.querySelector('.m3d-side-collapse-btn');
+    if (b && localStorage.getItem('bt_m3d_side_col') === '1') window.btToggleM3dSide(b);
+  } catch (e) { /* ok */ }
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', btInitCollapsibles);
+else setTimeout(btInitCollapsibles, 0);
 
 window.btCloseMobPanes = function () {
   ['ribbon', 'tools', 'layers'].forEach(k => {
@@ -3371,7 +3448,7 @@ window.btMobRedo = function () {
 };
 
 document.addEventListener('pointerdown', e => {
-  if (window.innerWidth > 768) return;
+  if (window.innerWidth > 768 && window.innerHeight > 520) return; // só no layout de celular (em pé ou deitado)
   if (e.target && e.target.closest && (e.target.closest('#ed-viewport') || e.target.closest('#vid-stage') || e.target.closest('.doc-pages'))) {
     window.btCloseMobPanes();
     document.body.classList.remove('mob-nav-open');
@@ -3438,6 +3515,49 @@ window.toggleConsoleNetLog = async function (enabled) {
 
 let _galImportState = null;
 
+// Mescla um .btpic como o Editor faz ao exportar: usa a prévia gravada ('preview') quando existe;
+// em arquivos antigos, remonta as camadas respeitando pastas (visibilidade/opacidade), referências,
+// modo de mesclagem e recorte de quadro. Guia 3D fica de fora (precisa do motor 3D do Editor).
+async function composeBtpicPreview(data, bw, bh) {
+  if (typeof data.preview === 'string' && data.preview.startsWith('data:image/')) return data.preview;
+  const c = document.createElement('canvas');
+  c.width = bw; c.height = bh;
+  const ctx = c.getContext('2d');
+  ctx.imageSmoothingEnabled = false;
+  const layers = data.layers.filter(l => l && typeof l === 'object');
+  const groups = {};
+  layers.forEach(l => { if (l.isGroup && l.id) groups[l.id] = l; });
+  const linkedPanel = layers.find(x => x.linked && x.panelPoly);
+  for (const l of layers) {
+    if (!l.data_url || l.isGroup || l.isGuide3D) continue;
+    const grp = groups[l.groupId] || null;
+    if (l.visible === false || (grp && grp.visible === false)) continue;
+    if (l.isRef || (grp && grp.isRef)) continue;
+    const op = (l.opacity ?? 1) * (grp ? (grp.opacity ?? 1) : 1);
+    if (op <= 0) continue;
+    const panelSrc = l.panelPoly ? l : (grp && grp.panelPoly ? grp : (l.linked ? linkedPanel : null));
+    const im = await new Promise(res => {
+      const img = new Image();
+      img.onload = () => res(img);
+      img.onerror = () => res(null);
+      img.src = l.data_url;
+    });
+    if (!im) continue;
+    ctx.save();
+    ctx.globalAlpha = op;
+    ctx.globalCompositeOperation = l.blend || 'source-over';
+    if (panelSrc && panelSrc.panelPoly && !panelSrc.panelOverflow) {
+      ctx.beginPath();
+      panelSrc.panelPoly.forEach(([px, py], k) => { if (k === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py); });
+      ctx.closePath();
+      ctx.clip();
+    }
+    ctx.drawImage(im, 0, 0); // camadas do .btpic têm o tamanho do documento: sem esticar
+    ctx.restore();
+  }
+  return c.toDataURL('image/png');
+}
+
 window.openGalleryImportModal = async function () {
   if (window.loadLoreUniverses && (!window.loreListUniverses || !loreListUniverses().length)) {
     await loadLoreUniverses().catch(() => {});
@@ -3497,22 +3617,14 @@ window.onGalleryImportFile = async function (input) {
       if (!data || !Array.isArray(data.layers)) throw new Error('Arquivo .btpic inválido.');
       const bw = Math.max(1, Number(data.w) || 256);
       const bh = Math.max(1, Number(data.h) || 256);
-      const c = document.createElement('canvas');
-      c.width = bw; c.height = bh;
-      const ctx = c.getContext('2d');
-      for (const l of data.layers) {
-        if (!l || !l.data_url || l.isGroup || l.isGuide3D || l.visible === false) continue;
-        await new Promise(res => {
-          const im = new Image();
-          im.onload = () => { ctx.drawImage(im, 0, 0, bw, bh); res(); };
-          im.onerror = res;
-          im.src = l.data_url;
-        });
-      }
-      dataUrl = c.toDataURL('image/png');
+      dataUrl = await composeBtpicPreview(data, bw, bh);
       btpicJson = txt;
       dims = `${bw}×${bh}px · ${data.layers.length} camada(s) (.btpic)`;
     } else if (ext === 'psd') {
+      // O servidor aceita até 60 MB por pedido; em base64 o arquivo cresce ~4/3.
+      if (file.size * 4 / 3 > 58 * 1024 * 1024) {
+        throw new Error(`PSD grande demais (${(file.size / 1048576).toFixed(1)} MB; máx. ~43 MB). Exporte uma versão achatada/menor.`);
+      }
       const buf = await file.arrayBuffer();
       const bytes = new Uint8Array(buf);
       let bin = '';
@@ -3597,3 +3709,70 @@ window.confirmGalleryImport = async function () {
     if (btn) btn.disabled = false;
   }
 };
+
+// Barras recolhíveis genéricas (propriedades do keyframe, timeline...): lembram o estado
+window.btToggleBar = function (id, btn, force) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  const col = typeof force === 'boolean' ? force : !el.classList.contains('bar-collapsed');
+  el.classList.toggle('bar-collapsed', col);
+  const b = btn || el.querySelector('.bt-bar-toggle');
+  if (b) b.textContent = (col ? '▸' : '▾') + b.textContent.replace(/^[▸▾]/, '');
+  try { localStorage.setItem('bt_bar_col_' + id, col ? '1' : '0'); } catch (e) { /* ok */ }
+  setTimeout(() => window.dispatchEvent(new Event('resize')), 20);
+};
+(function btRestoreBars() {
+  const go = () => document.querySelectorAll('.bt-bar-toggle').forEach(b => {
+    const m = /btToggleBar\('([^']+)'/.exec(b.getAttribute('onclick') || '');
+    let col = false;
+    try { col = m && localStorage.getItem('bt_bar_col_' + m[1]) === '1'; } catch (e) { /* ok */ }
+    if (col) window.btToggleBar(m[1], b, true);
+  });
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', go); else setTimeout(go, 0);
+})();
+
+// ================= ABRIR COM DUPLO CLIQUE (.btpic / .bt3d / .btvideo) =================
+// O lançador abre /?abrir=CÓDIGO; aqui buscamos o arquivo e abrimos no editor certo.
+(function btOpenLaunchFile() {
+  const HANDLERS = { image: 'edOpenBtpicFile', video: 'vidLoadProject', model3d: 'm3dLoadProject' };
+  const go = async () => {
+    const params = new URLSearchParams(location.search);
+    const tok = params.get('abrir');
+    if (!tok) return;
+    let d;
+    try {
+      const r = await fetch('/api/launch/file?t=' + encodeURIComponent(tok));
+      d = await r.json();
+      if (r.status === 401) { alert('Entre na sua conta e abra o arquivo de novo.'); return; }
+    } catch (e) { d = { ok: false, message: String(e) }; }
+    params.delete('abrir');
+    const q = params.toString();
+    history.replaceState(null, '', location.pathname + (q ? '?' + q : '') + location.hash);
+    if (!d || !d.ok) { alert('Não consegui abrir o arquivo: ' + ((d && d.message) || 'erro desconhecido')); return; }
+    const edBtn = document.querySelector('.tab-btn[data-tab="editors"]');
+    if (d.kind === 'doc') {   // .btdoc: o servidor abre o zip; Salvar grava de volta no mesmo arquivo
+      if (typeof switchTab === 'function') switchTab('editors', edBtn);
+      if (typeof switchEditorTab === 'function') switchEditorTab('doc');
+      for (let i = 0; i < 100 && typeof window.docLoadExternal !== 'function'; i++) await new Promise(res => setTimeout(res, 100));
+      const r = await fetch('/api/doc/open', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: d.name, data: 'data:application/zip;base64,' + d.data_b64 }) }).then(x => x.json()).catch(e => ({ ok: false, message: String(e) }));
+      if (!r.ok) { alert('Não consegui abrir o documento: ' + (r.message || '')); return; }
+      r.path = d.path;
+      window.docLoadExternal(r);
+      document.title = d.name + ' — BiazziTech Studio';
+      return;
+    }
+    const fn = HANDLERS[d.kind];
+    if (!fn) return;
+    if (typeof switchTab === 'function') switchTab('editors', edBtn);
+    if (typeof switchEditorTab === 'function') switchEditorTab(d.kind);
+    for (let i = 0; i < 100 && typeof window[fn] !== 'function'; i++) await new Promise(res => setTimeout(res, 100));
+    await new Promise(res => setTimeout(res, 250));   // deixa o editor terminar de montar
+    if (typeof window[fn] !== 'function') { alert('O editor deste arquivo não carregou.'); return; }
+    const file = new File([d.text], d.name, { type: 'application/json' });
+    window[fn]({ files: [file], value: '' });
+    document.title = d.name + ' — BiazziTech Studio';
+  };
+  if (document.readyState === 'complete') setTimeout(go, 300);
+  else window.addEventListener('load', () => setTimeout(go, 300));
+})();

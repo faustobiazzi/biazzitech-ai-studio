@@ -37,6 +37,8 @@
     strokes: [], // { color, size, pts: [[x,y,z],...] }
     paintMode: 'strokes', // 'strokes' | 'uv'
     multiView: false,
+    singleView: 'free', // vista única: 'free' ou ângulo fixo (front, back, right, left, top, bottom, iso)
+    singleFreeCam: null,
     popups: new Map(),
     views: [
       { id: 'front', label: 'Frontal (Frente)', altLabel: 'Frontal (Costas)', flipped: false, yaw: 0, pitch: 0, dist: 4.2, closed: false, refUrl: '', refOp: 0.45 },
@@ -111,19 +113,29 @@ return base;`,
     return t > 0.05 ? t : null;
   }
 
-  function pickSurface(sx, sy, wOpt, hOpt, camObj) {
+  function pickSurface(sx, sy, wOpt, hOpt, camObj, onlySelected) {
     const vp = $('m3d-viewport');
     if (!vp && !wOpt) return null;
     const w = wOpt || vp.clientWidth || 640, h = hOpt || vp.clientHeight || 480;
     const { orig, dir } = screenRay(sx, sy, w, h, camObj);
     const V = getDeformedVerts();
     let bestT = Infinity, bestFace = -1;
-    for (let i = 0; i < st.mesh.faces.length; i++) {
+    const testFace = (i) => {
       const [ia, ib, ic] = st.mesh.faces[i];
       const fn = vCross(vSub(V[ib], V[ia]), vSub(V[ic], V[ia]));
-      if (vDot(fn, dir) >= 0) continue;
+      if (vDot(fn, dir) >= 0) return;
       const t = rayTriangle(orig, dir, V[ia], V[ib], V[ic]);
       if (t !== null && t < bestT) { bestT = t; bestFace = i; }
+    };
+    if (onlySelected) {
+      if (!st.selectedObjIds || !st.selectedObjIds.length) return null;
+      const sel = new Set(st.selectedObjIds);
+      for (const o of st.objects) {
+        if (!sel.has(o.id)) continue;
+        for (let i = o.faceStart; i < o.faceStart + o.faceCount; i++) testFace(i);
+      }
+    } else {
+      for (let i = 0; i < st.mesh.faces.length; i++) testFace(i);
     }
     if (bestFace < 0) return null;
     const pt = vAdd(orig, vScale(dir, bestT));
@@ -557,16 +569,15 @@ return base;`,
     m3dRender();
   }
 
-  window.m3dSubdivide = function () {
-    if (st.mesh.faces.length > 24000) {
-      if (window.setStatus) setStatus('Limite de subdivisão atingido (24k+ faces) para manter fluidez.');
-      return;
-    }
-    const verts = st.mesh.verts.map(v => [...v]);
+  // Subdivide os triângulos de UMA malha (cada face vira 4). verts/faces locais.
+  function subdivideMesh(verts0, faces0) {
+    const verts = verts0.map(v => [...v]);
     const edgeMap = new Map();
+    const n = verts0.length + 1;
     const mid = (i, j) => {
-      const k = i < j ? `${i}_${j}` : `${j}_${i}`;
-      if (edgeMap.has(k)) return edgeMap.get(k);
+      const k = i < j ? i * n + j : j * n + i;
+      const got = edgeMap.get(k);
+      if (got !== undefined) return got;
       const a = verts[i], b = verts[j];
       const idx = verts.length;
       verts.push([(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, (a[2] + b[2]) * 0.5]);
@@ -574,11 +585,23 @@ return base;`,
       return idx;
     };
     const faces = [];
-    for (const [a, b, c] of st.mesh.faces) {
+    for (const [a, b, c] of faces0) {
       const ab = mid(a, b), bc = mid(b, c), ca = mid(c, a);
       faces.push([a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]);
     }
-    setMesh({ verts, faces }, true);
+    return { verts, faces };
+  }
+
+  // +Polígonos: subdivide cada objeto (mantém objetos/cores) e entra no histórico (Ctrl+Z / Ctrl+Y).
+  window.m3dSubdivide = async function () {
+    if (!st.mesh.faces.length) return;
+    if (st.mesh.faces.length > 24000) {
+      if (window.setStatus) setStatus('Limite de subdivisão atingido (24k+ faces) para manter fluidez.');
+      return;
+    }
+    const total = st.mesh.faces.length;
+    const out = await remeshPerObject('Aumentando polígonos', async (vs, fs) => subdivideMesh(vs, fs));
+    if (out && window.setStatus) setStatus(`Polígonos aumentados: ${total.toLocaleString('pt-BR')} → ${out.faces.toLocaleString('pt-BR')} faces (Ctrl+Z desfaz).`);
   };
 
   // ---------------- Rig / Juntas & Preview ----------------
@@ -868,6 +891,7 @@ return base;`,
   window.m3dRender = function () {
     const vp = $('m3d-viewport');
     if (!vp) return;
+    syncSingleViewSelect();
     // Renderiza janelas destacadas (popups) abertas
     st.popups.forEach((pop, id) => {
       if (!pop.win || pop.win.closed) { st.popups.delete(id); return; }
@@ -906,6 +930,8 @@ return base;`,
 
   // ---------------- Escultura & Undo Delta ----------------
   function applyBrushAt(hitPt, hitNorm, tool, rad, str, deltaVec, shiftDown, strokeMap) {
+    const vertIds = getSelectedVertIndices();
+    if (!vertIds.length) return;
     const sym = !!$('m3d-sym')?.checked;
     const centers = sym && Math.abs(hitPt[0]) > 0.02 ? [[hitPt, deltaVec], [[-hitPt[0], hitPt[1], hitPt[2]], deltaVec ? [-deltaVec[0], deltaVec[1], deltaVec[2]] : null]] : [[hitPt, deltaVec]];
     const V = st.mesh.verts;
@@ -913,12 +939,12 @@ return base;`,
       let planeD = 0;
       if (tool === 'flatten') {
         let cnt = 0, sum = 0;
-        for (let i = 0; i < V.length; i++) {
+        for (const i of vertIds) {
           if (Math.hypot(V[i][0] - cpt[0], V[i][1] - cpt[1], V[i][2] - cpt[2]) <= rad) { sum += vDot(vSub(V[i], cpt), hitNorm); cnt++; }
         }
         planeD = cnt ? sum / cnt : 0;
       }
-      for (let i = 0; i < V.length; i++) {
+      for (const i of vertIds) {
         const d = Math.hypot(V[i][0] - cpt[0], V[i][1] - cpt[1], V[i][2] - cpt[2]);
         if (d > rad) continue;
         const fall = 0.5 * (1 + Math.cos(Math.PI * (d / rad)));
@@ -1044,7 +1070,12 @@ return base;`,
         return;
       }
       if (e.button !== 0) return;
-      const hit = pickSurface(sx, sy, w, h, cam);
+      const onlySelTool = st.tool === 'paint' || st.tool === 'grab' || st.tool === 'inflate' || st.tool === 'smooth' || st.tool === 'flatten';
+      if (onlySelTool && (!st.selectedObjIds || !st.selectedObjIds.length)) {
+        if (window.setStatus) setStatus('Selecione um objeto primeiro para usar esta ferramenta.');
+        return;
+      }
+      const hit = pickSurface(sx, sy, w, h, cam, onlySelTool);
       if (st.tool === 'select') {
         if (!hit) {
           if (isOrbitAllowed()) st.drag = { mode: 'orbit', cam, sx: e.clientX, sy: e.clientY, yaw: cam.yaw, pitch: cam.pitch };
@@ -1108,6 +1139,26 @@ return base;`,
         }
         if (pMode === 'uv') {
           if (st.engine !== 'webgl2' && !st.multiView) m3dSetEngine('webgl2', true);
+          if (($('m3d-paint-tip')?.value || '') === 'clone' && hit.bary) {
+            const p0 = uvPxFromHit(hit);
+            if (e.altKey || st.clonePickNext) {
+              st.cloneSrc = { x: p0.x, y: p0.y };
+              st.cloneOffset = null;
+              st.clonePickNext = false;
+              if (window.setStatus) setStatus('🎯 Origem do carimbo marcada na textura. Agora pinte onde quer a cópia.');
+              return;
+            }
+            if (!st.cloneSrc) {
+              if (window.setStatus) setStatus('🎯 Primeiro marque a origem: Alt+clique no modelo (ou botão "🎯 Origem" e um clique).');
+              return;
+            }
+            if (!st.cloneOffset) st.cloneOffset = { x: st.cloneSrc.x - p0.x, y: st.cloneSrc.y - p0.y };
+            const snap = document.createElement('canvas');
+            snap.width = p0.tc.width; snap.height = p0.tc.height;
+            snap.getContext('2d').drawImage(p0.tc, 0, 0);
+            st.cloneJob = { src: snap, ox: st.cloneOffset.x, oy: st.cloneOffset.y };
+          }
+          st.brushStroke = window.BtBrush ? window.BtBrush.newStroke() : null;
           paintUVAt(hit, false);
           st.drag = { mode: 'paint', cam, w, h, erase: false, pMode: 'uv', paintSnap };
         } else {
@@ -1136,7 +1187,8 @@ return base;`,
         const sym = !!$('m3d-sym')?.checked;
         const rad = parseFloat($('m3d-rad')?.value || '0.45');
         const sel = [];
-        st.mesh.verts.forEach((v, idx) => {
+        for (const idx of getSelectedVertIndices()) {
+          const v = st.mesh.verts[idx];
           const d = Math.hypot(v[0] - hit.pt[0], v[1] - hit.pt[1], v[2] - hit.pt[2]);
           if (d <= rad) sel.push({ idx, w: 0.5 * (1 + Math.cos(Math.PI * (d / rad))), sx: 1 });
           else if (sym) {
@@ -1144,7 +1196,7 @@ return base;`,
             if (ds <= rad) sel.push({ idx, w: 0.5 * (1 + Math.cos(Math.PI * (ds / rad))), sx: -1 });
           }
           if (sel.length && sel[sel.length - 1].idx === idx) strokeMap.set(idx, [...v]);
-        });
+        }
         st.drag = { mode: 'grab', cam, w, h, sx: e.clientX, sy: e.clientY, depth: hit.dist, sel, strokeMap };
       } else {
         const rad = parseFloat($('m3d-rad')?.value || '0.45'), str = parseFloat($('m3d-str')?.value || '0.35');
@@ -1160,7 +1212,8 @@ return base;`,
       const w = r.width || 300, h = r.height || 200;
       const cam = getCam();
       if (!st.drag) {
-        st.hoverHit = st.tool === 'orbit' ? null : pickSurface(sx, sy, w, h, cam);
+        const onlySelHover = st.tool === 'paint' || st.tool === 'grab' || st.tool === 'inflate' || st.tool === 'smooth' || st.tool === 'flatten';
+        st.hoverHit = st.tool === 'orbit' ? null : pickSurface(sx, sy, w, h, cam, onlySelHover);
         m3dRender();
         return;
       }
@@ -1230,7 +1283,7 @@ return base;`,
         rebuildTopology();
         m3dRender();
       } else if (st.drag.mode === 'paint') {
-        const hit = pickSurface(sx, sy, st.drag.w, st.drag.h, st.drag.cam);
+        const hit = pickSurface(sx, sy, st.drag.w, st.drag.h, st.drag.cam, true);
         if (hit) {
           if (st.drag.pMode === 'uv') {
             paintUVAt(hit, st.drag.erase);
@@ -1253,7 +1306,7 @@ return base;`,
           m3dRender();
         }
       } else if (st.drag.mode === 'sculpt') {
-        const hit = pickSurface(sx, sy, w, h, st.drag.cam);
+        const hit = pickSurface(sx, sy, w, h, st.drag.cam, true);
         if (hit) {
           const rad = parseFloat($('m3d-rad')?.value || '0.45'), str = parseFloat($('m3d-str')?.value || '0.35');
           applyBrushAt(hit.pt, hit.normal, st.tool, rad, str, null, !!(st.invertTool ^ e.shiftKey), st.drag.strokeMap);
@@ -1268,6 +1321,8 @@ return base;`,
       if (drag && drag.strokeMap) pushDeltaStroke(drag.strokeMap);
       if (drag && drag.paintSnap) pushUndoSnapshot(drag.paintSnap);
       st.drag = null;
+      st.cloneJob = null;
+      st.brushStroke = null;
       if (drag && drag.mode === 'moveObj') syncObjectsUI();
       if (e && e.type === 'pointerup' && drag && drag.rightClick && !drag.moved) {
         const jHit = pickJoint(drag.localX, drag.localY, drag.w, drag.h, drag.cam, 14);
@@ -1464,6 +1519,9 @@ return base;`,
       } else if ((e.ctrlKey && e.key.toLowerCase() === 'y') || (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'z')) {
         e.preventDefault();
         window.m3dRedo();
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && st.selectedObjIds && st.selectedObjIds.length) {
+        e.preventDefault();
+        window.m3dDeleteSelectedObj();
       }
     });
   }
@@ -2223,15 +2281,36 @@ return base;`,
     a.click();
   }
 
+  // Roda uma exportação/salvamento mostrando a barra antes (o trabalho é síncrono e pode demorar).
+  async function withM3dJob(title, detail, fn) {
+    const job = progressJob(title, detail);
+    await new Promise(r => setTimeout(r, 0));
+    try {
+      fn();
+      job.done('Arquivo gerado — confira os downloads');
+    } catch (e) {
+      job.fail((e && e.message) || String(e));
+      alert(title + ' falhou: ' + ((e && e.message) || e));
+    }
+  }
+
   window.m3dExportObj = function () {
+    return withM3dJob('Exportando .OBJ', `${st.mesh.faces.length.toLocaleString('pt-BR')} faces…`, exportObjNow);
+  };
+
+  function exportObjNow() {
     const V = getDeformedVerts();
     const lines = ['# BiazziTech Studio 3D'];
     V.forEach(v => lines.push(`v ${v[0].toFixed(4)} ${v[1].toFixed(4)} ${v[2].toFixed(4)}`));
     st.mesh.faces.forEach(f => lines.push(`f ${f[0] + 1} ${f[1] + 1} ${f[2] + 1}`));
     dlText('modelo.obj', lines.join('\n'));
-  };
+  }
 
   window.m3dExportStl = function () {
+    return withM3dJob('Exportando .STL', `${st.mesh.faces.length.toLocaleString('pt-BR')} faces…`, exportStlNow);
+  };
+
+  function exportStlNow() {
     const V = getDeformedVerts();
     const lines = ['solid biazzitech'];
     st.mesh.faces.forEach(([ia, ib, ic]) => {
@@ -2245,52 +2324,54 @@ return base;`,
     });
     lines.push('endsolid biazzitech');
     dlText('modelo.stl', lines.join('\n'));
-  };
+  }
 
-  function paintUVAt(hit, erase) {
-    if (!hit || !hit.bary) return;
+  function uvPxFromHit(hit) {
     const tc = ensureTexCanvas();
-    const ctx = tc.getContext('2d');
     const [ia, ib, ic] = st.mesh.faces[hit.faceIdx];
     const ua = st.uvs[ia] || [0, 0], ub = st.uvs[ib] || [0, 0], uc = st.uvs[ic] || [0, 0];
     const [b0, b1, b2] = hit.bary;
     const u = Math.max(0, Math.min(1, ua[0] * b0 + ub[0] * b1 + uc[0] * b2));
     const v = Math.max(0, Math.min(1, ua[1] * b0 + ub[1] * b1 + uc[1] * b2));
+    return { tc, u, v, x: u * tc.width, y: v * tc.height };
+  }
+
+  // Pintura na textura UV: o toque vem do motor compartilhado (ui/brush_engine.js).
+  function paintUVAt(hit, erase) {
+    if (!hit || !hit.bary) return;
+    if (!window.BtBrush) { if (window.setStatus) setStatus('⚠ ui/brush_engine.js não carregou — reinicie o Studio e recarregue a página (Ctrl+F5).'); return; }
+    const { tc, u, v, x, y } = uvPxFromHit(hit);
+    const ctx = tc.getContext('2d');
     const rPx = Math.max(2, Math.round((parseFloat($('m3d-paint-size')?.value || '4')) * 2.5));
     const op = Math.max(0.1, Math.min(1, (parseFloat($('m3d-paint-op')?.value || '100')) / 100));
     const tip = $('m3d-paint-tip')?.value || 'round';
     const col = $('m3d-paint-col')?.value || '#111111';
-    const stamp = (uu, vv) => {
-      const px = uu * tc.width, py = vv * tc.height;
-      ctx.save();
-      ctx.globalAlpha = op;
-      if (erase) ctx.globalCompositeOperation = 'destination-out';
-      if (tip === 'square') {
-        ctx.fillStyle = col;
-        ctx.fillRect(px - rPx, py - rPx, rPx * 2, rPx * 2);
-      } else if (tip === 'soft' && !erase) {
-        const gr = ctx.createRadialGradient(px, py, 0, px, py, rPx);
-        gr.addColorStop(0, col);
-        gr.addColorStop(1, 'rgba(0,0,0,0)');
-        ctx.fillStyle = gr;
-        ctx.beginPath();
-        ctx.arc(px, py, rPx, 0, Math.PI * 2);
-        ctx.fill();
-      } else {
-        ctx.fillStyle = col;
-        ctx.beginPath();
-        ctx.arc(px, py, rPx, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.restore();
+    const isClone = tip === 'clone' && !erase;
+    if (isClone && !st.cloneJob) return;
+    const o = {
+      size: rPx * 2, color: col, opacity: op, erase: !!erase, pixel: false,
+      shape: tip === 'custom' ? 'tip' : tip === 'clone' ? 'soft' : tip,
+      clone: isClone ? st.cloneJob : null,
+      stroke: st.brushStroke || null,
     };
-    stamp(u, v);
+    if (!window.BtBrush.gate(st.brushStroke, x, y, o)) return;
+    window.BtBrush.stamp(ctx, x, y, o);
     if ($('m3d-sym')?.checked) {
       const symU = (1.5 - u) % 1;
-      stamp(symU < 0 ? symU + 1 : symU, v);
+      window.BtBrush.stamp(ctx, (symU < 0 ? symU + 1 : symU) * tc.width, v * tc.height, o);
     }
     st.texDirty = true;
   }
+
+  window.m3dOpenBrushLibrary = function () {
+    if (!window.BtBrush) { alert('ui/brush_engine.js não carregou. Reinicie o Studio e recarregue a página (Ctrl+F5).'); return; }
+    window.BtBrush.openLibrary({ onPick: t => { if ($('m3d-paint-tip')) $('m3d-paint-tip').value = 'custom'; if (window.setStatus) setStatus(`🖌 Ponta "${t.name}" em uso na pintura 3D (Textura UV).`); } });
+  };
+  window.m3dCloneSetSourceMode = function () {
+    st.clonePickNext = true;
+    if ($('m3d-paint-tip')) $('m3d-paint-tip').value = 'clone';
+    if (window.setStatus) setStatus('🎯 Clique no modelo para marcar a ORIGEM do carimbo (no computador também dá Alt+clique).');
+  };
 
   window.m3dPickPaintColor = function (hex) {
     const inp = $('m3d-paint-col');
@@ -2324,23 +2405,72 @@ return base;`,
   };
 
   window.m3dSaveProject = function () {
-    dlText('modelo.bt3d', JSON.stringify({
+    return withM3dJob('Salvando projeto .bt3d', `${st.mesh.faces.length.toLocaleString('pt-BR')} faces, ${st.objects.length} objeto(s)…`, () => dlText('modelo.bt3d', JSON.stringify({
       mesh: st.mesh,
       objects: st.objects,
       joints: st.joints,
       code: st.code,
       strokes: st.strokes,
       texDataUrl: st.texCanvas ? st.texCanvas.toDataURL('image/png') : ''
-    }), 'application/json');
+    }), 'application/json'));
+  };
+
+  window.m3dSaveAsModel = async function () {
+    if (!st.mesh || !st.mesh.verts.length || !st.mesh.faces.length) {
+      alert('A cena 3D está vazia. Adicione ou importe um objeto antes de salvar como modelo.');
+      return;
+    }
+    const defName = (st.objects[0] && st.objects[0].name) ? st.objects[0].name : 'Meu Modelo';
+    const rawName = prompt('Nome do novo Modelo 3D:', defName);
+    if (!rawName || !rawName.trim()) return;
+    const name = rawName.trim();
+    const slug = (name.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'modelo_' + Date.now());
+    const filename = slug + '.json';
+    const defCol = (st.objects[0] && st.objects[0].color) || ($('m3d-obj-col')?.value) || '#cbd5e1';
+    const modelJson = {
+      id: slug,
+      name,
+      type: 'bust',
+      smooth: true,
+      defaultColor: defCol,
+      vertices: st.mesh.verts.map(v => [Number(v[0].toFixed(4)), Number(v[1].toFixed(4)), Number(v[2].toFixed(4))]),
+      faces: st.mesh.faces.map(f => [f[0], f[1], f[2]]),
+      bt3d: {
+        objects: st.objects,
+        joints: st.joints,
+        code: st.code,
+        strokes: st.strokes,
+      },
+    };
+    try {
+      const r = await fetch('/api/guide3d/save', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filename, data: modelJson }),
+      });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || !d.ok) throw new Error(d.message || ('HTTP ' + r.status));
+      if (window.EdGuide3DModels && window.EdGuide3DModels.loadFromServer) {
+        await window.EdGuide3DModels.loadFromServer(true);
+      }
+      renderModelsLibrary();
+      if (window.setStatus) setStatus(`🧩 Modelo "${name}" salvo em ${d.dir || 'models3d'} e atualizado na biblioteca!`);
+    } catch (e) {
+      alert('Não deu para salvar o modelo: ' + e.message);
+    }
   };
 
   window.m3dLoadProject = function (input) {
     const f = input.files && input.files[0];
     if (!f) return;
     const r = new FileReader();
-    r.onload = () => {
+    r.onload = async () => {
+      const job = progressJob('Abrindo ' + f.name, 'Interpretando projeto…');
+      await new Promise(res => setTimeout(res, 0));
       try {
         const d = JSON.parse(r.result);
+        job.update(0.5, 'Montando a cena…');
+        await new Promise(res => setTimeout(res, 0));
         if (d.code && $('m3d-code')) { $('m3d-code').value = d.code; st.code = d.code; }
         st.joints = Array.isArray(d.joints) ? d.joints : [];
         st.strokes = Array.isArray(d.strokes) ? d.strokes : [];
@@ -2365,7 +2495,8 @@ return base;`,
           }
         }
         renderJointsList();
-      } catch (e) { alert('Arquivo .bt3d inválido.'); }
+        job.done(`${(st.mesh.faces || []).length.toLocaleString('pt-BR')} faces carregadas`);
+      } catch (e) { job.fail('Arquivo .bt3d inválido.'); alert('Arquivo .bt3d inválido.'); }
     };
     r.readAsText(f);
     input.value = '';
@@ -2387,7 +2518,7 @@ return base;`,
     return { verts: nv, faces };
   }
 
-  function parseOBJ(txt) {
+  function parseOBJRaw(txt) {
     const verts = [], faces = [];
     txt.split(/\r?\n/).forEach(line => {
       const s = line.trim();
@@ -2403,10 +2534,10 @@ return base;`,
         for (let i = 1; i + 1 < idx.length; i++) faces.push([idx[0], idx[i], idx[i + 1]]);
       }
     });
-    return normalizeImportedMesh(verts, faces);
+    return { verts, faces };
   }
 
-  function parseSTL(buf) {
+  function parseSTLRaw(buf) {
     const u8 = new Uint8Array(buf);
     const head = new TextDecoder().decode(u8.slice(0, Math.min(256, u8.length))).trimStart();
     const isAscii = head.startsWith('solid') && new TextDecoder().decode(u8.slice(0, Math.min(2048, u8.length))).includes('facet');
@@ -2416,7 +2547,9 @@ return base;`,
       const rx = /vertex\s+([-+0-9.eE]+)\s+([-+0-9.eE]+)\s+([-+0-9.eE]+)/g;
       let m;
       while ((m = rx.exec(txt)) !== null) {
-        rawVerts.push([parseFloat(m[1]) || 0, parseFloat(m[2]) || 0, parseFloat(m[3]) || 0]);
+        // mesma conversão Z-up -> Y-up do STL binário (antes o ASCII entrava deitado)
+        const x = parseFloat(m[1]) || 0, y = parseFloat(m[2]) || 0, z = parseFloat(m[3]) || 0;
+        rawVerts.push([x, z, -y]);
       }
       for (let i = 0; i + 2 < rawVerts.length; i += 3) rawFaces.push([i, i + 1, i + 2]);
     } else if (buf.byteLength >= 84) {
@@ -2435,39 +2568,314 @@ return base;`,
         rawFaces.push([base, base + 1, base + 2]);
       }
     }
-    const welded = weldMesh(rawVerts, rawFaces);
-    return normalizeImportedMesh(welded.verts, welded.faces);
+    return { verts: rawVerts, faces: rawFaces, ascii: isAscii };
   }
 
   window.m3dImportMeshFile = function (input) {
     const f = input.files && input.files[0];
     if (!f) return;
-    const ext = f.name.split('.').pop().toLowerCase();
-    const r = new FileReader();
-    r.onload = () => {
-      try {
-        const mesh = ext === 'obj' ? parseOBJ(r.result) : parseSTL(r.result);
-        if (!mesh.verts.length || !mesh.faces.length) {
-          alert('Nenhuma geometria válida encontrada no arquivo.');
-          return;
-        }
-        if ($('m3d-add-mode')?.checked && st.mesh.verts.length > 0) {
-          appendObjectToScene(mesh.verts, mesh.faces, f.name);
-        } else {
-          st.strokes = [];
-          st.joints = [];
-          setMesh(mesh, true, f.name);
-          renderJointsList();
-        }
-        if (window.setStatus) setStatus(`Importado ${f.name}: ${mesh.verts.length} vértices, ${mesh.faces.length} faces.`);
-      } catch (e) {
-        alert('Erro ao importar malha: ' + e.message);
-      }
-    };
-    if (ext === 'obj') r.readAsText(f);
-    else r.readAsArrayBuffer(f);
     input.value = '';
+    importMeshFlow(f).catch(e => alert('Erro ao importar malha: ' + ((e && e.message) || e)));
   };
+
+  // Acima disto a escultura, o Rig e a rotação começam a pesar no navegador.
+  const M3D_HEAVY_FACES = 60000;
+  const M3D_SUGGEST_FACES = 30000;
+
+  function progressJob(title, detail) {
+    if (window.btProgress) return window.btProgress.start(title, detail, { immediate: true });
+    return { update() { return this; }, detail() { return this; }, done() {}, fail() {} }; // sem barra: não quebra
+  }
+  const nextFrame = () => new Promise(r => setTimeout(r, 0));
+
+  async function importMeshFlow(file) {
+    const Mesh = window.BtMesh;
+    const ext = file.name.split('.').pop().toLowerCase();
+    const job = progressJob('Importando ' + file.name, 'Lendo arquivo (' + (Mesh ? Mesh.formatBytes(file.size) : file.size + ' B') + ')…');
+    let raw, st0, fmtLabel, parts = null, blendNotes = [];
+    try {
+      await nextFrame();
+      const data = ext === 'obj' ? await file.text() : await file.arrayBuffer();
+      job.update(0.25, ext === 'blend' ? 'Lendo o .blend no servidor (pode levar alguns segundos)…' : 'Interpretando geometria…');
+      await nextFrame();
+      if (ext === 'blend') {
+        const b = await readBlendViaServer(file, data);
+        raw = b.mesh; parts = b.parts; fmtLabel = b.label; blendNotes = b.notes;
+      } else if (ext === 'obj') {
+        raw = parseOBJRaw(data);
+        fmtLabel = 'OBJ (texto)';
+      } else {
+        const r = parseSTLRaw(data);
+        fmtLabel = r.ascii ? 'STL ASCII' : 'STL binário';
+        job.update(0.55, `Unindo vértices repetidos (${r.faces.length.toLocaleString('pt-BR')} triângulos)…`);
+        await nextFrame();
+        raw = weldMesh(r.verts, r.faces);
+      }
+      if (!raw.verts.length || !raw.faces.length) throw new Error('Nenhuma geometria válida encontrada no arquivo.');
+      job.update(0.85, 'Calculando dados do modelo…');
+      await nextFrame();
+      st0 = Mesh ? Mesh.stats(raw.verts, raw.faces) : { verts: raw.verts.length, faces: raw.faces.length };
+      job.done('Arquivo lido');
+    } catch (e) {
+      job.fail((e && e.message) || String(e));
+      throw e;
+    }
+
+    if (!Mesh && window.setStatus) setStatus('⚠ ui/mesh_tools.js não carregou: importando cru, sem tela de opções. Reinicie o Studio.');
+    const choice = Mesh ? await askMeshImportOptions(file, fmtLabel, st0) : { mode: 'raw' };
+    if (!choice) { if (window.setStatus) setStatus('Importação cancelada.'); return; }
+
+    let mesh = raw;
+    if (choice.mode === 'simplify' || choice.smooth > 0) {
+      const job2 = progressJob('Preparando ' + file.name, 'Iniciando…');
+      try {
+        if (choice.mode === 'simplify' && choice.target < mesh.faces.length) {
+          mesh = await Mesh.decimate(mesh.verts, mesh.faces, choice.target, {
+            onProgress: (p, t) => job2.update(p * (choice.smooth ? 0.6 : 0.95), t),
+          });
+        }
+        if (choice.smooth > 0) {
+          const base = choice.mode === 'simplify' ? 0.6 : 0;
+          mesh = await Mesh.smooth(mesh.verts, mesh.faces, choice.smooth, {
+            onProgress: (p, t) => job2.update(base + p * (0.95 - base), t),
+          });
+        }
+        job2.update(0.97, 'Montando no palco…');
+        await nextFrame();
+        job2.done(`${mesh.faces.length.toLocaleString('pt-BR')} faces`);
+      } catch (e) {
+        job2.fail((e && e.message) || String(e));
+        throw e;
+      }
+    }
+    const untouched = mesh === raw;
+    mesh = normalizeImportedMesh(mesh.verts, mesh.faces);
+    if (parts && parts.length && untouched) {
+      // .blend sem simplificar: cada objeto do Blender vira um objeto no palco (nome e cor do material)
+      const addMode = $('m3d-add-mode')?.checked && st.mesh.verts.length > 0;
+      if (!addMode) { st.strokes = []; st.joints = []; }
+      parts.forEach((pt, i) => {
+        const pv = mesh.verts.slice(pt.vStart, pt.vStart + pt.vCount);
+        const pf = mesh.faces.slice(pt.fStart, pt.fStart + pt.fCount).map(f => [f[0] - pt.vStart, f[1] - pt.vStart, f[2] - pt.vStart]);
+        const meta = pt.color ? { color: pt.color } : null;
+        if (i === 0 && !addMode) setMesh({ verts: pv, faces: pf }, true, pt.name, meta);
+        else appendObjectToScene(pv, pf, pt.name, null, meta);
+      });
+      if (!addMode) renderJointsList();
+    } else if ($('m3d-add-mode')?.checked && st.mesh.verts.length > 0) {
+      appendObjectToScene(mesh.verts, mesh.faces, file.name);
+    } else {
+      st.strokes = [];
+      st.joints = [];
+      setMesh(mesh, true, file.name);
+      renderJointsList();
+    }
+    const how = choice.mode === 'simplify' ? ' (simplificado)' : (choice.mode === 'raw' ? ' (cru)' : '');
+    if (window.setStatus) setStatus(`Importado ${file.name}${how}${choice.smooth ? ' + suavizado' : ''}: ${mesh.verts.length.toLocaleString('pt-BR')} vértices, ${mesh.faces.length.toLocaleString('pt-BR')} faces.` + (blendNotes.length ? ' ' + blendNotes.join(' ') : ''));
+  }
+
+  // .blend (Blender): o servidor converte (pelo Blender, se instalado, ou pelo leitor em Python)
+  // e devolve os objetos; aqui juntamos tudo numa malha, lembrando onde começa cada objeto.
+  async function readBlendViaServer(file, buf) {
+    const u8 = new Uint8Array(buf);
+    let bin = '';
+    for (let i = 0; i < u8.length; i += 0x8000) bin += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+    const resp = await fetch('/api/model3d/import-blend', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: file.name, data: 'data:application/octet-stream;base64,' + btoa(bin), engine: 'auto' }),
+    });
+    const d = await resp.json().catch(() => ({ ok: false, message: 'resposta inválida do servidor (HTTP ' + resp.status + ')' }));
+    if (!d.ok) throw new Error(d.message || 'Falha ao ler .blend');
+    const b = d.blend || {};
+    const verts = [], faces = [], parts = [];
+    const toHex = c => '#' + c.slice(0, 3).map(x => Math.round(Math.max(0, Math.min(1, +x || 0)) * 255).toString(16).padStart(2, '0')).join('');
+    for (const o of (b.objects || [])) {
+      if (!o.verts || !o.verts.length || !o.faces || !o.faces.length) continue;
+      const vStart = verts.length, fStart = faces.length;
+      for (const v of o.verts) verts.push([+v[0] || 0, +v[1] || 0, +v[2] || 0]);
+      for (const f of o.faces) if (f[0] < o.verts.length && f[1] < o.verts.length && f[2] < o.verts.length) faces.push([f[0] + vStart, f[1] + vStart, f[2] + vStart]);
+      parts.push({ name: o.name || 'Objeto', color: Array.isArray(o.color) ? toHex(o.color) : null, vStart, vCount: o.verts.length, fStart, fCount: faces.length - fStart });
+    }
+    const engine = b.engine === 'blender' ? 'via Blender' : 'leitor Python';
+    return {
+      mesh: { verts, faces }, parts,
+      label: `Blender ${b.version || '?'} · ${engine} · ${parts.length} objeto(s)`,
+      notes: b.notes || [],
+    };
+  }
+
+  // Tela com os dados do modelo e as opções de importação. Resolve com {mode, target, smooth} ou null.
+  function askMeshImportOptions(file, fmtLabel, s) {
+    return new Promise(resolve => {
+      const fmtN = n => Number(n).toLocaleString('pt-BR');
+      const heavy = s.faces > M3D_HEAVY_FACES;
+      const defTarget = Math.min(s.faces, heavy ? M3D_SUGGEST_FACES : Math.max(4, Math.round(s.faces / 2)));
+      const dims = s.size.map(v => (Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(2))).join(' × ');
+      const ov = document.createElement('div');
+      ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:2147482000;display:flex;align-items:center;justify-content:center;padding:14px';
+      ov.innerHTML = `
+<div role="dialog" aria-modal="true" style="background:var(--panel,#161b22);color:var(--text,#e6edf3);border:1px solid var(--border,#30363d);border-radius:12px;max-width:460px;width:100%;max-height:90vh;overflow:auto;padding:16px 18px;font-size:13px;box-shadow:0 12px 40px rgba(0,0,0,.5)">
+  <h3 style="margin:0 0 10px;font-size:15px;color:var(--accent,#58a6ff)">📥 Importar modelo 3D</h3>
+  <div data-k="name" style="font-weight:600;word-break:break-all;margin-bottom:8px"></div>
+  <table style="width:100%;border-collapse:collapse;font-size:12.5px;margin-bottom:10px">
+    <tr><td style="color:#8b949e;padding:2px 0">Formato</td><td data-k="fmt" style="text-align:right"></td></tr>
+    <tr><td style="color:#8b949e;padding:2px 0">Tamanho do arquivo</td><td data-k="bytes" style="text-align:right"></td></tr>
+    <tr><td style="color:#8b949e;padding:2px 0">Polígonos (triângulos)</td><td data-k="faces" style="text-align:right;font-weight:600"></td></tr>
+    <tr><td style="color:#8b949e;padding:2px 0">Vértices</td><td data-k="verts" style="text-align:right"></td></tr>
+    <tr><td style="color:#8b949e;padding:2px 0">Arestas</td><td data-k="edges" style="text-align:right"></td></tr>
+    <tr><td style="color:#8b949e;padding:2px 0">Malha</td><td data-k="closed" style="text-align:right"></td></tr>
+    <tr><td style="color:#8b949e;padding:2px 0">Dimensões originais (L × A × P)</td><td data-k="dims" style="text-align:right"></td></tr>
+  </table>
+  <div data-k="warn" style="display:none;background:rgba(210,153,34,.12);border:1px solid #d29922;color:#e3b341;border-radius:8px;padding:8px 10px;margin-bottom:10px;font-size:12.5px"></div>
+  <div style="display:flex;flex-direction:column;gap:8px">
+    <label style="display:flex;gap:8px;align-items:flex-start;cursor:pointer"><input type="radio" name="m3d-imp-mode" value="simplify"> <span><b>Simplificar</b> para <input data-k="target" type="number" min="4" step="1000" style="width:90px"> faces <span data-k="pct" style="color:#8b949e"></span><br><input data-k="slider" type="range" min="1" max="100" style="width:100%"></span></label>
+    <label style="display:flex;gap:8px;align-items:flex-start;cursor:pointer"><input type="radio" name="m3d-imp-mode" value="raw"> <span><b>Cru</b> — usar o modelo exatamente como está no arquivo</span></label>
+    <label style="display:flex;gap:8px;align-items:center;cursor:pointer;margin-top:2px"><input data-k="smooth" type="checkbox"> <span><b>Suavizar</b> a superfície (tira serrilhado/facetas) — passadas: <input data-k="smoothN" type="number" min="1" max="8" value="2" style="width:44px"></span></label>
+  </div>
+  <div data-k="est" style="color:#8b949e;font-size:12px;margin-top:8px"></div>
+  <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px">
+    <button class="mini-btn" data-k="cancel">Cancelar</button>
+    <button class="mini-btn on" data-k="ok" style="font-weight:600">Importar</button>
+  </div>
+</div>`;
+      const q = k => ov.querySelector(`[data-k="${k}"]`);
+      q('name').textContent = file.name;
+      q('fmt').textContent = fmtLabel;
+      q('bytes').textContent = window.BtMesh.formatBytes(file.size);
+      q('faces').textContent = fmtN(s.faces);
+      q('verts').textContent = fmtN(s.verts);
+      q('edges').textContent = fmtN(s.edges);
+      q('closed').textContent = s.closed ? 'Fechada ✔' : `Aberta (${fmtN(s.borderEdges)} arestas de borda)`;
+      q('dims').textContent = dims;
+      if (heavy) {
+        const w = q('warn');
+        w.style.display = '';
+        w.textContent = `⚠ Este modelo tem ${fmtN(s.faces)} polígonos — acima de ~${fmtN(M3D_HEAVY_FACES)}, esculpir, girar e usar o Rig ficam lentos. Recomendado: simplificar para ~${fmtN(M3D_SUGGEST_FACES)} e suavizar. Se precisar de todos os detalhes, escolha "Cru".`;
+      }
+      const radios = [...ov.querySelectorAll('input[name="m3d-imp-mode"]')];
+      const pick = v => radios.forEach(r => { r.checked = r.value === v; });
+      pick(heavy ? 'simplify' : 'raw');
+      q('smooth').checked = heavy;
+      const target = q('target'), slider = q('slider');
+      target.max = String(s.faces);
+      const setTarget = n => {
+        n = Math.max(4, Math.min(s.faces, Math.round(Number(n) || defTarget)));
+        target.value = String(n);
+        slider.value = String(Math.max(1, Math.round(n / s.faces * 100)));
+        q('pct').textContent = `(${Math.round(n / s.faces * 100)}% do original)`;
+        updEst();
+      };
+      const mode = () => (radios.find(r => r.checked) || {}).value || 'raw';
+      const updEst = () => {
+        const n = mode() === 'simplify' ? Number(target.value) : s.faces;
+        const sm = q('smooth').checked ? ` + suavização (${q('smoothN').value}×)` : '';
+        q('est').textContent = `Vai entrar no palco com ~${fmtN(n)} faces${sm}.` + (n > M3D_HEAVY_FACES ? ' ⚠ Ainda pesado para manipular.' : '');
+      };
+      target.oninput = () => { pick('simplify'); setTarget(target.value); };
+      slider.oninput = () => { pick('simplify'); setTarget(s.faces * Number(slider.value) / 100); };
+      radios.forEach(r => { r.onchange = updEst; });
+      q('smooth').onchange = updEst;
+      q('smoothN').oninput = updEst;
+      setTarget(defTarget);
+      const close = val => { document.removeEventListener('keydown', onKey, true); ov.remove(); resolve(val); };
+      const onKey = e => { if (e.key === 'Escape') { e.stopPropagation(); close(null); } };
+      document.addEventListener('keydown', onKey, true);
+      q('cancel').onclick = () => close(null);
+      ov.addEventListener('mousedown', e => { if (e.target === ov) close(null); });
+      q('ok').onclick = () => close({
+        mode: mode(),
+        target: Math.max(4, Math.min(s.faces, Number(target.value) || defTarget)),
+        smooth: q('smooth').checked ? Math.max(1, Math.min(8, parseInt(q('smoothN').value, 10) || 2)) : 0,
+      });
+      document.body.appendChild(ov);
+      setTimeout(() => q('ok').focus(), 0);
+    });
+  }
+
+  // −Polígonos: reduz ~50% das faces de cada objeto (mantém objetos, nomes e cores; Ctrl+Z desfaz).
+  // Avisa (em vez de não fazer nada) quando ui/mesh_tools.js não carregou — típico de painel
+  // atualizado com o servidor antigo ainda rodando.
+  function meshToolsMissing() {
+    const msg = 'As ferramentas de malha (ui/mesh_tools.js) não carregaram. Feche e abra o BiazziTech Studio '
+      + '(ou rode o update.ps1) e recarregue a página com Ctrl+F5.';
+    if (window.setStatus) setStatus('⚠ ' + msg);
+    alert(msg);
+  }
+
+  window.m3dReducePolys = async function () {
+    const Mesh = window.BtMesh;
+    if (!Mesh) { meshToolsMissing(); return; }
+    if (!st.mesh.faces.length) {
+      if (window.setStatus) setStatus('Não há malha no palco para reduzir.');
+      return;
+    }
+    if (st.mesh.faces.length <= 24) {
+      if (window.setStatus) setStatus('O modelo já está no mínimo de polígonos.');
+      return;
+    }
+    const total = st.mesh.faces.length;
+    const Mesh2 = Mesh;
+    const out = await remeshPerObject('Reduzindo polígonos', async (vs, fs, o, onProgress) => {
+      if (fs.length <= 12) return { verts: vs, faces: fs };
+      const r = await Mesh2.decimate(vs, fs, Math.ceil(fs.length / 2), { onProgress: (p, t) => onProgress(p, `${o.name || 'Modelo'}: ${t}`) });
+      return r.faces.length ? r : { verts: vs, faces: fs }; // não deixa o objeto sumir
+    });
+    if (out && window.setStatus) setStatus(`Polígonos reduzidos: ${total.toLocaleString('pt-BR')} → ${out.faces.toLocaleString('pt-BR')} faces (Ctrl+Z desfaz).`);
+  };
+
+  // Aplica fn(verts, faces, objeto, onProgress) em cada objeto da cena, remonta a malha mantendo
+  // nomes/cores/ids e registra UM passo de desfazer/refazer. Devolve {faces} ou null se falhar/ocupado.
+  let remeshBusy = false;
+  async function remeshPerObject(title, fn) {
+    if (remeshBusy) { if (window.setStatus) setStatus('Aguarde: ainda processando a malha…'); return null; }
+    remeshBusy = true;
+    const before = takeSceneSnapshot();
+    const total = st.mesh.faces.length;
+    const job = progressJob(title, `${total.toLocaleString('pt-BR')} faces…`);
+    try {
+      await nextFrame();
+      // Objetos precisam cobrir a malha inteira em faixas contíguas; se não cobrirem, processa tudo junto.
+      const covF = st.objects.reduce((a, o) => a + (o.faceCount || 0), 0);
+      const covV = st.objects.reduce((a, o) => a + (o.vertCount || 0), 0);
+      const perObject = st.objects.length > 0 && covF === total && covV === st.mesh.verts.length;
+      const objs = perObject ? st.objects : [{ id: null, name: 'Modelo', vertStart: 0, vertCount: st.mesh.verts.length, faceStart: 0, faceCount: total }];
+      const outV = [], outF = [], newObjs = [];
+      let doneFaces = 0;
+      for (const o of objs) {
+        const vs = st.mesh.verts.slice(o.vertStart, o.vertStart + o.vertCount);
+        const fs = st.mesh.faces.slice(o.faceStart, o.faceStart + o.faceCount).map(f => [f[0] - o.vertStart, f[1] - o.vertStart, f[2] - o.vertStart]);
+        const base = doneFaces;
+        const r = await fn(vs, fs, o, (p, t) => job.update((base + p * fs.length) / Math.max(1, total), t));
+        doneFaces += fs.length;
+        job.update(doneFaces / Math.max(1, total), `${o.name || 'Modelo'}: ${r.faces.length.toLocaleString('pt-BR')} faces`);
+        const vBase = outV.length, fBase = outF.length;
+        r.verts.forEach(v => outV.push(v));
+        r.faces.forEach(f => outF.push([f[0] + vBase, f[1] + vBase, f[2] + vBase]));
+        if (o.id) newObjs.push({ ...o, vertStart: vBase, vertCount: r.verts.length, faceStart: fBase, faceCount: r.faces.length, segs: null });
+      }
+      if (perObject) {
+        st.mesh = { verts: outV, faces: outF };
+        st.objects = newObjs;
+        st.uvs = computeAutoUVs(st.mesh.verts);
+        rebuildTopology();
+        syncObjectsUI();
+        syncHud();
+        m3dRender();
+      } else {
+        setMesh({ verts: outV, faces: outF }, false, (st.objects[0] && st.objects[0].name) || 'Modelo');
+      }
+      pushUndoSnapshot(before);
+      job.done(`${total.toLocaleString('pt-BR')} → ${outF.length.toLocaleString('pt-BR')} faces`);
+      return { faces: outF.length };
+    } catch (e) {
+      restoreSceneSnapshot(before);
+      job.fail((e && e.message) || String(e));
+      return null;
+    } finally {
+      remeshBusy = false;
+    }
+  }
 
   function buildMultiGrid() {
     const grid = $('m3d-multi-grid');
@@ -2605,6 +3013,49 @@ return base;`,
     win.addEventListener('resize', () => m3dRender());
     win.addEventListener('beforeunload', () => st.popups.delete(v.id));
     setTimeout(() => m3dRender(), 40);
+  }
+
+  // ---- Vista única: Livre (padrão) ou um ângulo fixo (frente, costas, lados, topo, baixo, iso) ----
+  const SINGLE_VIEW_PRESETS = {
+    front: { yaw: 0, pitch: 0 }, back: { yaw: 180, pitch: 0 },
+    right: { yaw: 90, pitch: 0 }, left: { yaw: -90, pitch: 0 },
+    top: { yaw: 0, pitch: 89 }, bottom: { yaw: 0, pitch: -89 },
+    iso: { yaw: 45, pitch: 32 },
+  };
+  // estado em st (e não em let) porque m3dRender pode rodar antes desta linha durante a carga
+  // st.singleView: 'free' | id do ângulo;  st.singleFreeCam: ângulo livre guardado ao ir para uma vista fixa
+
+  window.m3dSetSingleView = function (id) {
+    const sel = $('m3d-single-view');
+    if (id === 'free' || !SINGLE_VIEW_PRESETS[id]) {
+      if (st.singleView && st.singleView !== 'free' && st.singleFreeCam) {
+        st.cam.yaw = st.singleFreeCam.yaw;
+        st.cam.pitch = st.singleFreeCam.pitch;
+      }
+      st.singleView = 'free';
+      st.singleFreeCam = null;
+    } else {
+      if (!st.singleView || st.singleView === 'free') st.singleFreeCam = { yaw: st.cam.yaw, pitch: st.cam.pitch };
+      const p = SINGLE_VIEW_PRESETS[id];
+      st.cam.yaw = p.yaw;
+      st.cam.pitch = p.pitch;
+      st.singleView = id;
+    }
+    if (sel && sel.value !== st.singleView) sel.value = st.singleView;
+    if (sel) sel.blur(); // devolve o teclado (Ctrl+Z etc.) para o palco
+    m3dRender();
+  };
+
+  // Orbitou a partir de uma vista fixa? Volta o seletor para "Livre" (o ângulo atual fica).
+  function syncSingleViewSelect() {
+    if (!st.singleView || st.singleView === 'free') return;
+    const p = SINGLE_VIEW_PRESETS[st.singleView];
+    if (Math.abs(st.cam.yaw - p.yaw) > 0.01 || Math.abs(st.cam.pitch - p.pitch) > 0.01) {
+      st.singleView = 'free';
+      st.singleFreeCam = null;
+      const sel = $('m3d-single-view');
+      if (sel) sel.value = 'free';
+    }
   }
 
   window.m3dToggleMultiView = function () {

@@ -100,6 +100,146 @@ def save_sidecar_notes(doc_path, notes):
     return sp
 
 
+# ------------------------------------------------------------------ .btdoc
+# Projeto de documento do Studio: um .zip comum. Qualquer ferramenta de zip extrai o
+# documento.docx (Word/LibreOffice) e o documento.txt; a capa e a contracapa ficam como
+# projetos .btpic editáveis + .png prontos; as notas do Lore (antes no .studio.json) vão juntas.
+BTDOC_FORMAT = "biazzitech-doc"
+BTDOC_VERSION = 1
+BTDOC_MAX_MEMBER = 900 * 1024 * 1024
+_COVER_FILES = {"front": "capa", "back": "contracapa"}
+
+
+def _clean_notes(notes):
+    n = notes if isinstance(notes, dict) else {}
+    return {
+        "universe_id": n.get("universe_id") or "",
+        "work_id": n.get("work_id") or "",
+        "priority_refs": n.get("priority_refs") if isinstance(n.get("priority_refs"), list) else [],
+        "refs": n.get("refs") if isinstance(n.get("refs"), list) else [],
+    }
+
+
+def doc_plain_text(doc):
+    """Texto puro do documento (títulos, parágrafos e tabelas), para o documento.txt."""
+    out = []
+    for b in (doc or {}).get("blocks") or []:
+        t = b.get("type")
+        if t == "heading":
+            out.append((b.get("text") or "").strip())
+            out.append("")
+        elif t == "paragraph":
+            out.append("".join(r.get("text", "") for r in b.get("runs") or []))
+        elif t == "table":
+            for row in b.get("rows") or []:
+                out.append("\t".join(str(c if not isinstance(c, dict) else c.get("text", "")) for c in row))
+            out.append("")
+        elif t in ("pagebreak", "sectionbreak"):
+            out.append("\f")
+    return "\n".join(out).strip() + "\n"
+
+
+def _data_url_bytes(url):
+    m = re.match(r"^data:[^;,]*;base64,(.*)$", str(url or ""), re.S)
+    return base64.b64decode(m.group(1)) if m else b""
+
+
+def is_btdoc(raw):
+    if not raw or raw[:2] != b"PK":
+        return False
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as z:
+            if "manifest.json" not in z.namelist():
+                return False
+            return json.loads(z.read("manifest.json").decode("utf-8")).get("format") == BTDOC_FORMAT
+    except Exception:
+        return False
+
+
+def write_btdoc(doc, notes=None, covers=None, meta=None):
+    """Monta o .btdoc (bytes). covers = {"front": {"btpic": {...}, "png": "data:..."}, "back": ..., "options": {...}}."""
+    covers = covers if isinstance(covers, dict) else {}
+    meta = meta if isinstance(meta, dict) else {}
+    docx_bytes = write_docx(doc)
+    manifest = {
+        "format": BTDOC_FORMAT,
+        "version": BTDOC_VERSION,
+        "title": str(meta.get("title") or ""),
+        "app_version": str(meta.get("app_version") or ""),
+        "saved_at": time.time(),
+        "document": "documento.docx",
+        "text": "documento.txt",
+        "covers": {},
+        "cover_options": covers.get("options") if isinstance(covers.get("options"), dict) else {},
+        "editor": meta.get("editor") if isinstance(meta.get("editor"), dict) else {},
+    }
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("documento.docx", docx_bytes, compress_type=zipfile.ZIP_STORED)  # já é zip
+        z.writestr("documento.txt", doc_plain_text(doc).encode("utf-8"))
+        z.writestr("notas.json", json.dumps(_clean_notes(notes), ensure_ascii=False, indent=2).encode("utf-8"))
+        for key, base in _COVER_FILES.items():
+            c = covers.get(key)
+            if not isinstance(c, dict):
+                continue
+            entry = {}
+            bt = c.get("btpic")
+            if bt:
+                z.writestr(base + ".btpic", (bt if isinstance(bt, str) else json.dumps(bt)).encode("utf-8"))
+                entry["btpic"] = base + ".btpic"
+            png = _data_url_bytes(c.get("png"))
+            if png:
+                z.writestr(base + ".png", png, compress_type=zipfile.ZIP_STORED)
+                entry["png"] = base + ".png"
+            if entry:
+                manifest["covers"][key] = entry
+        z.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8"))
+    return buf.getvalue()
+
+
+def read_btdoc(raw):
+    """Abre um .btdoc: {"doc", "notes", "covers", "manifest"}."""
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        infos = {i.filename: i for i in z.infolist()}
+
+        def rd(name):
+            i = infos.get(name)
+            if i is None:
+                return None
+            if i.file_size > BTDOC_MAX_MEMBER:
+                raise ValueError("Parte grande demais no .btdoc: " + name)
+            return z.read(i)
+
+        mf = json.loads((rd("manifest.json") or b"{}").decode("utf-8"))
+        if mf.get("format") != BTDOC_FORMAT:
+            raise ValueError("Não é um projeto .btdoc do BiazziTech Studio.")
+        docx = rd(str(mf.get("document") or "documento.docx"))
+        if not docx:
+            raise ValueError("O .btdoc não tem o documento.docx.")
+        doc = read_docx(docx)
+        try:
+            notes = _clean_notes(json.loads((rd("notas.json") or b"{}").decode("utf-8")))
+        except ValueError:
+            notes = _clean_notes({})
+        covers = {"options": mf.get("cover_options") if isinstance(mf.get("cover_options"), dict) else {}}
+        for key, entry in (mf.get("covers") or {}).items():
+            if key not in _COVER_FILES or not isinstance(entry, dict):
+                continue
+            c = {}
+            bt = rd(str(entry.get("btpic") or ""))
+            if bt:
+                try:
+                    c["btpic"] = json.loads(bt.decode("utf-8"))
+                except ValueError:
+                    pass
+            png = rd(str(entry.get("png") or ""))
+            if png:
+                c["png"] = "data:image/png;base64," + base64.b64encode(png).decode("ascii")
+            if c:
+                covers[key] = c
+    return {"doc": doc, "notes": notes, "covers": covers, "manifest": mf}
+
+
 # ---------------------------------------------------------------- Leitura .DOCX
 
 def _qn(ns, tag):
@@ -118,6 +258,32 @@ def _iter_runs_direct(el):
             choice = ch.find(_qn(MC_NS, "Choice"))
             if choice is not None:
                 yield from _iter_runs_direct(choice)
+
+
+_ANCHOR_INSTR = re.compile(r'HYPERLINK\s+\\l\s+"?([^"\s]+)"?|PAGEREF\s+([^\s\\]+)')
+
+
+def _p_anchor(p_el):
+    """Destino interno de um parágrafo-link (item de sumário): w:hyperlink w:anchor ou campo
+    HYPERLINK \\l "_Toc…" / PAGEREF _Toc… (é assim que o Word grava o sumário)."""
+    for h in p_el.iter(_qn(W_NS, "hyperlink")):
+        a = h.get(_qn(W_NS, "anchor"))
+        if a:
+            return a
+    instr = " ".join(t.text or "" for t in p_el.iter(_qn(W_NS, "instrText")))
+    for fs in p_el.iter(_qn(W_NS, "fldSimple")):
+        instr += " " + (fs.get(_qn(W_NS, "instr")) or "")
+    m = _ANCHOR_INSTR.search(instr)
+    return (m.group(1) or m.group(2)) if m else ""
+
+
+def _p_bookmarks(p_el):
+    names = []
+    for b in p_el.iter(_qn(W_NS, "bookmarkStart")):
+        n = b.get(_qn(W_NS, "name")) or ""
+        if n and n != "_GoBack" and n not in names:
+            names.append(n)
+    return names[:8]
 
 
 def _rpr_flag(rpr, tag):
@@ -307,13 +473,36 @@ def read_docx(raw_bytes):
             for kind, p in _iter_body_items(body):
                 if kind == "tbl":
                     t_rows = []
+                    t_cells = {}
+                    t_border = {}
                     has_hdr = False
+                    _tpr = p.find(_qn(W_NS, "tblPr"))
+                    _tb = _tpr.find(_qn(W_NS, "tblBorders")) if _tpr is not None else None
+                    if _tb is not None:
+                        for _tag, _key in (("top", "top"), ("bottom", "bottom"), ("left", "left"), ("start", "left"),
+                                           ("right", "right"), ("end", "right"), ("insideH", "inner_h"), ("insideV", "inner_v")):
+                            _e = _tb.find(_qn(W_NS, _tag))
+                            if _e is None:
+                                continue
+                            _v = _e.get(_qn(W_NS, "val")) or "single"
+                            t_border[_key] = "none" if _v in ("nil", "none") else (_v if _v in _TBL_LINE_W else "single")
+                            _col = _e.get(_qn(W_NS, "color")) or ""
+                            if re.fullmatch(r"[0-9A-Fa-f]{6}", _col):
+                                t_border["inner_color" if _key.startswith("inner") else "color"] = "#" + _col.lower()
+                            _sz = _e.get(_qn(W_NS, "sz")) or ""
+                            if _sz.isdigit() and _key == "top":
+                                t_border["width"] = max(0.25, min(6.0, int(_sz) / 8))
                     for r_idx, tr in enumerate(p.findall(_qn(W_NS, "tr"))):
                         tr_pr = tr.find(_qn(W_NS, "trPr"))
                         if r_idx == 0 and tr_pr is not None and tr_pr.find(_qn(W_NS, "tblHeader")) is not None:
                             has_hdr = True
                         row_cells = []
                         for tc in tr.findall(_qn(W_NS, "tc")):
+                            _tcp = tc.find(_qn(W_NS, "tcPr"))
+                            _shd = _tcp.find(_qn(W_NS, "shd")) if _tcp is not None else None
+                            _fill = (_shd.get(_qn(W_NS, "fill")) or "") if _shd is not None else ""
+                            if re.fullmatch(r"[0-9A-Fa-f]{6}", _fill) and _fill.upper() != "FFFFFF":
+                                t_cells[f"{len(t_rows)},{len(row_cells)}"] = {"bg": "#" + _fill.lower()}
                             if r_idx == 0 and not has_hdr:
                                 tc_pr = tc.find(_qn(W_NS, "tcPr"))
                                 if tc_pr is not None and tc_pr.find(_qn(W_NS, "shd")) is not None:
@@ -325,7 +514,19 @@ def read_docx(raw_bytes):
                         if row_cells:
                             t_rows.append(row_cells)
                     if t_rows:
-                        blocks.append({"type": "table", "rows": t_rows, "header_row": has_hdr})
+                        t_blk = {"type": "table", "rows": t_rows, "header_row": has_hdr}
+                        if t_border:
+                            t_blk["border"] = t_border
+                        if has_hdr and t_rows:
+                            # fundo do cabeçalho vira header_bg (não fica repetido célula a célula)
+                            _h = {t_cells.get(f"0,{i}", {}).get("bg") for i in range(len(t_rows[0]))}
+                            if len(_h) == 1 and None not in _h:
+                                t_blk["header_bg"] = _h.pop()
+                                for i in range(len(t_rows[0])):
+                                    t_cells.pop(f"0,{i}", None)
+                        if t_cells:
+                            t_blk["cells"] = t_cells
+                        blocks.append(t_blk)
                     continue
 
                 ppr = p.find(_qn(W_NS, "pPr"))
@@ -495,16 +696,26 @@ def read_docx(raw_bytes):
                     else:
                         blocks.append({"type": "paragraph", "align": align, "runs": [{"text": ""}]})
                     continue
+                p_bms = _p_bookmarks(p)
                 if re.match(r"^(heading|t[ií]?tulo)\s*[123]", style_val):
                     m = re.search(r"([123])", style_val)
                     lvl = int(m.group(1)) if m else 1
-                    blocks.append({"type": "heading", "level": lvl, "align": align, "text": text})
+                    h_blk = {"type": "heading", "level": lvl, "align": align, "text": text}
+                    if p_bms:
+                        h_blk["bookmarks"] = p_bms
+                    blocks.append(h_blk)
                 elif re.match(r"^(sum[aá]?rio|toc)\s*[123]?", style_val):
                     m = re.search(r"([123])", style_val)
                     tlvl = int(m.group(1)) if m else 1
-                    blocks.append({"type": "paragraph", "align": align, "toc_level": tlvl, "runs": runs})
+                    t_blk = {"type": "paragraph", "align": align, "toc_level": tlvl, "runs": runs}
+                    anchor = _p_anchor(p)
+                    if anchor:
+                        t_blk["link_anchor"] = anchor
+                    blocks.append(t_blk)
                 elif text:
                     p_blk = {"type": "paragraph", "align": align, "runs": runs}
+                    if p_bms:
+                        p_blk["bookmarks"] = p_bms
                     if list_type:
                         p_blk["list_type"] = list_type
                     if indent:
@@ -540,6 +751,36 @@ def read_docx(raw_bytes):
 
 # ---------------------------------------------------------------- Escrita .DOCX
 
+_TBL_LINE_W = {"single": "single", "dashed": "dashed", "dotted": "dotted", "double": "double"}
+_TBL_BORDER_DEF = {"top": "single", "bottom": "single", "left": "single", "right": "single",
+                   "inner_h": "single", "inner_v": "single", "color": "#999999", "inner_color": "#999999", "width": 0.75}
+
+
+def _hex6(c, default="999999"):
+    c = str(c or "").strip().lstrip("#")
+    return c.upper() if re.fullmatch(r"[0-9A-Fa-f]{6}", c) else default
+
+
+def _tbl_border(blk):
+    b = dict(_TBL_BORDER_DEF)
+    b.update({k: v for k, v in (blk.get("border") or {}).items() if k in _TBL_BORDER_DEF})
+    try:
+        b["width"] = max(0.25, min(12.0, float(b["width"])))
+    except (TypeError, ValueError):
+        b["width"] = 0.75
+    return b
+
+
+def _tbl_fill(blk, cs, r_idx):
+    if cs.get("bg"):
+        return cs["bg"]
+    if blk.get("header_row") and r_idx == 0:
+        return blk["header_bg"] if "header_bg" in blk else "#efefef"
+    if blk.get("stripe") and (r_idx - (1 if blk.get("header_row") else 0)) % 2 == 1:
+        return blk["stripe"]
+    return ""
+
+
 def _xml_esc(s):
     return html.escape(str(s or ""), quote=True)
 
@@ -548,9 +789,24 @@ def _jc_val(align):
     return "both" if align == "justify" else (align if align in ("left", "center", "right") else "left")
 
 
+def _bookmark_xml(names, counter):
+    """(abre, fecha) de marcadores do Word; counter é uma lista [próximo id] compartilhada no documento."""
+    opens, closes = [], []
+    for n in (names or [])[:8]:
+        n = re.sub(r"[^\w.\-]", "", str(n or ""))[:40]
+        if not n:
+            continue
+        bid = counter[0]
+        counter[0] += 1
+        opens.append(f'<w:bookmarkStart w:id="{bid}" w:name="{n}"/>')
+        closes.append(f'<w:bookmarkEnd w:id="{bid}"/>')
+    return "".join(opens), "".join(reversed(closes))
+
+
 def write_docx(doc):
     """Gera bytes de um .docx válido a partir do modelo JSON (ignorando marcações de referência)."""
     blocks = doc.get("blocks") or []
+    bm_counter = [100]
     footnotes = doc.get("footnotes") or []
     def_font = (doc.get("font_family") or "Georgia").strip()
     def_size = max(8, min(72, int(doc.get("font_size") or 12)))
@@ -608,10 +864,11 @@ def write_docx(doc):
             lvl = max(1, min(3, int(blk.get("level") or 1)))
             sz_map = {1: 36, 2: 28, 3: 24}
             txt = _xml_esc(blk.get("text") or "")
+            bm_open, bm_close = _bookmark_xml(blk.get("bookmarks"), bm_counter)
             p_xmls.append(
-                f'<w:p><w:pPr><w:pStyle w:val="Heading{lvl}"/><w:jc w:val="{align}"/></w:pPr>'
+                f'<w:p><w:pPr><w:pStyle w:val="Heading{lvl}"/><w:jc w:val="{align}"/></w:pPr>{bm_open}'
                 f'<w:r><w:rPr><w:rFonts w:ascii="{_xml_esc(def_font)}" w:hAnsi="{_xml_esc(def_font)}"/><w:b/><w:sz w:val="{sz_map[lvl]}"/></w:rPr>'
-                f'<w:t xml:space="preserve">{txt}</w:t></w:r></w:p>'
+                f'<w:t xml:space="preserve">{txt}</w:t></w:r>{bm_close}</w:p>'
             )
             continue
 
@@ -659,10 +916,10 @@ def write_docx(doc):
                     f'relativeHeight="251658240" behindDoc="{behind_doc}" locked="0" layoutInCell="1" allowOverlap="1">'
                     f'<wp:simplePos x="0" y="0"/>{pos_h_xml}{pos_v_xml}'
                     f'<wp:extent cx="{cx}" cy="{cy}"/><wp:effectExtent l="0" t="0" r="0" b="0"/>'
-                    f'{wrap_xml}<wp:docPr id="{next_rid}" name="{mname}"/>{graphic_xml}</wp:anchor>'
+                    f'{wrap_xml}<wp:docPr id="{next_rid}" name="{mname}" descr="{_xml_esc(blk.get("alt") or "")}"/>{graphic_xml}</wp:anchor>'
                 )
             else:
-                drawing_inner = f'<wp:inline><wp:extent cx="{cx}" cy="{cy}"/><wp:docPr id="{next_rid}" name="{mname}"/>{graphic_xml}</wp:inline>'
+                drawing_inner = f'<wp:inline><wp:extent cx="{cx}" cy="{cy}"/><wp:docPr id="{next_rid}" name="{mname}" descr="{_xml_esc(blk.get("alt") or "")}"/>{graphic_xml}</wp:inline>'
             p_xmls.append(f'<w:p><w:pPr><w:jc w:val="{align}"/></w:pPr><w:r><w:drawing>{drawing_inner}</w:drawing></w:r></w:p>')
             continue
 
@@ -672,31 +929,60 @@ def write_docx(doc):
             has_hdr = bool(blk.get("header_row"))
             cur_pw_pt = max(psize) if cur_orient == "landscape" else min(psize)
             usable_twips = max(2000, (cur_pw_pt - 144) * 20)
-            col_w = max(360, usable_twips // ncols)
+            try:
+                wpct = max(20, min(100, int(blk.get("width_pct") or 100)))
+            except (TypeError, ValueError):
+                wpct = 100
+            tbl_twips = max(1000, usable_twips * wpct // 100)
+            col_w = max(360, tbl_twips // ncols)
             grid_xml = "".join(f'<w:gridCol w:w="{col_w}"/>' for _ in range(ncols))
+            bd = _tbl_border(blk)
+            cells = blk.get("cells") or {}
+            sz8 = max(2, min(96, int(round(bd["width"] * 8))))
+
+            def _bx(tag, st, col):
+                val = _TBL_LINE_W.get(st)
+                if not val:
+                    return f'<w:{tag} w:val="nil"/>'
+                return f'<w:{tag} w:val="{val}" w:sz="{sz8}" w:space="0" w:color="{_hex6(col)}"/>'
             tr_xmls = []
             for r_idx, row in enumerate(t_rows):
                 tc_xmls = []
-                shd_xml = '<w:shd w:val="clear" w:color="auto" w:fill="EFEFEF"/>' if (has_hdr and r_idx == 0) else ""
                 for c_idx in range(ncols):
+                    cs = cells.get(f"{r_idx},{c_idx}") or {}
                     cell_txt = _xml_esc(str(row[c_idx]) if c_idx < len(row) else "")
-                    b_xml = "<w:b/>" if (has_hdr and r_idx == 0) else ""
+                    fill = _tbl_fill(blk, cs, r_idx)
+                    shd_xml = f'<w:shd w:val="clear" w:color="auto" w:fill="{_hex6(fill, "FFFFFF")}"/>' if fill else ""
+                    va = {"middle": "center", "bottom": "bottom"}.get(cs.get("valign") or "")
+                    va_xml = f'<w:vAlign w:val="{va}"/>' if va else ""
+                    bold = cs["bold"] if "bold" in cs else (has_hdr and r_idx == 0)
+                    rpr = ("<w:b/>" if bold else "") + ("<w:i/>" if cs.get("italic") else "")
+                    if cs.get("color"):
+                        rpr += f'<w:color w:val="{_hex6(cs["color"], "000000")}"/>'
+                    jc_xml = f'<w:pPr><w:jc w:val="{_jc_val(cs["align"])}"/></w:pPr>' if cs.get("align") else ""
                     tc_xmls.append(
-                        f'<w:tc><w:tcPr><w:tcW w:w="{col_w}" w:type="dxa"/>{shd_xml}</w:tcPr>'
-                        f'<w:p><w:r><w:rPr>{b_xml}</w:rPr><w:t xml:space="preserve">{cell_txt}</w:t></w:r></w:p></w:tc>'
+                        f'<w:tc><w:tcPr><w:tcW w:w="{col_w}" w:type="dxa"/>{shd_xml}{va_xml}</w:tcPr>'
+                        f'<w:p>{jc_xml}<w:r><w:rPr>{rpr}</w:rPr><w:t xml:space="preserve">{cell_txt}</w:t></w:r></w:p></w:tc>'
                     )
                 tr_pr = "<w:trPr><w:tblHeader/></w:trPr>" if (has_hdr and r_idx == 0) else ""
                 tr_xmls.append(f'<w:tr>{tr_pr}{"".join(tc_xmls)}</w:tr>')
+            t_al = blk.get("tbl_align")
+            tjc = f'<w:jc w:val="{"center" if t_al == "center" else "right"}"/>' if t_al in ("center", "right") else ""
+            mar = ""
+            if blk.get("pad") is not None:
+                try:
+                    pt = max(0, min(40, int(blk.get("pad")))) * 15
+                    mar = (f'<w:tblCellMar><w:top w:w="{pt // 2}" w:type="dxa"/><w:left w:w="{pt + 30}" w:type="dxa"/>'
+                           f'<w:bottom w:w="{pt // 2}" w:type="dxa"/><w:right w:w="{pt + 30}" w:type="dxa"/></w:tblCellMar>')
+                except (TypeError, ValueError):
+                    mar = ""
             p_xmls.append(
-                f'<w:tbl><w:tblPr><w:tblW w:w="{usable_twips}" w:type="dxa"/>'
+                f'<w:tbl><w:tblPr><w:tblW w:w="{tbl_twips}" w:type="dxa"/>{tjc}'
                 f'<w:tblBorders>'
-                f'<w:top w:val="single" w:sz="4" w:space="0" w:color="999999"/>'
-                f'<w:left w:val="single" w:sz="4" w:space="0" w:color="999999"/>'
-                f'<w:bottom w:val="single" w:sz="4" w:space="0" w:color="999999"/>'
-                f'<w:right w:val="single" w:sz="4" w:space="0" w:color="999999"/>'
-                f'<w:insideH w:val="single" w:sz="4" w:space="0" w:color="CCCCCC"/>'
-                f'<w:insideV w:val="single" w:sz="4" w:space="0" w:color="CCCCCC"/>'
-                f'</w:tblBorders></w:tblPr><w:tblGrid>{grid_xml}</w:tblGrid>{"".join(tr_xmls)}</w:tbl>'
+                f'{_bx("top", bd["top"], bd["color"])}{_bx("left", bd["left"], bd["color"])}'
+                f'{_bx("bottom", bd["bottom"], bd["color"])}{_bx("right", bd["right"], bd["color"])}'
+                f'{_bx("insideH", bd["inner_h"], bd["inner_color"])}{_bx("insideV", bd["inner_v"], bd["inner_color"])}'
+                f'</w:tblBorders>{mar}</w:tblPr><w:tblGrid>{grid_xml}</w:tblGrid>{"".join(tr_xmls)}</w:tbl>'
             )
             continue
 
@@ -725,7 +1011,15 @@ def write_docx(doc):
                     r_xmls.append(f'<w:r>{rpr}<w:footnoteReference w:id="{fm.group(1)}"/></w:r>')
                 else:
                     r_xmls.append(f'<w:r>{rpr}<w:t xml:space="preserve">{_xml_esc(part)}</w:t></w:r>')
-        p_xmls.append(f'<w:p><w:pPr><w:jc w:val="{align}"/></w:pPr>{"".join(r_xmls)}</w:p>')
+        body_xml = "".join(r_xmls)
+        p_style = ""
+        if blk.get("toc_level"):
+            p_style = f'<w:pStyle w:val="TOC{max(1, min(3, int(blk.get("toc_level") or 1)))}"/>'
+            anchor = re.sub(r"[^\w.\-]", "", str(blk.get("link_anchor") or ""))[:40]
+            if anchor:
+                body_xml = f'<w:hyperlink w:anchor="{anchor}" w:history="1">{body_xml}</w:hyperlink>'
+        bm_open, bm_close = _bookmark_xml(blk.get("bookmarks"), bm_counter)
+        p_xmls.append(f'<w:p><w:pPr>{p_style}<w:jc w:val="{align}"/></w:pPr>{bm_open}{body_xml}{bm_close}</w:p>')
 
     doc_xml = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
@@ -820,7 +1114,8 @@ def write_docx(doc):
 # ---------------------------------------------------------------- Exportação PDF 1.4 pura
 
 def _pdf_esc(s):
-    b = str(s or "").encode("latin-1", "replace").decode("latin-1")
+    # WinAnsi (cp1252): mantém acentos, travessão, aspas curvas e reticências
+    b = str(s or "").encode("cp1252", "replace").decode("cp1252")
     return b.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
 
 
@@ -841,8 +1136,13 @@ def _wrap_text(text, max_chars):
     return out
 
 
-def export_pdf(doc):
-    """Gera um PDF 1.4 multi-página em Python puro (cabeçalho, rodapé, numeração, notas e sumário)."""
+def export_pdf(doc, opts=None):
+    """Gera um PDF 1.4 multi-página em Python puro (cabeçalho, rodapé, numeração, notas e sumário).
+
+    opts (todas opcionais): layout normal|booklet|nup2, sheet A4|A3|Letter|double, gutter_mm,
+    fold_marks, pages ("1-3,5"), compress none|fast|max, grayscale, bookmarks, open_two,
+    title/author/subject/keywords.
+    """
     base_pw, base_ph = PAGE_SIZES.get(doc.get("page_size") or "A4", PAGE_SIZES["A4"])
     cur_orient = (doc.get("page_orientation") or "portrait").lower()
     pw, ph = (base_ph, base_pw) if cur_orient == "landscape" else (base_pw, base_ph)
@@ -857,6 +1157,8 @@ def export_pdf(doc):
     pages = [[]]  # lista de linhas de comandos PDF por página
     page_dims = [(pw, ph)]
     y = ph - margin - 24
+    heading_marks = []  # (título, nível, índice da página, y) para os marcadores do PDF
+    pending_mark = None
 
     def new_page(orient_override=None):
         nonlocal y, pw, ph, usable_w, cur_orient
@@ -887,31 +1189,73 @@ def export_pdf(doc):
         elif btype == "heading":
             lvl = max(1, min(3, int(blk.get("level") or 1)))
             sz = {1: 18, 2: 15, 3: 13}[lvl]
+            if (blk.get("text") or "").strip():
+                pending_mark = ((blk.get("text") or "").strip()[:120], lvl)
             lines = [(ln, sz, True, align) for ln in _wrap_text(blk.get("text") or "", int(usable_w / (sz * 0.52)))]
         elif btype == "image":
             lines = [("[Imagem]", 10, False, align)]
         elif btype == "table":
             t_rows = blk.get("rows") or []
             ncols = max(1, max((len(r) for r in t_rows), default=1))
-            col_w = usable_w / ncols
+            try:
+                wpct = max(20, min(100, int(blk.get("width_pct") or 100)))
+            except (TypeError, ValueError):
+                wpct = 100
+            tbl_w = usable_w * wpct / 100
+            t_al = blk.get("tbl_align")
+            x0 = margin + ((usable_w - tbl_w) / 2 if t_al == "center" else (usable_w - tbl_w if t_al == "right" else 0))
+            col_w = tbl_w / ncols
             row_h = max(18, base_sz * 1.6)
             has_hdr = bool(blk.get("header_row"))
+            bd = _tbl_border(blk)
+            cells = blk.get("cells") or {}
+            n_rows = len(t_rows)
+            fsz = max(8, base_sz - 1)
+
+            def _rgb(hx):
+                h = _hex6(hx, "000000")
+                return " ".join(f"{int(h[i:i + 2], 16) / 255:.3f}" for i in (0, 2, 4))
+
+            def _draw_row(row, r_idx, top_y, first, last):
+                ops = pages[-1]
+                by = top_y - row_h
+                for c_idx in range(ncols):
+                    cs = cells.get(f"{r_idx},{c_idx}") or {}
+                    cx = x0 + c_idx * col_w
+                    fill = _tbl_fill(blk, cs, r_idx)
+                    if fill:
+                        ops.append(f"{_rgb(fill)} rg {cx:.1f} {by:.1f} {col_w:.1f} {row_h:.1f} re f 0 g")
+                    sides = (
+                        (bd["top"] if first else bd["inner_h"], bd["color"] if first else bd["inner_color"], cx, top_y, cx + col_w, top_y),
+                        (bd["bottom"] if last else bd["inner_h"], bd["color"] if last else bd["inner_color"], cx, by, cx + col_w, by),
+                        (bd["left"] if c_idx == 0 else bd["inner_v"], bd["color"] if c_idx == 0 else bd["inner_color"], cx, by, cx, top_y),
+                        (bd["right"] if c_idx == ncols - 1 else bd["inner_v"], bd["color"] if c_idx == ncols - 1 else bd["inner_color"], cx + col_w, by, cx + col_w, top_y),
+                    )
+                    for st, col, x1, y1, x2, y2 in sides:
+                        if st not in _TBL_LINE_W:
+                            continue
+                        dash = {"dashed": "[3 2] 0 d ", "dotted": "[1 1.5] 0 d "}.get(st, "")
+                        lw = bd["width"] * (1.6 if st == "double" else 1)
+                        ops.append(f"{lw:.2f} w {_rgb(col)} RG {dash}{x1:.1f} {y1:.1f} m {x2:.1f} {y2:.1f} l S [] 0 d 0 G")
+                    bold = cs["bold"] if "bold" in cs else (has_hdr and r_idx == 0)
+                    fref = "/F2" if bold else "/F1"
+                    ctxt = str(row[c_idx] if c_idx < len(row) else "")[:max(4, int(col_w / 5.5))]
+                    est = len(ctxt) * fsz * 0.5
+                    al = cs.get("align")
+                    tx = cx + (col_w - est) / 2 if al == "center" else (cx + col_w - est - 4 if al == "right" else cx + 4)
+                    color = f"{_rgb(cs['color'])} rg " if cs.get("color") else ""
+                    ops.append(f"{color}BT {fref} {fsz} Tf {max(cx + 2, tx):.1f} {by + 5:.1f} Td ({_pdf_esc(ctxt)}) Tj ET 0 g")
+
             for r_idx, row in enumerate(t_rows):
+                first_on_page = r_idx == 0
                 if y - row_h < margin + 36:
                     new_page()
+                    first_on_page = True
                     if has_hdr and r_idx > 0 and t_rows:
-                        for c_idx in range(ncols):
-                            cx = margin + c_idx * col_w
-                            pages[-1].append(f"0.5 w {cx:.1f} {y - row_h:.1f} {col_w:.1f} {row_h:.1f} re S")
-                            ctxt = str(t_rows[0][c_idx] if c_idx < len(t_rows[0]) else "")[:max(4, int(col_w / 5.5))]
-                            pages[-1].append(f"BT /F2 {max(8, base_sz - 1)} Tf {cx + 4:.1f} {y - row_h + 5:.1f} Td ({_pdf_esc(ctxt)}) Tj ET")
+                        _draw_row(t_rows[0], 0, y, True, False)
                         y -= row_h
-                fref = "/F2" if (has_hdr and r_idx == 0) else "/F1"
-                for c_idx in range(ncols):
-                    cx = margin + c_idx * col_w
-                    pages[-1].append(f"0.5 w {cx:.1f} {y - row_h:.1f} {col_w:.1f} {row_h:.1f} re S")
-                    ctxt = str(row[c_idx] if c_idx < len(row) else "")[:max(4, int(col_w / 5.5))]
-                    pages[-1].append(f"BT {fref} {max(8, base_sz - 1)} Tf {cx + 4:.1f} {y - row_h + 5:.1f} Td ({_pdf_esc(ctxt)}) Tj ET")
+                        first_on_page = False
+                _draw_row(row, r_idx, y, first_on_page, r_idx == n_rows - 1)
                 y -= row_h
             y -= 6
             continue
@@ -924,6 +1268,9 @@ def export_pdf(doc):
             lh = sz * 1.45
             if y - lh < margin + 36:
                 new_page()
+            if pending_mark:
+                heading_marks.append((pending_mark[0], pending_mark[1], len(pages) - 1, y + sz))
+                pending_mark = None
             font_ref = "/F2" if bold else "/F1"
             est_w = len(ln) * sz * 0.48
             if al == "center":
@@ -960,29 +1307,187 @@ def export_pdf(doc):
         if ft_txt:
             cmds.append(f"BT /F1 9 Tf {margin} {26} Td ({ft_txt}) Tj ET")
 
-    # Monta PDF 1.4
-    objs = [
-        b"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n",
-        b"",  # 2: Pages (preenchido abaixo)
-        b"3 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n",
-        b"4 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >> endobj\n",
-    ]
-    page_ids = []
-    for idx, cmds in enumerate(pages):
-        pg_w, pg_h = page_dims[idx]
-        stream = "\n".join(cmds).encode("latin-1", "replace")
-        c_id = len(objs) + 1
-        objs.append(f"{c_id} 0 obj << /Length {len(stream)} >> stream\n".encode("ascii") + stream + b"\nendstream endobj\n")
-        p_id = len(objs) + 1
-        page_ids.append(p_id)
-        objs.append(
-            f"{p_id} 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 {pg_w} {pg_h}] "
-            f"/Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents {c_id} 0 R >> endobj\n".encode("ascii")
-        )
-    kids = " ".join(f"{pid} 0 R" for pid in page_ids)
-    objs[1] = f"2 0 obj << /Type /Pages /Kids [{kids}] /Count {len(page_ids)} >> endobj\n".encode("ascii")
+    return _assemble_pdf(pages, page_dims, opts or {}, heading_marks)
 
-    out = bytearray(b"%PDF-1.4\n")
+
+# ---------------------------------------------------------------- Montagem do PDF: normal, brochura, 2 por folha
+
+# folhas na horizontal (paisagem), em pontos
+PDF_SHEETS = {"A4": (842, 595), "A3": (1191, 842), "Letter": (792, 612), "A5": (595, 420), "Tabloid": (1224, 792)}
+
+
+def parse_page_range(spec, n):
+    """'1-3, 5, 8-' -> índices 0-based válidos (ordem do texto). Vazio = todas."""
+    if not spec or not str(spec).strip():
+        return list(range(n))
+    out = []
+    for part in re.split(r"[,;\s]+", str(spec).strip()):
+        if not part:
+            continue
+        m = re.fullmatch(r"(\d*)-(\d*)", part)
+        if m and (m.group(1) or m.group(2)):
+            a, b = int(m.group(1) or 1), int(m.group(2) or n)
+            if a > b:
+                a, b = b, a
+            out += [i - 1 for i in range(a, b + 1) if 1 <= i <= n]
+        elif part.isdigit() and 1 <= int(part) <= n:
+            out.append(int(part) - 1)
+    return out or list(range(n))
+
+
+def booklet_order(n):
+    """Ordem de imposição para brochura grampeada no centro.
+
+    Completa com páginas em branco até múltiplo de 4 e devolve (total, lados), onde cada lado é
+    (esquerda, direita) com páginas 1-based; número > n = página em branco.
+    Folha k (0-based): frente = (N-2k, 2k+1), verso = (2k+2, N-2k-1).
+    """
+    total = max(4, (n + 3) // 4 * 4)
+    sides = []
+    for k in range(total // 4):
+        sides.append((total - 2 * k, 2 * k + 1))
+        sides.append((2 * k + 2, total - 2 * k - 1))
+    return total, sides
+
+
+def _pdf_gray(s):
+    def rep(m):
+        r, g, b = (float(m.group(i)) for i in (1, 2, 3))
+        return f"{0.299 * r + 0.587 * g + 0.114 * b:.3f} {'g' if m.group(4) == 'rg' else 'G'}"
+    return re.sub(r"(-?\d*\.?\d+) (-?\d*\.?\d+) (-?\d*\.?\d+) (rg|RG)\b", rep, s)
+
+
+def _pdf_text(s):
+    """String de texto do PDF (marcadores/metadados): UTF-16BE com BOM, em hex."""
+    return "<FEFF" + str(s or "").encode("utf-16-be").hex().upper() + ">"
+
+
+def _assemble_pdf(pages, page_dims, opts, heading_marks=()):
+    level = {"none": None, "fast": 1, "max": 9}.get(str(opts.get("compress") or "fast"), 6)
+    gray = bool(opts.get("grayscale"))
+    layout = str(opts.get("layout") or "normal")
+    order = parse_page_range(opts.get("pages"), len(pages))
+    fonts = "/Font << /F1 3 0 R /F2 4 0 R >>"
+    objs = [b"", b"",
+            b"3 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> endobj\n",
+            b"4 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >> endobj\n"]
+
+    def new_id():
+        objs.append(b"")
+        return len(objs)
+
+    def put(oid, body):
+        objs[oid - 1] = f"{oid} 0 obj ".encode("ascii") + body + b" endobj\n"
+
+    def stream(oid, data, dict_extra=""):
+        if level is not None:
+            data = zlib.compress(data, level)
+            dict_extra += " /Filter /FlateDecode"
+        put(oid, f"<< /Length {len(data)}{dict_extra} >> stream\n".encode("ascii") + data + b"\nendstream")
+
+    def content(idx):
+        s = "\n".join(pages[idx])
+        if gray:
+            s = _pdf_gray(s)
+        return s.encode("cp1252", "replace")
+
+    page_ids = []
+    logical_to_page = {}
+    if layout in ("booklet", "nup2"):
+        dims_used = [page_dims[i] for i in order] or [(595, 842)]
+        sheet_key = str(opts.get("sheet") or "A4")
+        if sheet_key == "double":
+            sw = max(d[0] for d in dims_used) * 2
+            sh = max(d[1] for d in dims_used)
+        else:
+            sw, sh = PDF_SHEETS.get(sheet_key, PDF_SHEETS["A4"])
+        try:
+            gutter = max(0.0, min(40.0, float(opts.get("gutter_mm") or 0))) * 72 / 25.4
+        except (TypeError, ValueError):
+            gutter = 0.0
+        # uma Form XObject por página do documento (desenhada reduzida/encaixada na meia folha)
+        xobj = {}
+        for i in order:
+            if i in xobj:
+                continue
+            w, h = page_dims[i]
+            oid = new_id()
+            stream(oid, content(i), f" /Type /XObject /Subtype /Form /BBox [0 0 {w} {h}] /Resources << {fonts} >>")
+            xobj[i] = oid
+        n = len(order)
+        if layout == "booklet":
+            _, sides = booklet_order(n)
+        else:
+            sides = [(k + 1, k + 2) for k in range(0, n, 2)]
+        half = (sw - gutter) / 2
+        for left, right in sides:
+            cmds, res = [], []
+            for slot, pos in ((0, left), (1, right)):
+                if pos > n:
+                    continue  # página em branco
+                i = order[pos - 1]
+                w, h = page_dims[i]
+                s = min(half / w, sh / h)
+                dw, dh = w * s, h * s
+                x = (half - dw) if slot == 0 else (half + gutter)
+                y = (sh - dh) / 2
+                cmds.append(f"q {s:.5f} 0 0 {s:.5f} {x:.2f} {y:.2f} cm /P{i} Do Q")
+                res.append(f"/P{i} {xobj[i]} 0 R")
+            if opts.get("fold_marks"):
+                cx = sw / 2
+                cmds.append(f"q 0.5 w 0.55 G [3 3] 0 d {cx:.2f} {sh:.2f} m {cx:.2f} {sh - 16:.2f} l S "
+                            f"{cx:.2f} 0 m {cx:.2f} 16 l S Q")
+            c_id = new_id()
+            stream(c_id, "\n".join(cmds).encode("ascii"))
+            p_id = new_id()
+            put(p_id, (f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {sw:.2f} {sh:.2f}] "
+                       f"/Resources << {fonts} /XObject << {' '.join(res)} >> >> /Contents {c_id} 0 R >>").encode("ascii"))
+            page_ids.append(p_id)
+    else:
+        for i in order:
+            w, h = page_dims[i]
+            c_id = new_id()
+            stream(c_id, content(i))
+            p_id = new_id()
+            put(p_id, f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] /Resources << {fonts} >> /Contents {c_id} 0 R >>".encode("ascii"))
+            page_ids.append(p_id)
+            logical_to_page.setdefault(i, p_id)
+
+    put(2, f"<< /Type /Pages /Kids [{' '.join(f'{p} 0 R' for p in page_ids)}] /Count {len(page_ids)} >>".encode("ascii"))
+
+    # marcadores (sumário lateral do leitor de PDF) a partir dos títulos
+    outlines_id = None
+    marks = [m for m in heading_marks if m[2] in logical_to_page] if opts.get("bookmarks", True) else []
+    if marks:
+        outlines_id = new_id()
+        ids = [new_id() for _ in marks]
+        for k, (title, _lvl, pidx, yy) in enumerate(marks):
+            prev = f" /Prev {ids[k - 1]} 0 R" if k > 0 else ""
+            nxt = f" /Next {ids[k + 1]} 0 R" if k + 1 < len(ids) else ""
+            put(ids[k], (f"<< /Title {_pdf_text(title)} /Parent {outlines_id} 0 R{prev}{nxt} "
+                         f"/Dest [{logical_to_page[pidx]} 0 R /XYZ 0 {yy:.1f} 0] >>").encode("ascii"))
+        put(outlines_id, f"<< /Type /Outlines /First {ids[0]} 0 R /Last {ids[-1]} 0 R /Count {len(ids)} >>".encode("ascii"))
+
+    cat = "<< /Type /Catalog /Pages 2 0 R"
+    if outlines_id:
+        cat += f" /Outlines {outlines_id} 0 R /PageMode /UseOutlines"
+    if opts.get("open_two"):
+        cat += " /PageLayout /TwoPageRight"
+    if layout == "booklet":
+        # já pede ao leitor: frente e verso virando pela borda curta, sem "ajustar à página"
+        cat += " /ViewerPreferences << /Duplex /DuplexFlipShortEdge /PrintScaling /None >>"
+    elif layout == "nup2":
+        cat += " /ViewerPreferences << /PrintScaling /None >>"
+    put(1, (cat + " >>").encode("ascii"))
+
+    info_id = new_id()
+    info = [f"/Producer {_pdf_text('BiazziTech Studio')}", "/CreationDate (D:" + time.strftime("%Y%m%d%H%M%S") + ")"]
+    for key, name in (("title", "Title"), ("author", "Author"), ("subject", "Subject"), ("keywords", "Keywords")):
+        if str(opts.get(key) or "").strip():
+            info.append(f"/{name} {_pdf_text(str(opts[key]).strip()[:300])}")
+    put(info_id, ("<< " + " ".join(info) + " >>").encode("ascii"))
+
+    out = bytearray(b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
     offsets = []
     for obj in objs:
         offsets.append(len(out))
@@ -991,7 +1496,7 @@ def export_pdf(doc):
     out.extend(f"xref\n0 {len(objs) + 1}\n0000000000 65535 f \n".encode("ascii"))
     for off in offsets:
         out.extend(f"{off:010d} 00000 n \n".encode("ascii"))
-    out.extend(f"trailer << /Size {len(objs) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("ascii"))
+    out.extend(f"trailer << /Size {len(objs) + 1} /Root 1 0 R /Info {info_id} 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("ascii"))
     return bytes(out)
 
 
@@ -1330,3 +1835,271 @@ def read_pdf(raw_bytes):
         "footnotes": [],
         "page_count": len(reader.pages),
     }
+
+
+# ===================== PDF fiel (navegador sem janela) =====================
+# O cliente monta as folhas (normal, brochura ou 2 por folha) em HTML; um Chrome/Edge/Chromium
+# em modo headless imprime direto em PDF, com imagens, fontes e cores. Funciona em Windows,
+# Linux, macOS e Android/Termux (pkg install x11-repo && pkg install chromium). Sem navegador,
+# o servidor usa o PDF simples (export_pdf).
+
+class PdfBrowserMissing(RuntimeError):
+    pass
+
+
+def _is_termux():
+    return "com.termux" in os.environ.get("PREFIX", "") or os.path.isdir("/data/data/com.termux/files/usr/bin")
+
+
+def find_pdf_browser():
+    """Caminho de um Chrome/Edge/Chromium para gerar PDF, ou None. BT_PDF_BROWSER força um caminho."""
+    import shutil
+    import sys
+    cands = []
+    env = os.environ.get("BT_PDF_BROWSER", "").strip().strip('"')
+    if env:
+        cands.append(env)
+    if os.name == "nt":
+        for base in (os.environ.get("ProgramFiles(x86)"), os.environ.get("ProgramFiles"), os.environ.get("LOCALAPPDATA")):
+            if base:
+                cands += [os.path.join(base, "Microsoft", "Edge", "Application", "msedge.exe"),
+                          os.path.join(base, "Google", "Chrome", "Application", "chrome.exe"),
+                          os.path.join(base, "Chromium", "Application", "chrome.exe")]
+    elif sys.platform == "darwin":
+        cands += ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+                  "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+                  "/Applications/Chromium.app/Contents/MacOS/Chromium"]
+    for name in ("msedge", "microsoft-edge", "microsoft-edge-stable", "google-chrome", "google-chrome-stable",
+                 "chrome", "chromium", "chromium-browser"):
+        p = shutil.which(name)
+        if p:
+            cands.append(p)
+    prefix = os.environ.get("PREFIX", "")
+    if prefix:
+        cands += [os.path.join(prefix, "bin", "chromium-browser"), os.path.join(prefix, "bin", "chromium")]
+    cands += ["/data/data/com.termux/files/usr/bin/chromium-browser", "/usr/bin/chromium", "/usr/bin/chromium-browser",
+              "/snap/bin/chromium", "/usr/bin/google-chrome", "/usr/bin/microsoft-edge"]
+    for c in cands:
+        if c and os.path.isfile(c) and os.access(c, os.X_OK):
+            return c
+    return None
+
+
+def pdf_browser_info():
+    exe = find_pdf_browser()
+    if not exe:
+        hint = ("No Android/Termux: pkg install x11-repo && pkg install chromium" if _is_termux()
+                else "Instale o Google Chrome, o Microsoft Edge ou o Chromium (Linux: sudo apt install chromium)")
+        return {"ok": False, "engine": "simples", "browser": "", "hint": hint}
+    low = os.path.basename(exe).lower()
+    name = "Microsoft Edge" if "edge" in low else ("Chromium" if "chromium" in low else "Google Chrome")
+    return {"ok": True, "engine": "fiel", "browser": name, "hint": ""}
+
+
+_PDF_DANGEROUS = re.compile(r"<\s*(script|iframe|frame|object|embed|link|meta|base|form)\b[^>]*>(.*?<\s*/\s*\1\s*>)?",
+                            re.I | re.S)
+
+
+def build_print_html(body_html, css, title="", font_faces="", base_css=""):
+    """Página completa para o navegador sem janela. Sem scripts e sem acesso a arquivos/rede (CSP)."""
+    body = _PDF_DANGEROUS.sub("", str(body_html or ""))
+    body = re.sub(r"\son[a-z]+\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s>]+)", "", body, flags=re.I)
+    def clean_css(s):
+        # "<" nunca é necessário em CSS fora de strings; o escape \3c mantém o texto de content: "..."
+        return str(s or "").replace("<", "\\3c ")
+    csp = "default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'"
+    return ("<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
+            "<meta http-equiv=\"Content-Security-Policy\" content=\"" + csp + "\">"
+            "<title>" + html.escape(str(title or "documento")) + "</title>"
+            "<style>" + clean_css(base_css) + "</style><style>" + clean_css(font_faces) + "</style>"
+            "<style>" + clean_css(css) + "</style>"
+            "</head><body>" + body + "</body></html>")
+
+
+def _pdf_meta_update(pdf, opts):
+    """Atualização incremental: grava Título/Autor/Assunto/Palavras-chave e preferências do leitor.
+    Se o arquivo tiver um formato que não reconhecemos, devolve como veio."""
+    try:
+        m = re.search(rb"startxref\s+(\d+)\s+%%EOF\s*$", pdf[-4096:])
+        tr = re.search(rb"trailer\s*<<(.*?)>>\s*startxref", pdf[-8192:], re.S)
+        if not m or not tr:
+            return pdf
+        prev = int(m.group(1))
+        trailer = tr.group(1)
+        size = int(re.search(rb"/Size\s+(\d+)", trailer).group(1))
+        root = re.search(rb"/Root\s+(\d+)\s+0\s+R", trailer).group(1).decode()
+        mo = None
+        for mo in re.finditer(rb"(?:^|[\r\n])" + root.encode() + rb"\s+0\s+obj\s*<<", pdf):
+            pass  # a última definição vale (atualizações incrementais anteriores)
+        if not mo:
+            return pdf
+        i, depth = mo.end(), 1
+        while depth and i < len(pdf) - 1:
+            two = pdf[i:i + 2]
+            if two == b"<<":
+                depth += 1
+                i += 2
+            elif two == b">>":
+                depth -= 1
+                i += 2
+            else:
+                i += 1
+        if depth:
+            return pdf
+        cat_body = pdf[mo.end():i - 2].decode("latin-1")
+        cat_body = re.sub(r"/(PageLayout|PageMode)\s*/\w+", "", cat_body)
+        extra = ""
+        if opts.get("open_two"):
+            extra += " /PageLayout /TwoPageRight"
+        if str(opts.get("layout") or "") == "booklet":
+            vp = " /Duplex /DuplexFlipShortEdge /PrintScaling /None"
+            if re.search(r"/ViewerPreferences\s*<<", cat_body):
+                cat_body = re.sub(r"(/ViewerPreferences\s*<<)", lambda mm: mm.group(1) + vp, cat_body, count=1)
+            elif re.search(r"/ViewerPreferences\s+\d+\s+\d+\s+R", cat_body):
+                cat_body = re.sub(r"/ViewerPreferences\s+\d+\s+\d+\s+R", lambda mm: "/ViewerPreferences <<" + vp + " >>", cat_body)
+            else:
+                extra += " /ViewerPreferences <<" + vp + " >>"
+        if opts.get("bookmarks") and "/Outlines" in cat_body:
+            extra += " /PageMode /UseOutlines"
+        info = {"Title": opts.get("title"), "Author": opts.get("author"), "Subject": opts.get("subject"),
+                "Keywords": opts.get("keywords"), "Creator": "BiazziTech AI Studio"}
+        info_body = " ".join("/" + k + " " + _pdf_text(v) for k, v in info.items() if v)
+        out = bytearray(pdf)
+        if not out.endswith(b"\n"):
+            out += b"\n"
+        offs = {int(root): len(out)}
+        out += (root + " 0 obj\n<<" + cat_body + extra + ">>\nendobj\n").encode("latin-1")
+        offs[size] = len(out)
+        out += (str(size) + " 0 obj\n<< " + info_body + " >>\nendobj\n").encode("latin-1")
+        xref = len(out)
+        out += b"xref\n"
+        for num in sorted(offs):
+            out += ("%d 1\n%010d 00000 n \n" % (num, offs[num])).encode("ascii")
+        out += ("trailer\n<< /Size %d /Root %s 0 R /Info %d 0 R /Prev %d >>\nstartxref\n%d\n%%%%EOF\n"
+                % (size + 1, root, size, prev, xref)).encode("ascii")
+        return bytes(out)
+    except Exception:
+        return pdf
+
+
+_PDF_JOBS = {}
+_PDF_JOB_MAX = 1024 * 1024 * 1024  # 1 GB por exportação
+_PDF_JOB_TTL = 3600
+
+
+def _pdf_jobs_gc():
+    import shutil
+    now = time.time()
+    for job, info in list(_PDF_JOBS.items()):
+        if now - info["t"] > _PDF_JOB_TTL:
+            shutil.rmtree(info["dir"], ignore_errors=True)
+            _PDF_JOBS.pop(job, None)
+
+
+def pdf_job_start(owner):
+    """Abre uma exportação em partes: pasta temporária com nome único, só do dono do pedido."""
+    import tempfile
+    _pdf_jobs_gc()
+    job = uuid.uuid4().hex
+    d = tempfile.mkdtemp(prefix="bt_pdfjob_")
+    _PDF_JOBS[job] = {"dir": d, "owner": str(owner), "t": time.time(), "size": 0}
+    return job
+
+
+def _pdf_job(job, owner):
+    info = _PDF_JOBS.get(str(job or ""))
+    if not info or info["owner"] != str(owner):
+        raise ValueError("exportação não encontrada ou expirada; tente de novo.")
+    return info
+
+
+def pdf_job_append(job, owner, part):
+    info = _pdf_job(job, owner)
+    data = str(part or "").encode("utf-8")
+    if info["size"] + len(data) > _PDF_JOB_MAX:
+        raise ValueError("documento grande demais para exportar de uma vez (mais de 1 GB); use o campo Páginas.")
+    with open(os.path.join(info["dir"], "corpo.html"), "ab") as f:
+        f.write(data)
+    info["size"] += len(data)
+    info["t"] = time.time()
+    return info["size"]
+
+
+def pdf_job_take(job, owner):
+    """Devolve o HTML acumulado e apaga a pasta da exportação."""
+    import shutil
+    info = _pdf_job(job, owner)
+    try:
+        with open(os.path.join(info["dir"], "corpo.html"), "rb") as f:
+            body = f.read().decode("utf-8", "replace")
+    except OSError:
+        body = ""
+    finally:
+        shutil.rmtree(info["dir"], ignore_errors=True)
+        _PDF_JOBS.pop(str(job), None)
+    return '<div id="doc-print-root">' + body + "</div>"
+
+
+def render_pdf_with_browser(page_html, opts=None, timeout=240):
+    """Imprime o HTML em PDF com o navegador sem janela, numa pasta temporária só desta exportação
+    (nome único: duas pessoas exportando ao mesmo tempo não se atrapalham). A pasta é apagada no fim."""
+    import shutil
+    import subprocess
+    import tempfile
+    opts = opts or {}
+    exe = find_pdf_browser()
+    if not exe:
+        raise PdfBrowserMissing(pdf_browser_info()["hint"])
+    # sobras de exportações interrompidas (servidor fechado no meio) com mais de 1 hora
+    try:
+        base = tempfile.gettempdir()
+        for name in os.listdir(base):
+            p = os.path.join(base, name)
+            if name.startswith(("bt_pdf_", "bt_pdfjob_")) and os.path.isdir(p) and time.time() - os.path.getmtime(p) > 3600:
+                shutil.rmtree(p, ignore_errors=True)
+    except OSError:
+        pass
+    work = tempfile.mkdtemp(prefix="bt_pdf_")
+    try:
+        src = os.path.join(work, "documento.html")
+        out = os.path.join(work, "saida.pdf")
+        with open(src, "w", encoding="utf-8") as f:
+            f.write(page_html)
+        args = [exe, "--headless", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
+                "--disable-extensions", "--disable-sync", "--mute-audio", "--hide-scrollbars",
+                "--user-data-dir=" + os.path.join(work, "perfil"),
+                "--no-pdf-header-footer", "--print-to-pdf-no-header",
+                "--run-all-compositor-stages-before-draw", "--virtual-time-budget=15000"]
+        if opts.get("bookmarks"):
+            args.append("--generate-pdf-document-outline")
+        if _is_termux() or (hasattr(os, "geteuid") and os.geteuid() == 0):
+            args.append("--no-sandbox")
+        args += ["--print-to-pdf=" + out, "file:///" + src.replace("\\", "/").lstrip("/")]
+        kw = {}
+        if os.name == "nt":
+            kw["creationflags"] = 0x08000000  # CREATE_NO_WINDOW
+        t0 = time.time()
+        proc = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout, **kw)
+        # alguns navegadores (Edge no Windows) devolvem antes de terminar de gravar: espera o arquivo fechar
+        last = -1
+        while time.time() - t0 < timeout:
+            size = os.path.getsize(out) if os.path.isfile(out) else -1
+            if size > 100 and size == last:
+                with open(out, "rb") as f:
+                    f.seek(max(0, size - 64))
+                    if b"%%EOF" in f.read():
+                        break
+            last = size
+            time.sleep(0.3)
+        if not os.path.isfile(out) or os.path.getsize(out) < 100:
+            err = (proc.stderr or b"").decode("utf-8", "replace").strip().splitlines()[-3:]
+            raise RuntimeError("o navegador não gerou o PDF. " + " ".join(err))
+        with open(out, "rb") as f:
+            data = f.read()
+        return _pdf_meta_update(data, opts)
+    finally:
+        for _ in range(5):
+            shutil.rmtree(work, ignore_errors=True)
+            if not os.path.isdir(work):
+                break
+            time.sleep(0.4)
