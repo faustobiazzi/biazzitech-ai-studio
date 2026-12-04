@@ -63,6 +63,60 @@
   </div>
 </div>
 
+<!-- IMPORTAR / EXPORTAR PROJETOS (.btproj.zip) -->
+<div id="pt-overlay" class="overlay" style="display:none" onclick="if (event.target === this) closeProjectTransfer()">
+  <div class="modal-box" role="dialog" aria-labelledby="pt-title" style="width:min(760px,96vw)">
+    <div class="modal-head">
+      <h2 id="pt-title">⇅ Importar / Exportar projeto</h2>
+      <button class="mini-btn" onclick="closeProjectTransfer()">Fechar</button>
+    </div>
+    <div style="display:flex;gap:6px;margin-bottom:8px">
+      <button id="pt-btn-export" class="mini-btn key-save" onclick="ptShowTab('export')">Exportar</button>
+      <button id="pt-btn-import" class="mini-btn" onclick="ptShowTab('import')">Importar</button>
+    </div>
+    <div id="pt-tab-export">
+      <label class="ref-name" for="pt-universe">Projeto (universo):</label>
+      <select id="pt-universe" onchange="ptSelectUniverse()"></select>
+      <div id="pt-export-list" style="max-height:300px;overflow:auto;margin-top:8px"></div>
+      <div id="pt-export-convs" style="margin-top:8px"></div>
+      <div style="display:flex;gap:6px;margin-top:8px">
+        <input id="pt-extra-path" placeholder="Caminho de arquivo ou pasta extra na máquina..." style="flex:1">
+        <button class="mini-btn" onclick="ptAddExtraPath()">+ Incluir</button>
+        <button class="mini-btn" onclick="ptPickExtraFolder()">📁 Buscar pasta</button>
+      </div>
+      <div style="display:flex;gap:6px;margin-top:10px">
+        <button class="primary-btn" onclick="ptBuildExport()">Montar pacote de exportação</button>
+      </div>
+      <div id="pt-export-summary" class="ref-name" style="margin-top:6px"></div>
+      <div id="pt-download" style="margin-top:6px"></div>
+    </div>
+    <div id="pt-tab-import" style="display:none">
+      <div id="pt-import-limit" class="ref-name" style="margin-bottom:8px">Importação via rede: limite de 60 MB por pedido — pacotes de até 40 MB sobem direto e pacotes de até 512 MB são enviados em partes de 8 MB. Pacote maior que 512 MB? Contate o administrador.</div>
+      <div id="pt-import-local-note" class="ref-name" style="margin-bottom:8px;display:none">No PC local, o pacote é lido direto do disco, sem upload e sem limite de tamanho.</div>
+      <label class="ref-name" id="pt-import-label" for="pt-import-file">Pacote .btproj.zip:</label>
+      <div style="display:flex;gap:6px">
+        <input id="pt-import-file" type="file" accept=".zip,.btproj.zip" style="flex:1">
+        <input id="pt-import-path" placeholder="C:\Projetos\meu-projeto.btproj.zip" style="flex:1;display:none">
+        <button id="pt-import-pick" class="mini-btn" onclick="ptPickPackageFile()" style="display:none">📁 Buscar…</button>
+        <button id="pt-import-load" class="mini-btn" onclick="ptLoadPackage()">Enviar pacote</button>
+      </div>
+      <label class="ref-name" for="pt-dest" style="margin-top:8px">Pasta de destino — só movemos o conteúdo do pacote para as pastas que você apontar aqui (ou as correspondentes, se for um update de projeto já existente):</label>
+      <div style="display:flex;gap:6px">
+        <input id="pt-dest" placeholder="C:\Projetos\meu-projeto" style="flex:1">
+        <button class="mini-btn" onclick="ptPickDest()">📁 Buscar pasta</button>
+        <button class="mini-btn" onclick="ptAnalyzeImport()">Analisar destino</button>
+      </div>
+      <div id="pt-dest-hint" class="ref-name" style="margin-top:4px"></div>
+      <div id="pt-import-status" class="ref-name" style="margin-top:6px"></div>
+      <div id="pt-plan" style="max-height:300px;overflow:auto;margin-top:8px"></div>
+      <div style="display:flex;gap:6px;margin-top:10px">
+        <button class="primary-btn" onclick="ptApplyImport()">Importar com as decisões acima</button>
+      </div>
+      <div id="pt-apply-result" style="margin-top:6px"></div>
+    </div>
+  </div>
+</div>
+
 <!-- APOIO: pague um cafézinho pro dev -->
 <div id="coffee-overlay" class="overlay" style="display:none" onclick="if (event.target === this) closeCoffee()">
   <div class="coffee-box" role="dialog" aria-labelledby="coffee-title">
@@ -119,6 +173,7 @@
         <button class="mini-btn" onclick="openGuideModal()">📖 Guia Rápido</button>
         <button class="mini-btn" onclick="projGoDirectToEditors()">✏️ Ir direto aos Editores</button>
         <button class="mini-btn" onclick="projLoadProjects()">↻ Atualizar</button>
+        <button class="mini-btn" onclick="openProjectTransfer('', 'export')" title="Exportar um projeto para um pacote .btproj.zip ou importar um pacote">⇅ Importar / Exportar projeto</button>
       </div>
     </div>
     <div id="projects-grid" class="proj-grid"></div>
@@ -452,7 +507,7 @@
             <button class="mini-btn" id="ed-btn-checker" onclick="edToggleOpt('checker')" title="Fundo xadrez de transparência vs visão limpa">◫ Fundo</button>
             <span class="ed-sep"></span>
             <button class="mini-btn" onclick="edZoomBy(0.8)" title="Diminuir zoom">−</button>
-            <span id="ed-zoom-lbl" class="ed-zoom-lbl">100%</span>
+            <input id="ed-zoom-lbl" class="ed-zoom-lbl" value="100%" inputmode="decimal" title="Zoom: digite um valor (ex.: 350 ou 12,5) e Enter" onfocus="this.select()" onkeydown="if(event.key==='Enter')this.blur();if(event.key==='Escape'){this.dataset.cancel=1;this.blur();}" onchange="edSetZoomPct(this.value, this)">
             <button class="mini-btn" onclick="edZoomBy(1.25)" title="Aumentar zoom">+</button>
             <button class="mini-btn" onclick="edFitView()" title="Ajustar tela ao espaço disponível">Ajustar</button>
             <button class="mini-btn key-save" id="ed-return-kf-btn2" style="display:none" onclick="edReturnToKeyframe()" title="Devolver este desenho para o Keyframe do Estúdio 2D">↩ Aplicar no Keyframe</button>
@@ -479,6 +534,7 @@
           </div>
           <div id="ed-rib-comics" class="toolbar ed-toolbar doc-ribbon-pane ed-ribbon-pane" style="display:none">
             <button class="mini-btn" onclick="edOpenImportLayoutModal()" title="Importar Modelo de Página de Quadrinho criando uma layer por quadrinho">📰 Importar Quadrinhos</button>
+            <button class="mini-btn key-save" onclick="edOpenWordArt()" title="Editor de Onomatopeias / Letreiros estilo WordArt: contorno, 3D, degradê e distorções. Gera uma camada de texto editável">💥 Onomatopeias / Letreiros</button>
             <button class="mini-btn" onclick="edSaveAsComicLayout()" title="Importar desenho atual (linhas pretas no fundo branco) como Modelo de Página de Quadrinho">📐 Salvar Modelo P&amp;B</button>
             <span class="ref-name" style="font-size:11.5px">Cada quadrinho importado vira uma camada própria com opções Vazar, Ocultar moldura, Galeria e IA.</span>
           </div>
@@ -500,6 +556,7 @@
       <button class="ed-tool" data-tool="brush" onclick="edSetTool('brush')" title="Pincel macio">🖌️</button>
       <button class="ed-tool" data-tool="spray" onclick="edSetTool('spray')" title="Spray / Respingo com pontos coloridos aleatórios">💨</button>
       <button class="ed-tool" data-tool="eraser" onclick="edSetTool('eraser')" title="Borracha">🧽</button>
+      <button class="ed-tool" data-tool="clone" onclick="edSetTool('clone')" title="Carimbo de clonagem: Alt+clique (ou 🎯 Origem) marca de onde copiar; depois pinte para copiar com a ponta atual">🧬</button>
       <button class="ed-tool" data-tool="fill" onclick="edSetTool('fill')" title="Balde de tinta">🪣</button>
       <button class="ed-tool" data-tool="wand" onclick="edSetTool('wand')" title="Varinha: clique para remover cor/fundo">🪄</button>
       <button class="ed-tool" data-tool="eyedropper" onclick="edSetTool('eyedropper')" title="Conta-gotas (pegar cor)">💉</button>
@@ -536,11 +593,20 @@
             <option value="circle_px">● Redondo (pixel)</option>
             <option value="diamond">◆ Losango (pixel)</option>
             <option value="soft">◉ Suave (macio)</option>
-            <option value="custom">★ Ponta importada</option>
+            <option value="custom">★ Ponta da biblioteca</option>
           </select>
         </label>
-        <label data-tool-opt="brush_shape" class="mini-btn" style="cursor:pointer;text-align:center" title="Importar imagem PNG como ponta de pincel personalizada">🖌 Importar ponta (PNG)
-          <input type="file" accept="image/png,image/*" style="display:none" onchange="edImportBrushStamp(this)">
+        <button data-tool-opt="brush_shape" class="mini-btn key-save" onclick="edOpenBrushLibrary()" title="Biblioteca de pontas com prévia (modelos prontos + as suas). Vale também na Animação e na Pintura 3D">📚 Pontas</button>
+        <label data-tool-opt="brush_shape" class="mini-btn" style="cursor:pointer;text-align:center" title="Importar imagens PNG como pontas de pincel (ficam salvas na biblioteca de pontas)">🖌 Importar ponta (PNG)
+          <input type="file" accept="image/png,image/*" multiple style="display:none" onchange="edImportBrushStamp(this)">
+        </label>
+        <button data-tool-opt="clone" class="mini-btn" style="display:none" onclick="edCloneSetSourceMode()" title="Marca a origem do carimbo com o próximo clique (útil no celular; no computador use Alt+clique)">🎯 Origem</button>
+        <label data-tool-opt="clone" class="ed-chk" style="display:none" title="Alinhado: a distância entre origem e pincel se mantém entre um traço e outro (como no Photoshop)"><input id="ed-clone-aligned" type="checkbox" checked> Alinhado</label>
+        <label data-tool-opt="clone" style="display:none" title="De onde copiar os pixels">Amostra:
+          <select id="ed-clone-sample" style="width:100%;margin-top:2px">
+            <option value="layer">Camada atual</option>
+            <option value="all">Todas as camadas visíveis</option>
+          </select>
         </label>
         <label data-tool-opt="spray" class="ed-chk" style="display:none" title="Quando marcado, usa cores aleatórias estilo arco-íris; desmarcado usa a cor da paleta"><input id="ed-spray-rand" type="checkbox"> Pintura cores aleatórias</label>
         <label data-tool-opt="spray" style="display:none" title="Ângulo de inclinação do jato do spray (0°–360°)">Ângulo: <strong id="ed-spray-ang-lbl">0</strong>°
@@ -699,19 +765,7 @@
           <button class="mini-btn" onclick="edMergeVisible()" title="Mesclar todas as camadas visíveis">⤓👁</button>
           <button class="mini-btn" onclick="edMergeLinked()" title="Mesclar apenas as camadas vinculadas (🔗)">⤓🔗</button>
         </div>
-        <div class="ed-layers-title-row" style="margin-top:6px;padding-top:5px;border-top:1px dashed var(--border)">
-          <strong style="font-size:12px">Referência 3D</strong>
-          <button class="mini-btn" id="ed-g3d-sec-btn" onclick="edToggleG3dSection()" title="Recolher/expandir Referência 3D">▾</button>
-        </div>
-        <div id="ed-g3d-sec-body" class="ed-layers-btns" style="margin-top:4px" title="Adiciona camada auxiliar 3D no fundo (NUNCA exportada por padrão) para estudar perspectiva, pose e luz/sombra">
-          <button class="mini-btn" onclick="edAddGuide3D('cube')" title="Adicionar Cubo 3D">+Cubo 3D</button>
-          <button class="mini-btn" onclick="edAddGuide3D('sphere')" title="Adicionar Esfera 3D">+Esfera</button>
-          <button class="mini-btn" onclick="edAddGuide3D('cylinder')" title="Adicionar Cilindro 3D">+Cilindro</button>
-          <button class="mini-btn" onclick="edAddGuide3D('pyramid')" title="Adicionar Pirâmide 3D">+Pirâmide</button>
-          <button class="mini-btn" onclick="edAddGuide3D('trapezoid')" title="Adicionar Trapézio 3D">+Trapézio</button>
-          <button class="mini-btn key-save" onclick="edOpenGuide3DModels()" title="Abrir catálogo de modelos 3D complexos e personalizados (Boneco, Mão, Dorso e pasta)">📚 Modelos 3D</button>
-          <label class="mini-btn" style="cursor:pointer" title="Importar modelo 3D externo (.OBJ, .STL ou .bt3d)">📥 .OBJ/.STL/.bt3d<input type="file" accept=".obj,.stl,.bt3d,.json" style="display:none" onchange="edG3dImportMesh(this)"></label>
-        </div>
+        <div id="ed-layer-actions" class="ed-layers-btns ed-layer-actions" title="Ações da camada selecionada"></div>
       </div>
       <div id="ed-layers-list" class="ed-layers-list"></div>
       <div class="ed-layer-opacity">
@@ -728,13 +782,28 @@
           </select>
         </label>
       </div>
+      <div class="ed-g3d-foot">
+          <div class="ed-layers-title-row" style="padding-top:5px">
+            <strong style="font-size:12px">Referência 3D</strong>
+            <button class="mini-btn" id="ed-g3d-sec-btn" onclick="edToggleG3dSection()" title="Recolher/expandir Referência 3D">▾</button>
+          </div>
+          <div id="ed-g3d-sec-body" class="ed-layers-btns" style="margin-top:4px" title="Adiciona camada auxiliar 3D no fundo (NUNCA exportada por padrão) para estudar perspectiva, pose e luz/sombra">
+            <button class="mini-btn" onclick="edAddGuide3D('cube')" title="Adicionar Cubo 3D">+Cubo 3D</button>
+            <button class="mini-btn" onclick="edAddGuide3D('sphere')" title="Adicionar Esfera 3D">+Esfera</button>
+            <button class="mini-btn" onclick="edAddGuide3D('cylinder')" title="Adicionar Cilindro 3D">+Cilindro</button>
+            <button class="mini-btn" onclick="edAddGuide3D('pyramid')" title="Adicionar Pirâmide 3D">+Pirâmide</button>
+            <button class="mini-btn" onclick="edAddGuide3D('trapezoid')" title="Adicionar Trapézio 3D">+Trapézio</button>
+            <button class="mini-btn key-save" onclick="edOpenGuide3DModels()" title="Abrir catálogo de modelos 3D complexos e personalizados (Boneco, Mão, Dorso e pasta)">📚 Modelos 3D</button>
+            <label class="mini-btn" style="cursor:pointer" title="Importar modelo 3D externo (.OBJ, .STL ou .bt3d)">📥 .OBJ/.STL/.bt3d<input type="file" accept=".obj,.stl,.bt3d,.json" style="display:none" onchange="edG3dImportMesh(this)"></label>
+          </div>
+      </div>
     </div>
   </div>
   </div>
   <div id="ed-text-overlay" class="overlay" style="display:none;z-index:115" onclick="if(event.target===this)this.style.display='none'">
     <div class="login-box" style="width:min(380px,92vw);gap:8px">
       <div class="row" style="justify-content:space-between">
-        <strong>🔤 Inserir Texto na Camada</strong>
+        <strong id="ed-txt-title">🔤 Inserir Texto (nova camada editável)</strong>
         <button class="mini-btn" onclick="document.getElementById('ed-text-overlay').style.display='none'">✕</button>
       </div>
       <textarea id="ed-txt-val" rows="3" placeholder="Digite seu texto..." style="width:100%;padding:6px;background:#0d1117;color:#e6edf3;border:1px solid #30363d;border-radius:4px"></textarea>
@@ -755,7 +824,8 @@
       </div>
       <div class="row" style="justify-content:flex-end;gap:6px">
         <button class="mini-btn" onclick="document.getElementById('ed-text-overlay').style.display='none'">Cancelar</button>
-        <button class="mini-btn key-save" onclick="edCommitTextTool()">✔ Aplicar Texto</button>
+        <button class="mini-btn" onclick="edTextToWordArt()" title="Abrir este texto no editor de Onomatopeias / Letreiros (contorno, 3D, distorção...)">💥 Estilo letreiro…</button>
+        <button class="mini-btn key-save" id="ed-txt-apply" onclick="edCommitTextTool()">✔ Criar Camada de Texto</button>
       </div>
     </div>
   </div>
@@ -782,13 +852,15 @@
 
 <!-- SUB-ABA: EDITOR DE TEXTO (.DOCX / .PDF / REFERÊNCIAS) -->
 <div id="ed-pane-doc" class="cfg-pane" style="display:none">
-  <div class="doc-ribbon">
+  <div class="doc-ribbon" id="doc-ribbon">
     <div class="doc-ribbon-tabs">
       <button class="doc-rib-tab" data-rib="file" onclick="docSwitchRibbon('file', this)">📄 Arquivo</button>
       <button class="doc-rib-tab" data-rib="edit" onclick="docSwitchRibbon('edit', this)">✂️ Editar</button>
       <button class="doc-rib-tab active" data-rib="format" onclick="docSwitchRibbon('format', this)">✏️ Formatação</button>
       <button class="doc-rib-tab" data-rib="insert" onclick="docSwitchRibbon('insert', this)">➕ Inserir</button>
+      <button class="doc-rib-tab" data-rib="cover" onclick="docSwitchRibbon('cover', this)" title="Capa e contracapa do documento (editadas no Editor de Imagens)">📕 Capa</button>
       <button class="doc-rib-tab" data-rib="refs" onclick="docSwitchRibbon('refs', this)">🔖 Referências</button>
+      <button class="doc-rib-tab" data-rib="view" onclick="docSwitchRibbon('view', this)">👁 Exibição</button>
       <div class="doc-ribbon-quick">
         <button class="mini-btn" onclick="docUndo()" title="Desfazer (Ctrl+Z)">↩</button>
         <button class="mini-btn" onclick="docRedo()" title="Refazer (Ctrl+Y)">↪</button>
@@ -803,8 +875,8 @@
     <div class="doc-ribbon-body">
       <div id="doc-rib-file" class="toolbar ed-toolbar doc-ribbon-pane" style="display:none">
         <button class="mini-btn" onclick="docNewFile()" title="Iniciar um novo documento em branco">📄 Novo</button>
-        <button class="mini-btn" onclick="docOpenDisk()" title="Abrir .docx direto do disco (carrega .studio.json anexo)">📂 Abrir no PC</button>
-        <label class="mini-btn" style="cursor:pointer" title="Importar arquivo .docx">📥 Importar .DOCX<input type="file" accept=".docx" style="display:none" onchange="docUploadDocx(this)"></label>
+        <button class="mini-btn" onclick="docOpenDisk()" title="Abrir .docx (com o .studio.json anexo) ou projeto .btdoc direto do disco">📂 Abrir no PC</button>
+        <label class="mini-btn" style="cursor:pointer" title="Importar arquivo .docx ou projeto .btdoc">📥 Importar .DOCX/.BTDOC<input type="file" accept=".docx,.btdoc" style="display:none" onchange="docUploadDocx(this)"></label>
         <label class="mini-btn" style="cursor:pointer" title="Importar PDF para texto editável com visor lado a lado">📕 Importar .PDF<input type="file" accept=".pdf" style="display:none" onchange="docImportPdf(this)"></label>
         <label class="mini-btn" style="cursor:pointer" title="Abrir e visualizar/editar arquivo Markdown (.md, .markdown)">📝 Importar .MD<input type="file" accept=".md,.markdown" style="display:none" onchange="docImportMd(this)"></label>
         <button class="mini-btn" id="doc-btn-pdfref" style="display:none" onclick="docTogglePdfPane()" title="Mostrar/ocultar PDF original lado a lado">👁 PDF ref.</button>
@@ -813,9 +885,11 @@
         <span class="ed-sep"></span>
         <button class="mini-btn key-save" onclick="docSaveDocx(true)" title="Salvar .docx no disco + .studio.json de referências">💾 Salvar (.DOCX + .JSON)</button>
         <button class="mini-btn" onclick="docOpenAutosaveCfg()" title="Configurar salvamento automático (tempo e/ou ações)">⏱ Auto</button>
-        <button class="mini-btn" onclick="docSaveDocx(false)" title="Baixar cópia .docx">⬇ .DOCX</button>
+        <button class="mini-btn" onclick="docSaveDocx(true, false, 'btdoc', true)" title="Salvar como projeto .btdoc: texto + capa/contracapa + notas num arquivo só (o .docx vai dentro, extraível com qualquer programa de zip)">💾 Salvar como .BTDOC…</button>
+        <button class="mini-btn" onclick="docSaveDocx(false, false, 'docx')" title="Baixar cópia .docx (sem a capa)">⬇ .DOCX</button>
+        <button class="mini-btn" onclick="docSaveDocx(false, false, 'btdoc')" title="Baixar o projeto .btdoc (texto + capa + notas)">⬇ .BTDOC</button>
         <button class="mini-btn" onclick="docExportMd()" title="Exportar documento como Markdown (.md)">⬇ .MD</button>
-        <button class="mini-btn" onclick="docExportPdf()" title="Exportar PDF (sem marcações de referência)">📄 Exportar PDF</button>
+        <button class="mini-btn" onclick="docExportPdf()" title="Exportar PDF: normal, brochura (livreto para grampear no centro) ou 2 por folha; compactação, tons de cinza, marcadores e metadados">📄 Exportar PDF…</button>
       </div>
       <div id="doc-rib-edit" class="toolbar ed-toolbar doc-ribbon-pane" style="display:none">
         <button class="mini-btn" onmousedown="event.preventDefault()" onclick="docUndo()" title="Desfazer (Ctrl+Z)">↶ Desfazer (Ctrl+Z)</button>
@@ -911,16 +985,74 @@
           <button class="mini-btn" onclick="docActiveTableOp('del_row')" title="Remover linha da tabela ativa">− Linha</button>
           <button class="mini-btn" onclick="docActiveTableOp('add_col')" title="Adicionar coluna na tabela ativa">+ Coluna</button>
           <button class="mini-btn" onclick="docActiveTableOp('del_col')" title="Remover coluna da tabela ativa">− Coluna</button>
+          <button class="mini-btn" onclick="docTableProperties()" title="Bordas (visibilidade, cor, espessura), sombreamento, cabeçalho, zebra e largura — com prévia">⚙ Propriedades da tabela</button>
         </span>
         <span class="ed-sep"></span>
         <label class="mini-btn" style="cursor:pointer" title="Inserir imagem no documento">🖼 Imagem<input type="file" accept="image/*" style="display:none" onchange="docInsertImageFile(this)"></label>
         <button class="mini-btn" onclick="docResizeImage(-10)" title="Diminuir largura da imagem selecionada">🖼−</button>
         <button class="mini-btn" onclick="docResizeImage(10)" title="Aumentar largura da imagem selecionada">🖼+</button>
+        <button class="mini-btn" onclick="docImageProperties()" title="Formatar Imagem: layout, ajustes, borda e texto alternativo com prévia (ou botão direito na imagem)">⚙ Formatar imagem</button>
+      </div>
+      <div id="doc-rib-cover" class="toolbar ed-toolbar doc-ribbon-pane" style="display:none">
+        <button class="mini-btn key-save" id="doc-cover-btn-front" onclick="docEditCover('front')" title="Abre a capa no Editor de Imagens (camadas, textos, letreiros, imagens), no tamanho da página">📕 Criar capa</button>
+        <button class="mini-btn key-save" id="doc-cover-btn-back" onclick="docEditCover('back')" title="Abre a contracapa no Editor de Imagens, no tamanho da página">📗 Criar contracapa</button>
+        <label class="mini-btn" style="cursor:pointer" title="Usar uma imagem pronta como capa (ajusta à página; dá para editar depois)">🖼 Imagem → capa<input type="file" accept="image/*" style="display:none" onchange="docCoverFromImage('front', this)"></label>
+        <label class="mini-btn" style="cursor:pointer" title="Usar uma imagem pronta como contracapa">🖼 Imagem → contracapa<input type="file" accept="image/*" style="display:none" onchange="docCoverFromImage('back', this)"></label>
+        <button class="mini-btn" id="doc-cover-del-front" onclick="docRemoveCover('front')" title="Remover a capa">🗑 Capa</button>
+        <button class="mini-btn" id="doc-cover-del-back" onclick="docRemoveCover('back')" title="Remover a contracapa">🗑 Contracapa</button>
+        <span class="ed-sep"></span>
+        <label class="doc-cover-chk" title="Mostrar a capa antes da primeira página e a contracapa depois da última"><input type="checkbox" id="doc-cover-show" onchange="docSetCoverOpt('show', this.checked)"> Mostrar no documento</label>
+        <label class="doc-cover-chk" title="Padrão da janela Exportar PDF (só no PDF fiel)"><input type="checkbox" id="doc-cover-pdf" onchange="docSetCoverOpt('pdf', this.checked)"> Imprimir no PDF</label>
+        <label class="doc-cover-chk" title="Como nos livros: o verso da capa e o da contracapa ficam em branco"><input type="checkbox" id="doc-cover-blank" onchange="docSetCoverOpt('blank_inside', this.checked)"> Verso em branco</label>
+        <span class="ed-sep"></span>
+        <button class="mini-btn" onclick="docExportCoverSpread()" title="PDF com contracapa + lombada + capa numa folha só, com sangria (para gráfica, KDP, Clube de Autores…)">📐 Capa para gráfica…</button>
+        <span id="doc-cover-state" class="ref-name" style="font-size:11px"></span>
       </div>
       <div id="doc-rib-refs" class="toolbar ed-toolbar doc-ribbon-pane" style="display:none">
         <button class="mini-btn key-save" onclick="docAddRefAnnotation(false)" title="Marcar referência do projeto (invisível na exportação, salva no .studio.json)">🔖 Marcar Ref.</button>
         <button class="mini-btn key-save" onclick="docAddRefAnnotation(true)" title="Marcar texto de referência prioritário (consultado PRIMEIRO pelo auxílio de Lore)">⭐ Ref. Prioritária</button>
         <span class="ref-name" style="font-size:11.5px">Marcações ficam no .studio.json anexo e não aparecem na exportação final (.docx/.pdf).</span>
+      </div>
+      <div id="doc-rib-view" class="toolbar ed-toolbar doc-ribbon-pane doc-view-pane" style="display:none">
+        <div class="doc-view-group">
+          <div class="doc-view-btns">
+            <button class="doc-view-big" data-docmode="read" onclick="docSetViewMode('read')" title="Modo de Leitura: tela cheia, páginas lado a lado, sem edição (Esc sai)"><span>📖</span>Modo de<br>Leitura</button>
+            <button class="doc-view-big" data-docmode="print" onclick="docSetViewMode('print')" title="Layout de Impressão: páginas como serão impressas (padrão)"><span>📄</span>Layout de<br>Impressão</button>
+            <button class="doc-view-big" data-docmode="web" onclick="docSetViewMode('web')" title="Layout da Web: texto ocupa toda a largura, sem quebra visual de páginas"><span>🌐</span>Layout<br>da Web</button>
+          </div>
+          <div class="doc-view-cap">Modos de Exibição</div>
+        </div>
+        <div class="doc-view-group">
+          <div class="doc-view-btns">
+            <button class="doc-view-big" data-docpages="one" onclick="docSetPagesView('one')" title="Uma página por linha (rolagem vertical)"><span>▯</span>Uma<br>Página</button>
+            <button class="doc-view-big" data-docpages="side" onclick="docSetPagesView('side')" title="Lado a Lado: duas páginas por vez, como um livro aberto"><span>▯▯</span>Lado a<br>Lado</button>
+            <button class="doc-view-big" data-docpages="multi" onclick="docSetPagesView('multi')" title="Várias páginas: quantas couberem na largura"><span>▦</span>Várias<br>Páginas</button>
+            <button class="doc-view-big" data-docpages="booklet" onclick="docSetViewMode('print');docSetPagesView('booklet')" title="Livreto: mostra as folhas na ordem de impressão da brochura (grampeada no centro), com as páginas em branco que serão acrescentadas. Dá para editar normalmente."><span>📖</span>Livreto<br>(brochura)</button>
+          </div>
+          <div class="doc-view-cap">Páginas</div>
+        </div>
+        <div class="doc-view-group">
+          <div class="doc-view-btns" style="flex-direction:column;align-items:stretch;gap:4px">
+            <span style="display:inline-flex;gap:3px;align-items:center">
+              <button class="mini-btn" onclick="docZoomBy(1/1.1)" title="Diminuir zoom (Ctrl + roda do mouse sobre as páginas)">−</button>
+              <input id="doc-zoom-lbl" class="ed-zoom-lbl" value="100%" inputmode="decimal" title="Zoom: digite um valor (ex.: 85) e Enter" onfocus="this.select()" onkeydown="if(event.key==='Enter')this.blur();if(event.key==='Escape'){this.dataset.cancel=1;this.blur();}" onchange="docSetZoomPct(this.value, this)">
+              <button class="mini-btn" onclick="docZoomBy(1.1)" title="Aumentar zoom">+</button>
+              <button class="mini-btn" onclick="docSetZoom(1)" title="Zoom de 100%">100%</button>
+            </span>
+            <span style="display:inline-flex;gap:3px">
+              <button class="mini-btn" onclick="docZoomFit('width')" title="Ajustar a largura da página à janela">↔ Largura</button>
+              <button class="mini-btn" onclick="docZoomFit('page')" title="Ver a página inteira na janela">▯ Página inteira</button>
+            </span>
+          </div>
+          <div class="doc-view-cap">Zoom</div>
+        </div>
+        <div class="doc-view-group">
+          <div class="doc-view-btns" style="flex-direction:column;align-items:flex-start;gap:3px">
+            <label class="ed-chk"><input type="checkbox" id="doc-view-side" checked onchange="docToggleSidebar()"> Painel lateral</label>
+            <label class="ed-chk"><input type="checkbox" id="doc-view-marks" onchange="docToggleMarks()"> Marcas de formatação</label>
+          </div>
+          <div class="doc-view-cap">Mostrar</div>
+        </div>
       </div>
     </div>
   </div>
@@ -1007,6 +1139,10 @@
       </div>
     </div>
     <div class="doc-sidebar" id="doc-sidebar">
+      <div class="doc-side-head">
+        <span class="doc-side-title">Painel do documento</span>
+        <button type="button" class="mini-btn doc-side-collapse-btn" onclick="docToggleSideCollapse()" title="Recolher/expandir o painel lateral">»</button>
+      </div>
       <div class="lore-card">
         <div class="doc-card-head">
           <strong>Cabeçalho &amp; Rodapé</strong>
@@ -1062,15 +1198,6 @@
       <button class="doc-rib-tab vid-rib-tab" onclick="vidSwitchRibbon('media', this)">🧱 Camadas &amp; Mídia</button>
       <button class="doc-rib-tab vid-rib-tab" onclick="vidSwitchRibbon('guide3d', this)">💡 Guia 3D</button>
       <div class="doc-ribbon-quick">
-        <button class="mini-btn key-save" id="vid-play-btn" onclick="vidTogglePlay()" title="Reproduzir / Pausar (Espaço)">▶ Play</button>
-        <button class="mini-btn" onclick="vidStop()" title="Voltar ao frame 1">⏹</button>
-        <span id="vid-frame-lbl" class="ref-name" style="font-size:11.5px;min-width:80px">Frame 1 / 60</span>
-        <button class="mini-btn" id="vid-loop-btn" onclick="vidToggleLoopArea()" title="Ativar/desativar loop em trecho (In → Out)">🔁 Trecho</button>
-        <input id="vid-loop-in" type="number" min="1" max="1200" value="1" style="width:42px;font-size:11px" title="Frame inicial do loop (In)" onchange="vidSetLoopBounds()">
-        <span style="font-size:11px">–</span>
-        <input id="vid-loop-out" type="number" min="1" max="1200" value="60" style="width:42px;font-size:11px" title="Frame final do loop (Out)" onchange="vidSetLoopBounds()">
-        <button class="mini-btn" id="vid-undo-btn" onclick="vidUndo()" title="Desfazer ação no keyframe (Ctrl+Z)" disabled>↶</button>
-        <button class="mini-btn" id="vid-redo-btn" onclick="vidRedo()" title="Refazer ação no keyframe (Ctrl+Y / Ctrl+Shift+Z)" disabled>↷</button>
         <button class="mini-btn" onclick="vidSaveProject()" title="Salvar projeto completo de animação (.btvideo)">💾 Salvar .btvideo</button>
       </div>
     </div>
@@ -1123,6 +1250,10 @@
       </div>
       <div id="vid-rib-media" class="toolbar ed-toolbar doc-ribbon-pane vid-rib-pane" style="display:none;gap:6px;flex-wrap:wrap">
         <button class="mini-btn" onclick="vidAddLayer()" title="Nova camada visual na timeline">➕ Camada</button>
+        <button class="mini-btn" onclick="vidSetTool('text')" title="Ferramenta Texto: clique no palco para criar uma camada de texto editável">🔤 Texto</button>
+        <button class="mini-btn key-save" onclick="vidOpenWordArt()" title="Editor de Onomatopeias / Letreiros estilo WordArt: gera uma camada de texto editável (anime com Mover/Tween)">💥 Onomatopeias / Letreiros</button>
+        <button class="mini-btn" onclick="vidEditTextLayer()" title="Editar o texto da camada ativa">✏ Editar texto</button>
+        <button class="mini-btn" onclick="vidRasterizeTextLayer()" title="Converter texto em imagem (o texto deixa de ser editável; Ctrl+Z desfaz)">🖼 Converter texto em imagem</button>
         <label class="mini-btn" style="cursor:pointer" title="Inserir imagem do PC no Keyframe atual">📂 Imagem<input type="file" accept="image/*" style="display:none" onchange="vidImportImageFile(this)"></label>
         <button class="mini-btn" onclick="vidOpenTextModal()" title="Adicionar texto animável (objeto) no keyframe atual">🔤 +Texto</button>
         <button class="mini-btn" onclick="vidSendKfToFullEditor()" title="Opcional: editar este Keyframe no Editor de Imagens completo (camadas, laço magnético, vetorizador)">🎨 Editor Completo</button>
@@ -1154,6 +1285,8 @@
       <button class="ed-tool vid-tool" data-vtool="brush" onclick="vidSetTool('brush')" title="Pincel macio">🖌️</button>
       <button class="ed-tool vid-tool" data-vtool="spray" onclick="vidSetTool('spray')" title="Spray / Respingo com pontos coloridos aleatórios">💨</button>
       <button class="ed-tool vid-tool" data-vtool="eraser" onclick="vidSetTool('eraser')" title="Borracha">🧽</button>
+      <button class="ed-tool vid-tool" data-vtool="text" onclick="vidSetTool('text')" title="Texto: clique no palco para criar uma camada de texto editável; clique/duplo clique no texto para editar">🔤</button>
+      <button class="ed-tool vid-tool" data-vtool="clone" onclick="vidSetTool('clone')" title="Carimbo de clonagem: Alt+clique (ou 🎯 Origem) marca de onde copiar no quadro; depois pinte para copiar">🧬</button>
       <button class="ed-tool vid-tool" data-vtool="fill" onclick="vidSetTool('fill')" title="Balde de tinta">🪣</button>
       <button class="ed-tool vid-tool" data-vtool="wand" onclick="vidSetTool('wand')" title="Varinha: clique para remover cor/fundo do keyframe">🪄</button>
       <button class="ed-tool vid-tool" data-vtool="select" onclick="vidSetTool('select')" title="Seleção retangular no palco (Delete apaga; Ctrl+C/X copia/corta; Inverter Seleção disponível)">⬚</button>
@@ -1173,6 +1306,15 @@
         <label data-tool-opt="pressure" title="Pressão / Opacidade do pincel (5% a 100%)">Pressão: <strong id="vid-brush-op-lbl">100</strong>%
           <input id="vid-brush-op" type="range" min="5" max="100" value="100" oninput="document.getElementById('vid-brush-op-lbl').textContent=this.value">
         </label>
+        <label data-tool-opt="brush_shape" title="Ponta do lápis/pincel/borracha/carimbo">Ponta:
+          <select id="vid-shape" style="width:100%;margin-top:2px">
+            <option value="default" selected>Padrão da ferramenta</option>
+            <option value="custom">★ Ponta da biblioteca</option>
+          </select>
+        </label>
+        <button data-tool-opt="brush_shape" class="mini-btn key-save" onclick="vidOpenBrushLibrary()" title="Biblioteca de pontas com prévia (a mesma do Editor de Imagens e da Pintura 3D)">📚 Pontas</button>
+        <button data-tool-opt="clone" class="mini-btn" style="display:none" onclick="vidCloneSetSourceMode()" title="Marca a origem do carimbo com o próximo clique (no computador também dá Alt+clique)">🎯 Origem</button>
+        <label data-tool-opt="clone" class="ed-chk" style="display:none" title="Alinhado: a distância entre origem e pincel se mantém entre um traço e outro"><input id="vid-clone-aligned" type="checkbox" checked> Alinhado</label>
         <label data-tool-opt="spray" class="ed-chk" style="display:none" title="Quando marcado, usa cores aleatórias estilo arco-íris; desmarcado usa a cor da paleta"><input id="vid-spray-rand" type="checkbox"> Pintura cores aleatórias</label>
         <label data-tool-opt="spray" style="display:none" title="Ângulo de inclinação do jato do spray (0°–360°)">Ângulo: <strong id="vid-spray-ang-lbl">0</strong>°
           <input id="vid-spray-ang" type="range" min="0" max="360" step="5" value="0" oninput="document.getElementById('vid-spray-ang-lbl').textContent=this.value">
@@ -1185,6 +1327,20 @@
         </label>
         <label data-tool-opt="mirror" class="ed-chk"><input id="vid-sym-x" type="checkbox"> Espelho X</label>
         <label data-tool-opt="mirror" class="ed-chk"><input id="vid-sym-y" type="checkbox"> Espelho Y</label>
+        <label data-tool-opt="mirror" title="Barra de simetria deslocável no palco (arraste o ponto central azul)">Eixo Simetria:
+          <select id="vid-sym-axis" onchange="vidSetSymAxis(this.value)" style="width:100%;margin-top:2px">
+            <option value="off">Desligado</option>
+            <option value="vertical">Vertical (|)</option>
+            <option value="horizontal">Horizontal (—)</option>
+            <option value="angle">Ângulo livre (╱)</option>
+          </select>
+        </label>
+        <div id="vid-sym-angle-wrap" style="display:none;flex-direction:column;gap:3px">
+          <label>Ângulo: <strong id="vid-sym-angle-lbl">45°</strong>
+            <input id="vid-sym-angle" type="range" min="-90" max="90" value="45" oninput="vidSetSymAngle(this.value)">
+          </label>
+          <button class="mini-btn" onclick="vidResetSymAxis()" title="Centralizar barra de simetria no palco">↺ Centralizar barra</button>
+        </div>
         <label data-tool-opt="geo_type" title="Escolha a forma geométrica para desenhar ao usar ▭">Tipo de forma:
           <select id="vid-shape-type" onchange="vidSelectShapeType(this.value)" style="width:100%;margin-top:2px">
             <option value="rect" selected>▭ Retângulo</option>
@@ -1227,6 +1383,24 @@
       </div>
     </div>
     <div class="vid-main">
+      <div id="vid-play-bar" class="vid-kf-props vid-play-bar bt-collapsible">
+        <button type="button" class="mini-btn bt-bar-toggle" onclick="btToggleBar('vid-play-bar', this)" title="Recolher/expandir os controles de reprodução e zoom">▾ Controles</button>
+        <button class="mini-btn key-save" id="vid-play-btn" onclick="vidTogglePlay()" title="Reproduzir / Pausar (Espaço)">▶ Play</button>
+        <button class="mini-btn" onclick="vidStop()" title="Voltar ao frame 1">⏹</button>
+        <span id="vid-frame-lbl" class="ref-name" style="font-size:11.5px;min-width:80px">Frame 1 / 60</span>
+        <button class="mini-btn" id="vid-loop-btn" onclick="vidToggleLoopArea()" title="Ativar/desativar loop em trecho (In → Out)">🔁 Trecho</button>
+        <input id="vid-loop-in" type="number" min="1" max="1200" value="1" style="width:42px;font-size:11px" title="Frame inicial do loop (In)" onchange="vidSetLoopBounds()">
+        <span style="font-size:11px">–</span>
+        <input id="vid-loop-out" type="number" min="1" max="1200" value="60" style="width:42px;font-size:11px" title="Frame final do loop (Out)" onchange="vidSetLoopBounds()">
+        <button class="mini-btn" id="vid-undo-btn" onclick="vidUndo()" title="Desfazer ação no keyframe (Ctrl+Z)" disabled>↶</button>
+        <button class="mini-btn" id="vid-redo-btn" onclick="vidRedo()" title="Refazer ação no keyframe (Ctrl+Y / Ctrl+Shift+Z)" disabled>↷</button>
+        <span class="vid-zoom-ctl" title="Zoom da tela (roda do mouse sobre o palco; botão do meio arrasta)">
+          <button class="mini-btn" onclick="vidZoomBy(0.8)" title="Diminuir zoom">−</button>
+          <input id="vid-zoom-lbl" class="ed-zoom-lbl" value="100%" inputmode="decimal" title="Zoom: digite um valor (ex.: 350 ou 12,5) e Enter" onfocus="this.select()" onkeydown="if(event.key==='Enter')this.blur();if(event.key==='Escape'){this.dataset.cancel=1;this.blur();}" onchange="vidSetZoomPct(this.value, this)">
+          <button class="mini-btn" onclick="vidZoomBy(1.25)" title="Aumentar zoom">+</button>
+          <button class="mini-btn" onclick="vidFitView()" title="Ajustar o palco ao espaço disponível">Ajustar</button>
+        </span>
+      </div>
       <div class="vid-stage-area">
         <div class="vid-stage-wrap">
           <canvas id="vid-stage" width="800" height="600"></canvas>
@@ -1265,7 +1439,8 @@
           </span>
           <button type="button" class="mini-btn key-save" style="margin-left:auto" onclick="vidCloseGuide3D()" title="Voltar para a última camada de desenho">✕ Fechar (Desenhar)</button>
         </div>
-        <div id="vid-kf-props" class="vid-kf-props">
+        <div id="vid-kf-props" class="vid-kf-props bt-collapsible">
+          <button type="button" class="mini-btn bt-bar-toggle" onclick="btToggleBar('vid-kf-props', this)" title="Recolher/expandir as propriedades do keyframe">▾ Propriedades</button>
           <label title="Selecione um objeto independente desta camada para editar X, Y, Escala, Rotação e Pivô sem afetar outros itens">Alvo:
             <select id="vid-obj-select" style="width:auto;max-width:140px" onchange="vidSelectObj(this.value)">
               <option value="">Camada inteira (Keyframe)</option>
@@ -1361,15 +1536,16 @@
       </div>
       <div class="vid-timeline-wrap" id="vid-timeline-wrap">
         <div class="vid-tl-toolbar">
+          <button type="button" class="mini-btn bt-bar-toggle" onclick="btToggleBar('vid-timeline-wrap', this)" title="Recolher/expandir a timeline">▾</button>
           <span style="font-weight:600;color:var(--text)">Timeline</span>
           <span style="flex:1"></span>
-          <label style="display:flex;align-items:center;gap:5px;font-size:11px" title="Zoom horizontal da timeline (amplia frames, clipes de vídeo e waveform de áudio)">
+          <span class="vid-tl-zoomctl" style="display:flex;align-items:center;gap:5px;font-size:11px" title="Zoom horizontal da timeline (amplia frames, clipes de vídeo e waveform de áudio)">
             🔍 Zoom:
-            <button class="mini-btn" onclick="vidStepTimelineZoom(-6)" title="Diminuir zoom da timeline">−</button>
-            <input id="vid-tl-zoom" type="range" min="10" max="64" value="18" style="width:92px" oninput="vidSetTimelineZoom(this.value)">
-            <button class="mini-btn" onclick="vidStepTimelineZoom(6)" title="Aumentar zoom da timeline">+</button>
+            <button type="button" class="mini-btn" onclick="vidStepTimelineZoom(-6)" title="Diminuir zoom da timeline">−</button>
+            <input id="vid-tl-zoom" type="range" min="10" max="64" value="18" style="width:92px" oninput="vidSetTimelineZoom(this.value)" aria-label="Zoom da timeline">
+            <button type="button" class="mini-btn" onclick="vidStepTimelineZoom(6)" title="Aumentar zoom da timeline">+</button>
             <span id="vid-tl-zoom-lbl" style="min-width:34px;text-align:right">100%</span>
-          </label>
+          </span>
         </div>
         <div class="vid-tl-ruler" id="vid-tl-ruler"></div>
         <div class="vid-tl-rows" id="vid-tl-rows"></div>
@@ -1562,9 +1738,10 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
         <button class="mini-btn" onclick="m3dNewScene()" title="Limpar todo o palco 3D para começar um projeto do zero">📄 Novo (Limpar Palco)</button>
         <span class="ed-sep"></span>
         <label class="mini-btn" style="cursor:pointer" title="Abrir projeto .bt3d">📂 Abrir .bt3d<input type="file" accept=".bt3d,.json" style="display:none" onchange="m3dLoadProject(this)"></label>
-        <label class="mini-btn" style="cursor:pointer" title="Importar malha externa .OBJ ou .STL (ASCII/Binário)">📥 Importar .OBJ/.STL<input type="file" accept=".obj,.stl" style="display:none" onchange="m3dImportMeshFile(this)"></label>
+        <label class="mini-btn" style="cursor:pointer" title="Importar malha externa .OBJ, .STL (ASCII/Binário) ou .blend (Blender)">📥 Importar .OBJ/.STL/.blend<input type="file" accept=".obj,.stl,.blend" style="display:none" onchange="m3dImportMeshFile(this)"></label>
         <span class="ed-sep"></span>
         <button class="mini-btn" onclick="m3dSaveProject()" title="Salvar projeto completo (.bt3d com malha, código JS e juntas)">💾 Salvar .bt3d</button>
+        <button class="mini-btn" onclick="m3dSaveAsModel()" title="Salvar a cena atual como Modelo 3D reutilizável na barra de Modelos e na Guia 3D">🧩 Salvar como Modelo</button>
         <button class="mini-btn" onclick="m3dExportObj()" title="Exportar malha em .OBJ">⬇ .OBJ</button>
         <button class="mini-btn" onclick="m3dExportStl()" title="Exportar malha em .STL (impressão 3D)">⬇ .STL</button>
       </div>
@@ -1583,6 +1760,7 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
       </div>
       <div id="m3d-rib-mesh" class="toolbar ed-toolbar doc-ribbon-pane m3d-rib-pane" style="display:none;gap:6px;flex-wrap:wrap">
         <button class="mini-btn" onclick="m3dSubdivide()" title="Subdividir malha para mais detalhes na escultura">▦ Subdividir</button>
+        <button class="mini-btn" onclick="m3dReducePolys()" title="Reduzir polígonos (~50% por clique; Ctrl+Z desfaz)">▫ Reduzir</button>
         <span class="ed-sep"></span>
         <label class="ed-chk" style="font-size:11.5px"><input id="m3d-sym" type="checkbox" checked> Simetria X</label>
         <label class="ed-chk" style="font-size:11.5px"><input id="m3d-wire" type="checkbox" onchange="m3dRender()"> Arame</label>
@@ -1627,11 +1805,12 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
     <label id="m3d-bar-segs-wrap" style="display:none;align-items:center;gap:4px">Seg.:
       <input id="m3d-bar-segs" type="number" min="4" max="32" step="2" style="width:48px" onchange="m3dSetObjSegs(this.value)">
     </label>
+    <button class="mini-btn" onclick="m3dReducePolys()" title="Diminuir a quantidade de polígonos (~50% por clique, mantém objetos e cores; Ctrl+Z desfaz)">▫ −Polígonos</button>
     <button class="mini-btn" onclick="m3dSubdivide()" title="Aumentar quantidade de polígonos da malha">▦ +Polígonos</button>
   </div>
   <div class="m3d-workspace">
     <div class="ed-tools" id="m3d-tools">
-      <div class="ed-tools-head"><strong class="ed-tools-title">Escultura</strong></div>
+      <div class="ed-tools-head"><strong class="ed-tools-title">Escultura</strong><button type="button" class="mini-btn ed-tools-collapse-btn" onclick="btToggleToolsPanel(this)" title="Recolher/expandir barra de ferramentas">«</button></div>
       <button class="ed-tool m3d-tool active" data-m3dtool="orbit" onclick="m3dSetTool('orbit')" title="Orbitar câmera (arraste; botão direito também orbita)">🔄</button>
       <button class="ed-tool m3d-tool" data-m3dtool="select" onclick="m3dSetTool('select')" title="Selecionar / Mover Objeto ou Grupo (Shift+clique seleciona vários; Alt+arraste escala; Ctrl+arraste gira)">📦</button>
       <button class="ed-tool m3d-tool" data-m3dtool="grab" onclick="m3dSetTool('grab')" title="Grab: puxar vértices na direção do arraste">✋</button>
@@ -1677,7 +1856,13 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
             <option value="round">Ponta: Redonda</option>
             <option value="square">Ponta: Quadrada</option>
             <option value="soft">Ponta: Macia</option>
+            <option value="custom">★ Ponta da biblioteca</option>
+            <option value="clone">🧬 Carimbo (clonar textura)</option>
           </select>
+          <div style="display:flex;gap:3px;flex-wrap:wrap">
+            <button class="mini-btn" style="font-size:10.5px" onclick="m3dOpenBrushLibrary()" title="Biblioteca de pontas com prévia (a mesma do Editor de Imagens e da Animação)">📚 Pontas</button>
+            <button class="mini-btn" style="font-size:10.5px" onclick="m3dCloneSetSourceMode()" title="Carimbo: marca a origem com o próximo clique no modelo (ou Alt+clique). Funciona no modo Textura UV">🎯 Origem</button>
+          </div>
           <div style="display:flex;align-items:center;gap:3px">
             <select id="m3d-paint-mode" onchange="m3dSetPaintMode(this.value)" style="flex:1;font-size:10.5px" title="Modo de pintura 3D">
               <option value="strokes">Traços 3D</option>
@@ -1699,6 +1884,19 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
     </div>
     <div class="m3d-viewport" id="m3d-viewport">
       <div id="m3d-single-wrap" class="m3d-single-wrap">
+        <div class="m3d-single-viewsel" title="Ângulo da câmera nesta vista (Livre = orbitar à vontade)" onpointerdown="event.stopPropagation()" onmousedown="event.stopPropagation()" ontouchstart="event.stopPropagation()" oncontextmenu="event.stopPropagation()" onwheel="event.stopPropagation()">
+          <span>👁</span>
+          <select id="m3d-single-view" onchange="m3dSetSingleView(this.value)" aria-label="Ângulo da vista">
+            <option value="free">Livre</option>
+            <option value="front">Frontal (Frente)</option>
+            <option value="back">Frontal (Costas)</option>
+            <option value="right">Lateral (Direita)</option>
+            <option value="left">Lateral (Esquerda)</option>
+            <option value="top">Superior (Topo)</option>
+            <option value="bottom">Inferior (Baixo)</option>
+            <option value="iso">Isométrica</option>
+          </select>
+        </div>
         <canvas id="m3d-stage"></canvas>
         <canvas id="m3d-gl" style="display:none"></canvas>
         <canvas id="m3d-overlay"></canvas>
@@ -1708,6 +1906,7 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
     </div>
     <div class="m3d-side">
       <div class="toolbar cfg-tabs" style="padding:4px 6px">
+        <button type="button" class="mini-btn m3d-side-collapse-btn" onclick="btToggleM3dSide(this)" title="Recolher/expandir o painel lateral (Código / Juntas / Modelos)">»</button>
         <button class="mini-btn on" id="m3d-tab-code" onclick="m3dSwitchSide('code')">📜 Código JS</button>
         <button class="mini-btn" id="m3d-tab-rig" onclick="m3dSwitchSide('rig')">🦴 Juntas Rig</button>
         <button class="mini-btn" id="m3d-tab-models" onclick="m3dSwitchSide('models')">📚 Modelos</button>
@@ -1824,6 +2023,8 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
         </div>
       </div>
 
+      <div id="bt-update-card" class="bt-update-card"></div>
+
       <div style="background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:14px 16px">
         <h3 style="margin:0 0 8px 0;font-size:14px;color:var(--accent)">📜 Licença (em português claro, sem tecniquês)</h3>
         <p style="font-size:12.5px;line-height:1.55;margin:0;color:var(--text)">
@@ -1841,7 +2042,25 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
         <h3 style="margin:0 0 10px 0;font-size:14px;color:var(--accent)">🗂 Datalog de Alterações (Majors &amp; Minors)</h3>
         <div style="display:flex;flex-direction:column;gap:8px;font-size:12.5px;line-height:1.5">
           <div>
-            <strong>v1.8.2 (Atual)</strong> — <b>Escala/Auto-Rig 3D, Fluxo .BTPIC na Galeria &amp; Correção do Sidecar:</b>
+            <strong>v1.10.0 (Atual)</strong> — <b>Segurança, Importar/Exportar Projetos, Pasta de Projeto &amp; MCP:</b>
+            <b>Segurança:</b> rotas de fontes e pincéis agora exigem permissão de imagens; validação do Host contra DNS rebinding; CSP e <code>X-Frame-Options</code>; atualização automática endurecida (o repositório remoto tem que ser exatamente o oficial); teto de descompressão no importador <code>.blend</code>; segredo do lançador em <code>/api/launch/register</code>; poda de sessões expiradas; provedor personalizado não aceita base link-local; <b>MCP:</b> <code>output_path</code> das imagens validado (sem destino, a imagem vai para a galeria <code>&lt;pasta de dados&gt;\imagens</code>; caminho absoluto só dentro da pasta de dados, da pasta de um projeto ou de pastas liberadas); <b>rate limiting</b> nas rotas de API (<code>429</code> + <code>Retry-After</code>: 1200 req/min neste PC, 120/min na rede, 600/min por usuário logado).
+            <b>Importar / Exportar projetos:</b> um projeto vira um pacote <code>.btproj.zip</code> versionado com manifesto; a importação pergunta onde cada arquivo vai parar e grava <code>project_import.json</code>; limite de 60 MB em rede (upload em partes até 512 MB; no localhost, lê o pacote direto do disco, sem upload); um seletor só, que detecta localhost ou rede; destino automático do projeto correspondente; conflitos com tamanho, criação e alteração, abrir para comparar e <b>sobrescrever / pular / renomear</b>.
+            <b>Pasta de projeto:</b> cada universo agora é uma pasta de verdade, <code>&lt;pasta de dados&gt;\projetos\&lt;nome&gt;\</code> com <code>project.json</code> versionado e arquivos copiados para dentro, com caminhos relativos; universo antigo continua funcionando sem migração, e a migração é explícita, com backup e <b>Desfazer</b>; excluir um projeto pergunta antes e lista os arquivos com <b>Abrir local</b> (manter órfãos ou deletar); o tutorial de exemplo já nasce no formato novo; correção da duplicação ao exportar e importar de volta no mesmo ambiente.
+            <b>Outros:</b> provedor <b>Meta Muse</b> no <code>.env.example</code> e abertura do painel sem pausa.
+          </div>
+          <div>
+            <strong>v1.9.0</strong> — <b>Atualização Automática, PDF Fiel/Brochura, Editor de Texto estilo Word, Pincéis &amp; Blender:</b>
+            <b>Atualização automática:</b> o Studio procura sozinho o último release (<i>Latest</i>) no GitHub, mostra as novidades e atualiza com um clique (<code>.exe</code>, <code>.deb</code>, Git ou pasta), conferindo o <code>SHA256SUMS</code>, com cópia de segurança e <b>↩ Voltar versão</b>; pode ser desligada no card de atualização da aba Sobre.
+            <b>Duplo clique:</b> arquivos <code>.btpic</code>, <code>.bt3d</code>, <code>.btvideo</code> e <code>.btdoc</code> abrem direto no editor certo (Windows e Linux).
+            <b>Capa &amp; .btdoc:</b> aba <b>📕 Capa</b> no Editor de Texto (capa e contracapa feitas no Editor de Imagens, no PDF e na brochura), <b>Capa para gráfica</b> com lombada calculada e sangria, e o projeto <code>.btdoc</code> (zip com o <code>.docx</code>, o texto, a capa e as notas).
+            <b>PDF &amp; Editor de Texto:</b> <b>PDF fiel à tela</b> (imagens, fontes reais, cores) gerado pelo Chrome/Edge/Chromium sem janela no Windows, Linux e Termux, com envio em partes e progresso para livros grandes (700+ páginas); exportação em <b>brochura</b> (livreto grampeado no centro, A5 em A4) e visualização Livreto; faixa <b>Exibição</b> (zoom, páginas lado a lado, modo de leitura, layout web); menus de contexto estilo Word com pesquisa na web/Lore e janelas de propriedades de tabela e imagem; <b>Ctrl+clique no sumário</b> leva até o capítulo (lê e grava os links do sumário do Word).
+            <b>Fontes, Pincéis &amp; Textos:</b> fontes do sistema e importadas (<code>.ttf/.otf/.woff</code>); motor de pincel único nos três editores, biblioteca de pontas (<code>.btbrush</code>) com prévia e <b>Carimbo de clonagem</b>; camadas de texto editáveis e editor de <b>Onomatopeias/Letreiros</b> estilo WordArt.
+            <b>Animação / Vídeo:</b> controles de reprodução numa barra recolhível acima do palco, zoom do palco, propriedades do keyframe e timeline recolhíveis, texto/onomatopeias e simetria no vídeo; todas as ribbons recolhíveis.
+            <b>Modelador 3D:</b> importação de <code>.blend</code> (Blender, com ou sem o programa instalado), tela de importação com simplificar/suavizar, botão <code>-Polígonos</code>, <b>Salvar como Modelo</b>, ferramentas só no objeto selecionado, seletor de ângulo na vista única e barra de progresso global.
+            <b>Outros:</b> provedor <b>Meta Muse</b> no rodízio de IA, prévia <code>.btpic</code> mesclada na galeria, leitura de PSD mais rápida e robusta, melhorias no celular.
+          </div>
+          <div>
+            <strong>v1.8.2</strong> —<b>Escala/Auto-Rig 3D, Fluxo .BTPIC na Galeria &amp; Correção do Sidecar:</b>
             <b>Guia 3D &amp; Rig 2D:</b> escala 3D proporcional e por eixos (<code>X/Y/Z</code> + cabeça) em painel flutuante com sliders em <code>%</code>, arraste de juntas orientado à câmera, importação de <code>.btpic</code> nos Assets com auto-rig via Guia 3D (divisão/ignorar membros), edição de rig/componentes e remoção de instâncias de asset.
             <b>Editor, Galeria &amp; Vídeo:</b> Spray com cor da paleta por padrão, toggle de cores aleatórias, ângulo (<code>0–360°</code>) e distância; galeria com badge <code>.btpic</code>, projeto anexo em camadas preservado ao re-salvar, escolha de destino ao exportar/salvar (navegador, galeria ou Salvar como), importação de imagens/<code>PSD</code>/<code>.btpic</code> com preview e bloqueio de camadas ocultas.
             <b>Instalador &amp; Plugin Sidecar:</b> sincronização completa dos módulos do servidor no sidecar/plugin (<code>instalar_motores.ps1</code> e <code>update.ps1</code>), corrigindo falha de inicialização por módulo ausente.
@@ -2268,6 +2487,8 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
   </div>
 </div>
 
+<script src="/ui/progress.js"></script>
+<script src="/ui/mesh_tools.js"></script>
 <script src="/ui/guide_3d_models.js"></script>
 <script src="/ui/models/bust_anatomical.js"></script>
 <script src="/ui/models/bust_lowpoly.js"></script>
@@ -2275,16 +2496,21 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
 <script src="/ui/models/mannequin_lowpoly.js"></script>
 <script src="/ui/models/hand_anatomical.js"></script>
 <script src="/ui/guide_3d.js"></script>
+<script src="/ui/brush_engine.js"></script>
+<script src="/ui/fonts.js"></script>
+<script src="/ui/text_art.js"></script>
 <script src="/ui/pixel_editor.js"></script>
 <script src="/ui/spritesheet_studio.js"></script>
 <script src="/ui/lore_studio.js"></script>
 <script src="/ui/doc_editor.js"></script>
 <script src="/ui/project_ide.js"></script>
+<script src="/ui/project_transfer.js"></script>
 <script src="/ui/video_rig2d.js"></script>
 <script src="/ui/video_morph.js"></script>
 <script src="/ui/video_studio.js"></script>
 <script src="/ui/model3d_studio.js"></script>
 <script src="/ui/studio.js"></script>
 <script src="/ui/icon_pack.js"></script>
+<script src="/ui/updater.js"></script>
 </body>
 </html>

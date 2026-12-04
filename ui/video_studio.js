@@ -715,6 +715,25 @@
       ctx.restore();
     }
 
+    if (vidState.sym.mode !== 'off' && !vidState.playing && !vidState.exporting) {
+      const { cx, cy } = vidSymOrigin();
+      const th = vidSymRad();
+      const span = Math.max(vidState.w, vidState.h) * 1.5;
+      const dx = Math.cos(th) * span, dy = Math.sin(th) * span;
+      const k = stage.width / Math.max(1, stage.getBoundingClientRect().width || stage.width);
+      ctx.save();
+      ctx.strokeStyle = 'rgba(0, 229, 255, 0.85)';
+      ctx.lineWidth = 1.5 * k;
+      ctx.setLineDash([6 * k, 4 * k]);
+      ctx.beginPath(); ctx.moveTo(cx - dx, cy - dy); ctx.lineTo(cx + dx, cy + dy); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = vidState.sym.dragging ? '#ffec27' : '#00e5ff';
+      ctx.strokeStyle = '#0f1115';
+      ctx.lineWidth = 2 * k;
+      ctx.beginPath(); ctx.arc(cx, cy, 6 * k, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.restore();
+    }
+
     if ($('vid-frame-lbl')) $('vid-frame-lbl').textContent = `Frame ${vidState.curFrame} / ${vidState.totalFrames}`;
     syncKfPropsInputs();
     syncClipPropsBar();
@@ -1176,7 +1195,8 @@
       const lockChk = makeLockCheckbox(l);
       const nm = document.createElement('span');
       nm.style.cssText = 'flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
-      nm.textContent = l.name;
+      nm.textContent = (l.textData ? (l.textData.kind === 'wordart' ? '💥 ' : '🅣 ') : '') + l.name;
+      if (l.textData) { nm.title = 'Camada de texto editável — duplo clique no palco com a ferramenta T para editar'; nm.ondblclick = e => { e.stopPropagation(); vidState.activeLayer = i; window.vidEditTextLayer(); }; }
       const moveLayer = dir => {
         const j = i + dir;
         if (j < 0 || j >= vidState.layers.length) return;
@@ -1978,6 +1998,177 @@
     renderStage();
   };
 
+  // ---------------- Camadas de texto (ferramenta T e Onomatopeias/Letreiros) ----------------
+  // A camada guarda o texto (textData) e cada keyframe dela recebe o desenho; mover/girar/tween
+  // continuam pelos keyframes, como em qualquer camada.
+  const VID_TEXT_SAFE = new Set(['text', 'move', 'rotate', 'select', 'eyedropper', 'rig']);
+  vidState.sym = { mode: 'off', cx: null, cy: null, angle: 45, dragging: false };
+
+  function renderVidTextLayer(l) {
+    if (!l || !l.textData || !window.BtTextArt) return;
+    const r = window.BtTextArt.render(l.textData);
+    const x = Math.round(l.textData.cx - r.w / 2), y = Math.round(l.textData.cy - r.h / 2);
+    Object.values(l.keyframes || {}).forEach(kf => {
+      if (!kf || !kf.ctx) return;
+      kf.ctx.clearRect(0, 0, kf.canvas.width, kf.canvas.height);
+      kf.ctx.drawImage(r.canvas, x, y);
+    });
+    l.textBox = { x, y, w: r.w, h: r.h };
+  }
+  window.addEventListener('bt-fonts-loaded', e => {
+    const fam = e.detail && e.detail.family;
+    let any = false;
+    vidState.layers.forEach(l => { if (l.textData && l.textData.font === fam) { renderVidTextLayer(l); any = true; } });
+    if (any && vidState.inited) renderStage();
+  });
+  function vidTextBox(l) {
+    if (!l.textData || !window.BtTextArt) return null;
+    if (!l.textBox) {
+      const r = window.BtTextArt.render(l.textData);
+      l.textBox = { x: Math.round(l.textData.cx - r.w / 2), y: Math.round(l.textData.cy - r.h / 2), w: r.w, h: r.h };
+    }
+    return l.textBox;
+  }
+  function vidTextName(td) {
+    const t = String(td.text || '').replace(/\s+/g, ' ').trim();
+    return (t.length > 22 ? t.slice(0, 22) + '…' : t) || 'Texto';
+  }
+  function vidCurKfOf(l) {
+    if (l.keyframes[vidState.curFrame]) return l.keyframes[vidState.curFrame];
+    const fs = Object.keys(l.keyframes).map(Number).sort((a, b) => a - b);
+    const prev = fs.filter(f => f <= vidState.curFrame).pop();
+    return l.keyframes[prev != null ? prev : fs[0]];
+  }
+  function vidCreateTextLayer(td) {
+    const l = { id: Math.random().toString(36).slice(2, 8), name: vidTextName(td), visible: true, keyframes: {}, textData: td };
+    l.keyframes[Math.max(1, vidState.curFrame || 1)] = makeKfCanvas();
+    vidState.layers.push(l);
+    vidState.activeLayer = vidState.layers.length - 1;
+    renderVidTextLayer(l);
+    renderTimeline();
+    renderStage();
+    return l;
+  }
+  function vidUpdateTextLayer(l, td) {
+    const idx = vidState.layers.indexOf(l);
+    if (idx < 0) return;
+    vidState.activeLayer = idx;
+    const kf = vidCurKfOf(l);
+    if (kf) pushVidUndo(kf); // o desfazer guarda o texto anterior da camada
+    if (l.textData && l.name === vidTextName(l.textData)) l.name = vidTextName(td);
+    l.textData = td;
+    renderVidTextLayer(l);
+    renderTimeline();
+    renderStage();
+  }
+  function vidNewTextAt(pt) {
+    const TA = window.BtTextArt;
+    if (!TA) { alert('ui/text_art.js não carregou. Reinicie o Studio e recarregue a página (Ctrl+F5).'); return; }
+    const td = TA.defaults('text', vidState.w, vidState.h);
+    td.align = 'left';
+    td.text = '';
+    td.color = $('vid-color')?.value || '#000000';
+    TA.openTextDialog({
+      td, editing: false,
+      onApply: res => {
+        const r = TA.render(res);
+        res.cx = Math.round(pt.x + r.w / 2); // o clique marca o canto superior esquerdo
+        res.cy = Math.round(pt.y + r.h / 2);
+        vidCreateTextLayer(res);
+        if (window.setStatus) setStatus('🅣 Camada de texto criada — anime com ✋ Mover/Tween; clique nela com 🔤 para editar.');
+      },
+      onWordArt: res => { res.cx = Math.round(pt.x); res.cy = Math.round(pt.y); window.vidOpenWordArt(null, res); },
+    });
+  }
+  function vidTextGuard(l) {
+    if (!l || !l.textData) return true;
+    const ok = confirm(`"${l.name}" é uma camada de TEXTO editável.\n\nPara pintar, apagar ou preencher nela, é preciso converter o texto em imagem (o texto deixa de ser editável).\n\nConverter agora?`);
+    if (!ok) { if (window.setStatus) setStatus('✏ Camada de texto: use 🔤 para editar, ✋ para mover, ou "🖼 Converter texto em imagem".'); return false; }
+    const kf = vidCurKfOf(l);
+    if (kf) pushVidUndo(kf);
+    delete l.textData;
+    delete l.textBox;
+    renderTimeline();
+    return true;
+  }
+  window.vidEditTextLayer = function () {
+    const l = vidState.layers[vidState.activeLayer];
+    const TA = window.BtTextArt;
+    if (!l || !l.textData || !TA) { if (window.setStatus) setStatus('A camada ativa não é de texto.'); return; }
+    const td = JSON.parse(JSON.stringify(l.textData));
+    if (td.kind === 'wordart') { window.vidOpenWordArt(l); return; }
+    TA.openTextDialog({
+      td, editing: true,
+      onApply: res => { vidUpdateTextLayer(l, res); if (window.setStatus) setStatus('✏ Texto atualizado (continua editável).'); },
+      onWordArt: res => window.vidOpenWordArt(l, res),
+    });
+  };
+  window.vidRasterizeTextLayer = function () {
+    const l = vidState.layers[vidState.activeLayer];
+    if (!l || !l.textData) { if (window.setStatus) setStatus('A camada ativa não é de texto.'); return; }
+    const kf = vidCurKfOf(l);
+    if (kf) pushVidUndo(kf);
+    delete l.textData;
+    delete l.textBox;
+    renderTimeline();
+    renderStage();
+    if (window.setStatus) setStatus(`🖼 "${l.name}" convertida em imagem (Ctrl+Z desfaz).`);
+  };
+  // layer: camada a editar (ou null = nova); base: texto vindo da janela T
+  window.vidOpenWordArt = function (layer, base) {
+    const TA = window.BtTextArt;
+    if (!TA) { alert('ui/text_art.js não carregou. Reinicie o Studio e recarregue a página (Ctrl+F5).'); return; }
+    const editing = layer && layer.textData ? layer : null;
+    const d = TA.defaults('wordart', vidState.w, vidState.h);
+    const td = base ? JSON.parse(JSON.stringify(base)) : editing ? JSON.parse(JSON.stringify(editing.textData)) : d;
+    for (const k of Object.keys(d)) if (td[k] === undefined) td[k] = d[k];
+    if (base && base.kind !== 'wordart') { // texto simples ganhando estilo: mantém texto, fonte e cor
+      const keep = { text: base.text, font: base.font, size: base.size, color: base.color, cx: base.cx, cy: base.cy };
+      Object.assign(td, d, Object.fromEntries(Object.entries(keep).filter(([, v]) => v != null && v !== '')));
+    }
+    td.kind = 'wordart';
+    TA.openWordArtEditor({
+      td, editing: !!editing,
+      hint: 'Depois: anime com ✋ Mover / Tween nos keyframes; 🔤 no texto edita; "🖼 Converter texto em imagem" na faixa Camadas &amp; Mídia.',
+      onApply: res => {
+        if (editing) vidUpdateTextLayer(editing, res);
+        else {
+          if (res.cx == null || res.cy == null) { res.cx = Math.round(vidState.w / 2); res.cy = Math.round(vidState.h / 2); }
+          vidCreateTextLayer(res);
+        }
+        if (window.setStatus) setStatus(editing ? '💥 Letreiro atualizado (continua editável).' : '💥 Letreiro criado como camada editável — anime com ✋ Mover/Tween.');
+      },
+    });
+  };
+
+  // ---------------- Barra de simetria (igual à do Editor de Imagens) ----------------
+  function vidSymOrigin() {
+    return { cx: vidState.sym.cx != null ? vidState.sym.cx : vidState.w / 2, cy: vidState.sym.cy != null ? vidState.sym.cy : vidState.h / 2 };
+  }
+  function vidSymRad() {
+    if (vidState.sym.mode === 'vertical') return Math.PI / 2;
+    if (vidState.sym.mode === 'horizontal') return 0;
+    return ((vidState.sym.angle || 0) * Math.PI) / 180;
+  }
+  window.vidSetSymAxis = function (mode) {
+    vidState.sym.mode = mode || 'off';
+    if (vidState.sym.cx == null) vidState.sym.cx = vidState.w / 2;
+    if (vidState.sym.cy == null) vidState.sym.cy = vidState.h / 2;
+    const aw = $('vid-sym-angle-wrap');
+    if (aw) aw.style.display = vidState.sym.mode === 'angle' ? 'flex' : 'none';
+    renderStage();
+  };
+  window.vidSetSymAngle = function (deg) {
+    vidState.sym.angle = Number(deg) || 0;
+    if ($('vid-sym-angle-lbl')) $('vid-sym-angle-lbl').textContent = vidState.sym.angle + '°';
+    renderStage();
+  };
+  window.vidResetSymAxis = function () {
+    vidState.sym.cx = vidState.w / 2;
+    vidState.sym.cy = vidState.h / 2;
+    renderStage();
+  };
+
   window.vidAddLayer = function () {
     const l = { id: Math.random().toString(36).slice(2, 8), name: `Camada ${vidState.layers.length + 1}`, visible: true, keyframes: {} };
     l.keyframes[1] = makeKfCanvas();
@@ -2504,6 +2695,7 @@
         parentLink: l.parentLink || null,
         isGuide3D: !!l.isGuide3D,
         exportable: !!l.exportable,
+        textData: l.textData || null,
         keyframes: Object.fromEntries(
           Object.entries(l.keyframes).map(([f, kf]) => [f, {
             x: kf.x, y: kf.y, scale: kf.scale, rot: kf.rot, opacity: kf.opacity, tween: !!kf.tween,
@@ -2575,6 +2767,7 @@
       const newLayers = [];
       for (const lData of (data.layers || [])) {
         const nl = { id: lData.id || Math.random().toString(36).slice(2, 8), name: lData.name || 'Camada', visible: lData.visible !== false, locked: !!lData.locked, opacity: lData.opacity != null ? lData.opacity : 100, blend: lData.blend || 'source-over', rig: lData.rig || null, parentLink: lData.parentLink || null, isGuide3D: !!lData.isGuide3D, exportable: !!lData.exportable, keyframes: {} };
+        if (lData.textData && typeof lData.textData === 'object') nl.textData = lData.textData;
         for (const [fKey, kfData] of Object.entries(lData.keyframes || {})) {
           const kf = makeKfCanvas();
           kf.x = kfData.x || 0; kf.y = kfData.y || 0;
@@ -2997,6 +3190,7 @@
       rigPose: kf.rigPose ? JSON.parse(JSON.stringify(kf.rigPose)) : null,
       guide3d: kf.guide3d ? JSON.parse(JSON.stringify(kf.guide3d)) : null,
       objects: Array.isArray(kf.objects) ? kf.objects.map(cloneKfObject) : [],
+      textData: (vidState.layers[vidState.activeLayer] || {}).textData ? JSON.parse(JSON.stringify(vidState.layers[vidState.activeLayer].textData)) : null,
     };
   }
 
@@ -3014,6 +3208,11 @@
     kf.rigPose = item.rigPose ? JSON.parse(JSON.stringify(item.rigPose)) : null;
     kf.guide3d = item.guide3d ? JSON.parse(JSON.stringify(item.guide3d)) : null;
     kf.objects = Array.isArray(item.objects) ? item.objects.map(cloneKfObject) : [];
+    const tl = vidState.layers[item.layer];
+    if (tl && 'textData' in item) {
+      if (item.textData) { tl.textData = JSON.parse(JSON.stringify(item.textData)); renderVidTextLayer(tl); }
+      else { delete tl.textData; delete tl.textBox; }
+    }
   }
 
   function pushVidUndo(kf, keepRedo) {
@@ -3290,81 +3489,68 @@
       pushVidUndo(kf);
       if (bakeKfRotationToCanvas(kf)) renderStage();
     };
+    // Toque do pincel: o desenho vem do motor compartilhado (ui/brush_engine.js); as simetrias,
+    // o keyframe e a pressão continuam sendo do editor de animação.
+    const vidBrushOpts = (sz, op, col) => {
+      const tool = vidState.tool;
+      const isErase = (tool === 'eraser' || vidState.paintTransparent) && tool !== 'clone';
+      const custom = ($('vid-shape')?.value || 'default') === 'custom';
+      return {
+        size: sz, color: col, opacity: op, pixel: false, erase: isErase,
+        shape: custom ? 'tip' : (tool === 'brush' && !isErase) || tool === 'clone' ? 'soft' : 'round',
+        spray: tool === 'spray' ? { rand: !!$('vid-spray-rand')?.checked, angle: Number($('vid-spray-ang')?.value) || 0, dist: Number($('vid-spray-dist')?.value) || 35 } : null,
+        clone: tool === 'clone' ? vidState.cloneJob : null,
+        stroke: vidState.brushStroke || null,
+      };
+    };
     const stampOnKf = (kf, x, y, ptrPressure) => {
+      if (!window.BtBrush) { if (window.setStatus) setStatus('⚠ ui/brush_engine.js não carregou — reinicie o Studio e recarregue a página (Ctrl+F5).'); return; }
+      if (vidState.tool === 'clone' && !vidState.cloneJob) return;
       const sz = parseInt($('vid-bsize')?.value, 10) || 4;
       const baseOp = Math.max(0.05, Math.min(1, (Number($('vid-brush-op')?.value) || 100) / 100));
       const pMul = (ptrPressure != null && ptrPressure > 0 && ptrPressure < 1) ? ptrPressure : 1;
       const op = Math.max(0.04, Math.min(1, baseOp * pMul));
       const col = $('vid-color')?.value || '#000000';
-      const ctx = kf.ctx;
       const sx = $('vid-sym-x')?.checked, sy = $('vid-sym-y')?.checked;
       const lp = toKfLocalPt(kf, { x, y });
+      const o = vidBrushOpts(sz, op, col);
+      if (!window.BtBrush.gate(vidState.brushStroke, lp.x, lp.y, o)) return;
       const pts = [[lp.x, lp.y]];
       if (sx) pts.push([vidState.w - pts[0][0], pts[0][1]]);
       if (sy) pts.push([pts[0][0], vidState.h - pts[0][1]]);
       if (sx && sy) pts.push([vidState.w - pts[0][0], vidState.h - pts[0][1]]);
-      const isErase = vidState.tool === 'eraser' || vidState.paintTransparent;
-      const isSoft = vidState.tool === 'brush';
-      const isSpray = vidState.tool === 'spray';
-      ctx.save();
-      ctx.globalAlpha = op;
-      if (isSpray && !isErase) {
-        const randCol = !!$('vid-spray-rand')?.checked;
-        const angRad = ((Number($('vid-spray-ang')?.value) || 0) * Math.PI) / 180;
-        const dNorm = Math.max(0.1, Math.min(1, (Number($('vid-spray-dist')?.value) || 35) / 100));
-        const rad = Math.max(3, sz * (0.7 + 2.3 * dNorm));
-        const count = Math.max(10, Math.min(56, Math.round((10 + sz * 1.5) * (1.25 - 0.55 * dNorm))));
-        const coneLen = rad * (0.55 + 0.85 * dNorm);
-        const dot = Math.max(1.2, Math.min(3, sz * 0.14));
-        ctx.globalAlpha = op * (0.98 - 0.52 * dNorm);
-        pts.forEach(([px, py]) => {
-          for (let i = 0; i < count; i++) {
-            const t = Math.pow(Math.random(), 1.35);
-            const along = t * coneLen;
-            const spread = rad * (0.3 + 0.7 * dNorm) * (0.25 + 0.75 * t);
-            const perp = (Math.random() - 0.5) * 2 * spread;
-            const dx = px + Math.cos(angRad) * along - Math.sin(angRad) * perp;
-            const dy = py + Math.sin(angRad) * along + Math.cos(angRad) * perp;
-            if (randCol) {
-              const hue = Math.floor(Math.random() * 360);
-              ctx.fillStyle = `hsl(${hue}, 88%, 58%)`;
-            } else {
-              ctx.fillStyle = col;
-            }
-            ctx.beginPath();
-            ctx.arc(dx, dy, dot, 0, Math.PI * 2);
-            ctx.fill();
-          }
-        });
-        ctx.restore();
-        return;
+      if (vidState.sym.mode !== 'off') { // barra de simetria (vertical, horizontal ou ângulo livre)
+        const so = vidSymOrigin();
+        const lo = toKfLocalPt(kf, { x: so.cx, y: so.cy });
+        const rad = vidSymRad() - ((kf.rot || 0) * Math.PI) / 180;
+        pts.slice().forEach(([px, py]) => pts.push(window.BtBrush.reflect(px, py, lo.x, lo.y, rad)));
       }
-      if (isErase) {
-        ctx.globalCompositeOperation = 'destination-out';
-        ctx.fillStyle = '#000000';
-      } else {
-        ctx.fillStyle = col;
-      }
-      const r = Math.max(0.8, sz / 2);
-      pts.forEach(([px, py]) => {
-        if (isSoft && !isErase && r > 1.2) {
-          const grad = ctx.createRadialGradient(px, py, 0, px, py, r);
-          const m = /^#?([0-9a-f]{6})$/i.exec(col);
-          const n = m ? parseInt(m[1], 16) : 0;
-          grad.addColorStop(0, `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},1)`);
-          grad.addColorStop(1, `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},0)`);
-          ctx.fillStyle = grad;
-        }
-        ctx.beginPath();
-        ctx.arc(px, py, r, 0, Math.PI * 2);
-        ctx.fill();
-      });
-      ctx.restore();
+      pts.forEach(([px, py]) => window.BtBrush.stamp(kf.ctx, px, py, o));
+    };
+    window.vidCloneSetSourceMode = function () {
+      vidState.clonePickNext = true;
+      if (window.setStatus) setStatus('🎯 Clique no palco para marcar a ORIGEM do carimbo (no computador também dá Alt+clique).');
+    };
+    window.vidOpenBrushLibrary = function () {
+      if (!window.BtBrush) { alert('ui/brush_engine.js não carregou. Reinicie o Studio e recarregue a página (Ctrl+F5).'); return; }
+      window.BtBrush.openLibrary({ onPick: t => { if ($('vid-shape')) $('vid-shape').value = 'custom'; if (window.setStatus) setStatus(`🖌 Ponta "${t.name}" em uso na animação.`); } });
     };
     stage.addEventListener('pointerdown', e => {
       const l = vidState.layers[vidState.activeLayer];
       if (!l) return;
       const pt = toStagePt(e);
+      // alça central da barra de simetria (arrastar)
+      if (vidState.sym.mode !== 'off' && !['move', 'rotate', 'rig'].includes(vidState.tool)) {
+        const o = vidSymOrigin();
+        const r = stage.getBoundingClientRect();
+        const tol = 10 * (stage.width / Math.max(1, r.width));
+        if (Math.hypot(pt.x - o.cx, pt.y - o.cy) <= tol) {
+          vidState.sym.dragging = true;
+          vidState.drawing = true;
+          renderStage();
+          return;
+        }
+      }
       if (vidState.tool === 'eyedropper') {
         const sctx = stage.getContext('2d');
         const d = sctx.getImageData(Math.max(0, Math.min(vidState.w - 1, pt.x)), Math.max(0, Math.min(vidState.h - 1, pt.y)), 1, 1).data;
@@ -3372,6 +3558,16 @@
         return;
       }
       if (isTrackLocked(l)) return;
+      if (vidState.tool === 'text') {
+        vidState.drawing = false;
+        const kf0 = l.keyframes[vidState.curFrame];
+        const lp0 = kf0 ? toKfLocalPt(kf0, pt) : pt;
+        const bx = l.textData ? vidTextBox(l) : null;
+        if (bx && lp0.x >= bx.x - 3 && lp0.x <= bx.x + bx.w + 3 && lp0.y >= bx.y - 3 && lp0.y <= bx.y + bx.h + 3) { window.vidEditTextLayer(); return; }
+        vidNewTextAt({ x: Math.round(pt.x), y: Math.round(pt.y) });
+        return;
+      }
+      if (l.textData && !VID_TEXT_SAFE.has(vidState.tool) && !vidTextGuard(l)) return;
       if (!l.keyframes[vidState.curFrame]) window.vidInsertKeyframe();
       const kf = l.keyframes[vidState.curFrame];
       if (l.isGuide3D && kf && kf.guide3d && window.EdGuide3D) {
@@ -3520,12 +3716,42 @@
         vidState.freePts = [lp];
         vidState.previewData = kf.ctx.getImageData(0, 0, vidState.w, vidState.h);
       } else {
+        if (vidState.tool === 'clone') {
+          const lp = toKfLocalPt(kf, pt);
+          if (e.altKey || vidState.clonePickNext) { // marca a origem
+            vidState.cloneSrc = { x: lp.x, y: lp.y };
+            vidState.cloneOffset = null;
+            vidState.clonePickNext = false;
+            vidState.drawing = false;
+            if (window.setStatus) setStatus(`🎯 Origem do carimbo marcada (X: ${Math.round(lp.x)}, Y: ${Math.round(lp.y)}). Agora pinte onde quer a cópia.`);
+            return;
+          }
+          if (!vidState.cloneSrc) {
+            vidState.drawing = false;
+            if (window.setStatus) setStatus('🎯 Primeiro marque a origem: Alt+clique no palco (ou botão "🎯 Origem" e um clique).');
+            return;
+          }
+          const aligned = $('vid-clone-aligned') ? $('vid-clone-aligned').checked : true;
+          if (!aligned || !vidState.cloneOffset) vidState.cloneOffset = { x: vidState.cloneSrc.x - lp.x, y: vidState.cloneSrc.y - lp.y };
+          const snap = document.createElement('canvas');
+          snap.width = kf.ctx.canvas.width; snap.height = kf.ctx.canvas.height;
+          snap.getContext('2d').drawImage(kf.ctx.canvas, 0, 0);
+          vidState.cloneJob = { src: snap, ox: vidState.cloneOffset.x, oy: vidState.cloneOffset.y };
+        }
         pushVidUndo(kf);
+        vidState.brushStroke = window.BtBrush ? window.BtBrush.newStroke() : null;
         stampOnKf(kf, pt.x, pt.y, e.pressure);
         renderStage();
       }
     });
     stage.addEventListener('pointermove', e => {
+      if (vidState.sym.dragging) {
+        const p0 = toStagePt(e);
+        vidState.sym.cx = Math.max(0, Math.min(vidState.w, Math.round(p0.x)));
+        vidState.sym.cy = Math.max(0, Math.min(vidState.h, Math.round(p0.y)));
+        renderStage();
+        return;
+      }
       if (!vidState.drawing) return;
       const l = vidState.layers[vidState.activeLayer];
       const kf = l && l.keyframes[vidState.curFrame];
@@ -3667,6 +3893,7 @@
       }
     });
     window.addEventListener('pointerup', () => {
+      if (vidState.sym.dragging) { vidState.sym.dragging = false; vidState.drawing = false; renderStage(); return; }
       if (vidState.rotStart && !vidState.rotStart.objId) {
         const l = vidState.layers[vidState.activeLayer];
         const kf = l && l.keyframes[vidState.curFrame];
@@ -3682,6 +3909,8 @@
         renderStage();
       }
       vidState.drawing = false;
+      vidState.cloneJob = null;
+      vidState.brushStroke = null;
       vidState.g3dDrag = null;
       vidState.moveStart = null;
       vidState.rotStart = null;
@@ -3692,6 +3921,7 @@
       vidState.freePts = [];
     });
     stage.addEventListener('dblclick', () => {
+      if (vidState.tool === 'text' && (vidState.layers[vidState.activeLayer] || {}).textData) { window.vidEditTextLayer(); return; }
       if (vidState.tool === 'polygon' && vidState.polyPts.length >= 3) {
         const l = vidState.layers[vidState.activeLayer];
         const kf = l && l.keyframes[vidState.curFrame];
@@ -4443,4 +4673,87 @@
     }
     if (window.setStatus) setStatus('Nenhuma imagem na área de transferência.');
   };
+
+  // ---------- Zoom do palco (mesmo padrão do Editor de Imagens) ----------
+  // zoom = null: ajusta ao espaço (como antes); número: escala fixa com rolagem.
+  vidState.zoom = null;
+  function vidCurZoom() {
+    const s = $('vid-stage');
+    const r = s && s.getBoundingClientRect();
+    return vidState.zoom != null ? vidState.zoom : (r && r.width ? r.width / vidState.w : 1);
+  }
+  function vidSyncZoomLbl() {
+    const zl = $('vid-zoom-lbl');
+    if (zl && document.activeElement !== zl) zl.value = Math.round(vidCurZoom() * 100) + '%';
+  }
+  function vidApplyZoom() {
+    const s = $('vid-stage');
+    const area = s && s.closest('.vid-stage-area');
+    if (!s) return;
+    const z = vidState.zoom;
+    if (area) area.classList.toggle('vid-zoomed', z != null);
+    if (z == null) {
+      s.style.width = ''; s.style.height = ''; s.style.maxWidth = ''; s.style.maxHeight = '';
+    } else {
+      s.style.maxWidth = 'none'; s.style.maxHeight = 'none';
+      s.style.width = Math.max(1, Math.round(vidState.w * z)) + 'px';
+      s.style.height = Math.max(1, Math.round(vidState.h * z)) + 'px';
+    }
+    vidSyncZoomLbl();
+  }
+  // ax/ay: ponto da tela (clientX/Y) que fica parado durante o zoom
+  window.vidSetZoom = function (z, ax, ay) {
+    const s = $('vid-stage');
+    const area = s && s.closest('.vid-stage-area');
+    if (!s || !area) return;
+    const cur = vidCurZoom();
+    const nz = Math.max(0.1, Math.min(32, z));
+    const b = s.getBoundingClientRect();
+    const ar = area.getBoundingClientRect();
+    const tx = ax != null ? ax : ar.left + ar.width / 2;
+    const ty = ay != null ? ay : ar.top + ar.height / 2;
+    const px = Math.max(0, Math.min(vidState.w, (tx - b.left) / cur));
+    const py = Math.max(0, Math.min(vidState.h, (ty - b.top) / cur));
+    vidState.zoom = nz;
+    vidApplyZoom();
+    const a = s.getBoundingClientRect();
+    area.scrollLeft += (a.left + px * nz) - tx;
+    area.scrollTop += (a.top + py * nz) - ty;
+    vidSyncZoomLbl();
+  };
+  window.vidZoomBy = function (f, ax, ay) { window.vidSetZoom(vidCurZoom() * f, ax, ay); };
+  window.vidFitView = function () { vidState.zoom = null; vidApplyZoom(); };
+  window.vidSetZoomPct = function (v, inp) {
+    if (inp && inp.dataset.cancel) { delete inp.dataset.cancel; vidSyncZoomLbl(); return; }
+    const n = parseFloat(String(v).replace(',', '.').replace(/[^\d.]/g, ''));
+    if (!(n > 0)) { vidSyncZoomLbl(); return; }
+    window.vidSetZoom(n / 100);
+    if (inp) inp.value = Math.round(vidCurZoom() * 100) + '%';
+  };
+  (function vidInitZoom() {
+    const s = $('vid-stage');
+    if (!s) { setTimeout(vidInitZoom, 500); return; }
+    const area = s.closest('.vid-stage-area');
+    s.addEventListener('wheel', e => {
+      e.preventDefault();
+      window.vidZoomBy(e.deltaY < 0 ? 1.15 : 0.87, e.clientX, e.clientY);
+    }, { passive: false });
+    // botão do meio arrasta (rolagem) quando o palco está ampliado
+    if (area) {
+      area.addEventListener('pointerdown', e => {
+        if (e.button !== 1) return;
+        e.preventDefault();
+        const sx = e.clientX, sy = e.clientY, l0 = area.scrollLeft, t0 = area.scrollTop;
+        const mv = ev => { area.scrollLeft = l0 - (ev.clientX - sx); area.scrollTop = t0 - (ev.clientY - sy); };
+        const up = () => { window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up); };
+        window.addEventListener('pointermove', mv);
+        window.addEventListener('pointerup', up);
+      });
+    }
+    if (typeof ResizeObserver !== 'undefined') new ResizeObserver(() => vidSyncZoomLbl()).observe(s);
+    // tamanho do projeto mudou: mantém o zoom fixo coerente
+    let lastW = vidState.w, lastH = vidState.h;
+    setInterval(() => { if (vidState.w !== lastW || vidState.h !== lastH) { lastW = vidState.w; lastH = vidState.h; vidApplyZoom(); } }, 800);
+    vidSyncZoomLbl();
+  })();
 })();

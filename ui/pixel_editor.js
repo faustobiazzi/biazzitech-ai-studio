@@ -74,6 +74,7 @@
         if (l.panelPoly) copy.panelPoly = l.panelPoly.map(p => [p[0], p[1]]);
         if (l.panelOverflow) copy.panelOverflow = true;
         if (l.panelHiddenFrame) copy.panelHiddenFrame = true;
+        if (l.textData) { copy.textData = JSON.parse(JSON.stringify(l.textData)); if (l.textBox) copy.textBox = { ...l.textBox }; }
         copy.ctx.drawImage(l.canvas, 0, 0);
         return copy;
       })
@@ -119,7 +120,25 @@
       if (window.setStatus) setStatus('🔒 Camada oculta — ative o olho (👁) para editar ou apagar.');
       return null;
     }
+    if (l.textData && !textLayerGuard(l)) return null;
     return l;
+  }
+
+  // Camada de texto é editável (guarda o texto); pintar/apagar/filtrar exige convertê-la em imagem antes,
+  // como no Photoshop ("Rasterizar"). Devolve true se pode seguir (já convertida ou não é texto).
+  function textLayerGuard(l) {
+    if (!l || !l.textData) return true;
+    const ok = confirm(`"${l.name}" é uma camada de TEXTO editável.\n\nPara pintar, apagar ou aplicar efeitos de pixel nela, é preciso converter o texto em imagem (o texto deixa de ser editável).\n\nConverter agora?`);
+    if (!ok) {
+      if (window.setStatus) setStatus('✏ Camada de texto: use a ferramenta T para mover/editar, ou "🖼 Converter texto em imagem".');
+      return false;
+    }
+    pushUndo();
+    delete l.textData;
+    delete l.textBox;
+    renderLayersList();
+    if (window.setStatus) setStatus(`🖼 "${l.name}" convertida em imagem.`);
+    return true;
   }
 
   function hexToRgba(hex) {
@@ -199,8 +218,18 @@
     $('ed-btn-reticle').classList.toggle('on', state.opts.reticle);
     $('ed-btn-checker').classList.toggle('on', state.opts.checker);
     $('ed-stage-wrap').classList.toggle('no-ruler', !state.opts.ruler);
-    $('ed-zoom-lbl').textContent = Math.round(state.zoom * 100) + '%';
+    const zl = $('ed-zoom-lbl');
+    if (zl && document.activeElement !== zl) zl.value = Math.round(state.zoom * 100) + '%';
   }
+
+  // Zoom digitado (valor personalizado, 15% a 4000%)
+  window.edSetZoomPct = function (v, inp) {
+    if (inp && inp.dataset.cancel) { delete inp.dataset.cancel; syncOptButtons(); return; }
+    const n = parseFloat(String(v).replace(',', '.').replace(/[^\d.]/g, ''));
+    if (!(n > 0)) { syncOptButtons(); return; }
+    window.edZoomBy((n / 100) / state.zoom);
+    if (inp) inp.value = Math.round(state.zoom * 100) + '%';
+  };
 
   window.edToggleOpt = function (key) {
     state.opts[key] = !state.opts[key];
@@ -333,23 +362,32 @@
     renderAll();
   };
 
-  window.edImportBrushStamp = function (input) {
-    const file = input.files && input.files[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const img = new Image();
-      img.onload = () => {
-        state.customBrush = img;
+  // Ponta importada vai para a biblioteca compartilhada (fica salva e aparece nos outros editores)
+  window.edImportBrushStamp = async function (input) {
+    const files = input.files;
+    if (!files || !files.length) return;
+    try {
+      const got = window.BtBrush ? await window.BtBrush.importFiles(files) : [];
+      if (got.length) {
         state.shape = 'custom';
         if ($('ed-shape')) $('ed-shape').value = 'custom';
-        if (window.setStatus) setStatus('Ponta de pincel importada: ' + file.name);
-        renderAll();
-      };
-      img.src = reader.result;
-    };
-    reader.readAsDataURL(file);
+        if (window.setStatus) setStatus(`🖌 Ponta "${got[got.length - 1].name}" importada e salva na biblioteca de pontas.`);
+      }
+    } catch (e) { alert('Não foi possível importar a ponta: ' + e.message); }
     input.value = '';
+    renderAll();
+  };
+
+  window.edOpenBrushLibrary = function () {
+    if (!window.BtBrush) { alert('ui/brush_engine.js não carregou. Reinicie o Studio e recarregue a página (Ctrl+F5).'); return; }
+    window.BtBrush.openLibrary({
+      onPick: t => {
+        state.shape = 'custom';
+        if ($('ed-shape')) $('ed-shape').value = 'custom';
+        if (window.setStatus) setStatus(`🖌 Ponta "${t.name}" em uso (formato "★ Ponta da biblioteca").`);
+        renderAll();
+      },
+    });
   };
 
   window.edSetTol = function (v) {
@@ -850,9 +888,31 @@
     state.zoom = state.w <= 128 ? Math.max(1, Math.floor(z)) : z;
     state.panX = Math.floor((rect.width - state.w * state.zoom) / 2);
     state.panY = Math.floor((rect.height - state.h * state.zoom) / 2);
+    state.lastFit = { zoom: state.zoom, panX: state.panX, panY: state.panY, w: state.w, h: state.h };
     syncOptButtons();
     renderAll();
   };
+
+  // A área de desenho mudou de tamanho (girar o celular, abrir/fechar gaveta, redimensionar janela):
+  // se a visão ainda é a do "Ajustar", reajusta; se o usuário deu zoom/arrastou, mantém o mesmo centro.
+  let edVpSize = null;
+  function onViewportResize() {
+    const vp = $('ed-viewport');
+    if (!vp) return;
+    const r = vp.getBoundingClientRect();
+    if (!r.width || !r.height) return; // aba escondida: espera aparecer
+    const prev = edVpSize;
+    edVpSize = { w: r.width, h: r.height };
+    if (!prev || (Math.abs(prev.w - r.width) < 1 && Math.abs(prev.h - r.height) < 1)) return;
+    const f = state.lastFit;
+    if (!prev.w || !prev.h || (f && f.zoom === state.zoom && f.panX === state.panX && f.panY === state.panY && f.w === state.w && f.h === state.h)) {
+      window.edFitView();
+      return;
+    }
+    state.panX = Math.round(state.panX + (r.width - prev.w) / 2);
+    state.panY = Math.round(state.panY + (r.height - prev.h) / 2);
+    renderAll();
+  }
 
   window.edZoomBy = function (factor, anchorX, anchorY) {
     const vp = $('ed-viewport');
@@ -982,10 +1042,12 @@
 
       const name = document.createElement('span');
       name.className = 'ed-layer-name';
-      name.textContent = (l.isRef ? '📌 ' : '') + (l.isGroup ? '📁 ' : '') + l.name;
+      name.textContent = (l.isRef ? '📌 ' : '') + (l.isGroup ? '📁 ' : '') + (l.textData ? (l.textData.kind === 'wordart' ? '💥 ' : '🅣 ') : '') + l.name;
+      if (l.textData) name.title = 'Camada de texto editável — duplo clique para editar o texto';
       if (l.isRef) row.style.borderStyle = 'dashed';
       name.ondblclick = e => {
         e.stopPropagation();
+        if (l.textData) { state.activeLayer = i; window.edEditTextLayer(); return; }
         const nn = prompt('Nome da camada:', l.name);
         if (nn && nn.trim()) { l.name = nn.trim(); renderLayersList(); }
       };
@@ -995,63 +1057,18 @@
       opBadge.dataset.layerIdx = String(i);
       opBadge.textContent = Math.round(l.opacity * 100) + '%';
 
-      const subBtn = document.createElement('button');
-      subBtn.className = 'ed-layer-btn';
-      subBtn.textContent = '+Sub';
-      subBtn.title = 'Adicionar subcamada aninhada';
-      subBtn.onclick = e => { e.stopPropagation(); edAddSubLayer(i); };
+      // Arrastar e soltar para reorganizar (substitui as setinhas ↑ ↓ da linha).
+      // Mouse: arraste a linha inteira. Toque: use a alça ⠿ (o resto da lista continua rolando).
+      row.dataset.idx = String(i);
+      const handle = document.createElement('span');
+      handle.className = 'ed-layer-drag';
+      handle.textContent = '⠿';
+      handle.title = 'Arraste para reorganizar a camada';
+      row.prepend(handle);
+      row.addEventListener('pointerdown', e => startLayerDrag(e, i, row));
 
-      const nestBtn = !l.isGroup ? document.createElement('button') : null;
-      if (nestBtn) {
-        nestBtn.className = 'ed-layer-btn';
-        nestBtn.textContent = l.groupId ? '↖' : '↳';
-        nestBtn.title = l.groupId ? 'Desaninhar da pasta' : 'Aninhar na pasta acima';
-        nestBtn.onclick = e => { e.stopPropagation(); edToggleNest(i); };
-      }
-
-      const linkBtn = !l.isGroup ? document.createElement('button') : null;
-      if (linkBtn) {
-        linkBtn.className = 'ed-layer-btn';
-        linkBtn.textContent = '🔗';
-        linkBtn.title = l.linked ? 'Camada vinculada (compartilha crop de quadrinho e mescla junta) — clique para desvincular' : 'Vincular camada (🔗)';
-        if (l.linked) linkBtn.style.color = '#ffc107';
-        else linkBtn.style.opacity = '0.45';
-        linkBtn.onclick = e => { e.stopPropagation(); l.linked = !l.linked; renderLayersList(); renderAll(); };
-      }
-
-      const refBtn = document.createElement('button');
-      refBtn.className = 'ed-layer-btn';
-      refBtn.textContent = '📌';
-      refBtn.title = l.isRef
-        ? 'Camada de Referência/Guia (NUNCA é exportada) — clique para tornar exportável'
-        : 'Marcar como Referência/Guia (visível só no editor, nunca exportada)';
-      if (l.isRef) refBtn.style.color = '#38bdf8';
-      else refBtn.style.opacity = '0.45';
-      refBtn.onclick = e => {
-        e.stopPropagation();
-        pushUndo();
-        l.isRef = !l.isRef;
-        renderLayersList();
-        renderAll();
-        if (window.setStatus) setStatus(l.isRef ? `📌 "${l.name}" marcada como Referência (não será exportada).` : `"${l.name}" voltou a ser camada normal (exportável).`);
-      };
-
-      const up = document.createElement('button');
-      up.className = 'ed-layer-btn'; up.textContent = '↑'; up.title = 'Subir camada';
-      up.onclick = e => { e.stopPropagation(); moveLayer(i, 1); };
-
-      const dn = document.createElement('button');
-      dn.className = 'ed-layer-btn'; dn.textContent = '↓'; dn.title = 'Descer camada';
-      dn.onclick = e => { e.stopPropagation(); moveLayer(i, -1); };
-
-      const del = document.createElement('button');
-      del.className = 'ed-layer-btn'; del.textContent = '✕'; del.title = 'Excluir camada';
-      del.onclick = e => { e.stopPropagation(); deleteLayer(i); };
-
-      row.append(eye, name, opBadge, refBtn, subBtn);
-      if (linkBtn) row.appendChild(linkBtn);
-      if (nestBtn) row.appendChild(nestBtn);
-      row.append(up, dn, del);
+      if (l.linked) { const lk = document.createElement('span'); lk.className = 'ed-layer-flag'; lk.textContent = '🔗'; lk.title = 'Camada vinculada'; row.append(eye, name, lk, opBadge); }
+      else row.append(eye, name, opBadge);
       list.appendChild(row);
       if (l.panelPoly) {
         const sub = document.createElement('div');
@@ -1083,6 +1100,7 @@
         list.appendChild(sub);
       }
     }
+    renderLayerActions();
     const cur = curLayer();
     if (cur) {
       const pct = Math.round(cur.opacity * 100);
@@ -1090,6 +1108,112 @@
       $('ed-op-lbl').textContent = pct + '%';
       if ($('ed-blend')) $('ed-blend').value = cur.blend || 'source-over';
     }
+  }
+
+  // Ações da camada selecionada: ficam na barra do painel (junto de + 📁+ ⎘ ⤓), não em cada linha,
+  // para a linha mostrar o nome inteiro.
+  function renderLayerActions() {
+    const bar = $('ed-layer-actions');
+    if (!bar) return;
+    bar.innerHTML = '';
+    const i = state.activeLayer, l = state.layers[i];
+    if (!l) return;
+    const mk = (txt, title, fn, on) => {
+      const b = document.createElement('button');
+      b.className = 'mini-btn' + (on ? ' ed-act-on' : '');
+      b.textContent = txt;
+      b.title = title;
+      b.onclick = e => { e.stopPropagation(); fn(); };
+      bar.appendChild(b);
+      return b;
+    };
+    if (l.textData) {
+      mk('✏ Texto', 'Editar o texto desta camada (continua editável)', () => window.edEditTextLayer());
+      mk('🖼 Em imagem', 'Converter texto em imagem (o texto deixa de ser editável; Ctrl+Z desfaz)', () => window.edRasterizeTextLayer());
+    }
+    mk('📌', l.isRef ? 'Camada de Referência/Guia (NUNCA é exportada) — clique para tornar exportável' : 'Marcar como Referência/Guia (visível só no editor, nunca exportada)', () => {
+      pushUndo();
+      l.isRef = !l.isRef;
+      renderLayersList();
+      renderAll();
+      if (window.setStatus) setStatus(l.isRef ? `📌 "${l.name}" marcada como Referência (não será exportada).` : `"${l.name}" voltou a ser camada normal (exportável).`);
+    }, l.isRef);
+    mk('+Sub', 'Adicionar subcamada aninhada', () => window.edAddSubLayer(i));
+    if (!l.isGroup) {
+      mk('🔗', l.linked ? 'Camada vinculada (compartilha crop de quadrinho e mescla junta) — clique para desvincular' : 'Vincular camada (🔗)', () => { l.linked = !l.linked; renderLayersList(); renderAll(); }, l.linked);
+      mk(l.groupId ? '↖' : '↳', l.groupId ? 'Desaninhar da pasta' : 'Aninhar na pasta acima', () => window.edToggleNest(i));
+    }
+    mk('↑', 'Subir camada (ou arraste a camada na lista)', () => moveLayer(i, 1));
+    mk('↓', 'Descer camada (ou arraste a camada na lista)', () => moveLayer(i, -1));
+    mk('✕', 'Excluir camada', () => deleteLayer(i)).classList.add('ed-act-del');
+  }
+
+  // Arrastar/soltar camadas na lista
+  function startLayerDrag(e, from, row) {
+    if (e.button !== 0) return;
+    if (e.target.closest('button, input, select, label')) return;
+    const onHandle = !!e.target.closest('.ed-layer-drag');
+    if (e.pointerType !== 'mouse' && !onHandle) return; // no toque, só pela alça (para a lista poder rolar)
+    const list = $('ed-layers-list');
+    const sx = e.clientX, sy = e.clientY;
+    let dragging = false, drop = null;
+    const clearMarks = () => list.querySelectorAll('.drop-before, .drop-after').forEach(r => r.classList.remove('drop-before', 'drop-after'));
+    const move = ev => {
+      if (!dragging) {
+        if (Math.hypot(ev.clientX - sx, ev.clientY - sy) < 5) return;
+        dragging = true;
+        row.classList.add('dragging');
+        document.body.classList.add('ed-layer-dragging');
+      }
+      ev.preventDefault();
+      // rolagem automática perto das bordas da lista
+      const lr = list.getBoundingClientRect();
+      if (ev.clientY < lr.top + 18) list.scrollTop -= 8;
+      else if (ev.clientY > lr.bottom - 18) list.scrollTop += 8;
+      clearMarks();
+      drop = null;
+      const el = document.elementFromPoint(lr.left + lr.width / 2, Math.max(lr.top + 1, Math.min(lr.bottom - 1, ev.clientY)));
+      const over = el && el.closest('.ed-layer-row');
+      if (!over || !list.contains(over)) return;
+      const t = parseInt(over.dataset.idx, 10);
+      if (!Number.isFinite(t)) return;
+      const rr = over.getBoundingClientRect();
+      const above = ev.clientY < rr.top + rr.height / 2; // em cima na lista = índice maior (mais à frente)
+      over.classList.add(above ? 'drop-before' : 'drop-after');
+      drop = { t, above };
+    };
+    const up = () => {
+      document.removeEventListener('pointermove', move);
+      document.removeEventListener('pointerup', up);
+      document.removeEventListener('pointercancel', up);
+      clearMarks();
+      row.classList.remove('dragging');
+      document.body.classList.remove('ed-layer-dragging');
+      if (!dragging) return;
+      // o clique que vem depois do arraste não deve reselecionar outra camada
+      const eat = ce => { ce.stopPropagation(); ce.preventDefault(); };
+      window.addEventListener('click', eat, { capture: true, once: true });
+      setTimeout(() => window.removeEventListener('click', eat, { capture: true }), 0);
+      if (drop) moveLayerTo(from, drop.t, drop.above);
+    };
+    document.addEventListener('pointermove', move, { passive: false });
+    document.addEventListener('pointerup', up);
+    document.addEventListener('pointercancel', up);
+  }
+
+  function moveLayerTo(from, t, above) {
+    const n = state.layers.length;
+    let to = above ? t + 1 : t; // posição final antes de tirar o item
+    if (from < to) to -= 1;
+    to = Math.max(0, Math.min(n - 1, to));
+    if (to === from) return;
+    pushUndo();
+    const [item] = state.layers.splice(from, 1);
+    state.layers.splice(to, 0, item);
+    state.activeLayer = to;
+    renderLayersList();
+    renderAll();
+    if (window.setStatus) setStatus(`↕ "${item.name}" reposicionada.`);
   }
 
   function moveLayer(idx, dir) {
@@ -1213,121 +1337,50 @@
   };
 
   // ---------------- Desenho & Remoção de Fundo ----------------
-  function drawStamp(ctx, x, y, tool, size, color) {
-    const half = Math.floor(size / 2);
-    const x0 = x - half;
-    const y0 = y - half;
+  // Toque do pincel: o desenho vem do motor compartilhado (ui/brush_engine.js), igual nos outros editores.
+  function brushOpts(tool, size, color) {
     const isErase = tool === 'eraser' || state.paintTransparent;
     const shape = state.shape || 'square';
-
-    if (tool === 'spray' && !isErase) {
-      const op = Math.max(0.05, Math.min(1, (Number($('ed-brush-op')?.value) || 100) / 100));
-      const randCol = !!$('ed-spray-rand')?.checked;
-      const angRad = ((Number($('ed-spray-ang')?.value) || 0) * Math.PI) / 180;
-      const dNorm = Math.max(0.1, Math.min(1, (Number($('ed-spray-dist')?.value) || 35) / 100));
-      const rad = Math.max(2, size * (0.6 + 2.2 * dNorm));
-      const count = Math.max(8, Math.min(56, Math.round((8 + size * 1.4) * (1.25 - 0.55 * dNorm))));
-      const coneLen = rad * (0.55 + 0.85 * dNorm);
-      ctx.save();
-      ctx.globalAlpha = op * (0.98 - 0.52 * dNorm);
-      for (let i = 0; i < count; i++) {
-        const t = Math.pow(Math.random(), 1.35);
-        const along = t * coneLen;
-        const spread = rad * (0.3 + 0.7 * dNorm) * (0.25 + 0.75 * t);
-        const perp = (Math.random() - 0.5) * 2 * spread;
-        const px = Math.round(x + Math.cos(angRad) * along - Math.sin(angRad) * perp);
-        const py = Math.round(y + Math.sin(angRad) * along + Math.cos(angRad) * perp);
-        if (randCol) {
-          const hue = Math.floor(Math.random() * 360);
-          const sat = 75 + Math.floor(Math.random() * 25);
-          const lig = 45 + Math.floor(Math.random() * 25);
-          ctx.fillStyle = `hsl(${hue}, ${sat}%, ${lig}%)`;
-        } else {
-          ctx.fillStyle = color;
-        }
-        const dot = size >= 12 ? 2 : 1;
-        ctx.fillRect(px, py, dot, dot);
-      }
-      ctx.restore();
-      return;
-    }
-
-    if (shape === 'custom' && state.customBrush) {
-      const tmp = document.createElement('canvas');
-      tmp.width = size; tmp.height = size;
-      const tctx = tmp.getContext('2d');
-      tctx.imageSmoothingEnabled = false;
-      tctx.drawImage(state.customBrush, 0, 0, size, size);
-      if (!isErase) {
-        tctx.globalCompositeOperation = 'source-in';
-        tctx.fillStyle = color;
-        tctx.fillRect(0, 0, size, size);
-      }
-      ctx.save();
-      if (isErase) ctx.globalCompositeOperation = 'destination-out';
-      ctx.imageSmoothingEnabled = false;
-      ctx.drawImage(tmp, x0, y0);
-      ctx.restore();
-      return;
-    }
-
-    if (shape === 'soft' && size > 2) {
-      const op = Math.max(0.05, Math.min(1, (Number($('ed-brush-op')?.value) || 100) / 100));
-      const r = size / 2;
-      ctx.save();
-      ctx.globalAlpha = op;
-      if (isErase) ctx.globalCompositeOperation = 'destination-out';
-      const grad = ctx.createRadialGradient(x + 0.5, y + 0.5, 0, x + 0.5, y + 0.5, r);
-      if (isErase) {
-        grad.addColorStop(0, 'rgba(0,0,0,1)');
-        grad.addColorStop(1, 'rgba(0,0,0,0)');
-      } else {
-        const [cr, cg, cb] = hexToRgba(color);
-        grad.addColorStop(0, `rgba(${cr},${cg},${cb},1)`);
-        grad.addColorStop(1, `rgba(${cr},${cg},${cb},0)`);
-      }
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.arc(x + 0.5, y + 0.5, r, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-      return;
-    }
-
-    const op = Math.max(0.05, Math.min(1, (Number($('ed-brush-op')?.value) || 100) / 100));
-    const prevAlpha = ctx.globalAlpha;
-    ctx.globalAlpha = op;
-    const paint = (px, py) => {
-      if (isErase) ctx.clearRect(px, py, 1, 1);
-      else ctx.fillRect(px, py, 1, 1);
+    return {
+      size, color,
+      opacity: Math.max(0.05, Math.min(1, (Number($('ed-brush-op')?.value) || 100) / 100)),
+      shape: shape === 'custom' ? 'tip' : shape,
+      erase: isErase && tool !== 'clone',
+      pixel: true,
+      spray: tool === 'spray' ? { rand: !!$('ed-spray-rand')?.checked, angle: Number($('ed-spray-ang')?.value) || 0, dist: Number($('ed-spray-dist')?.value) || 35 } : null,
+      clone: tool === 'clone' ? state.cloneJob : null,
+      stroke: state.brushStroke || null,
     };
-
-    if (!isErase) ctx.fillStyle = color;
-    if (shape === 'square' || size <= 1) {
-      if (isErase) ctx.clearRect(x0, y0, size, size);
-      else ctx.fillRect(x0, y0, size, size);
-      ctx.globalAlpha = prevAlpha;
-      return;
-    }
-
-    const r = (size - 1) / 2;
-    const cx = x0 + r;
-    const cy = y0 + r;
-    for (let dy = 0; dy < size; dy++) {
-      for (let dx = 0; dx < size; dx++) {
-        const px = x0 + dx;
-        const py = y0 + dy;
-        const distX = Math.abs(px - cx);
-        const distY = Math.abs(py - cy);
-        if (shape === 'circle_px' && (distX * distX + distY * distY) <= (r + 0.35) * (r + 0.35)) {
-          paint(px, py);
-        } else if (shape === 'diamond' && (distX + distY) <= r + 0.35) {
-          paint(px, py);
-        }
-      }
-    }
-    ctx.globalAlpha = prevAlpha;
   }
+
+  function drawStamp(ctx, x, y, tool, size, color) {
+    if (!window.BtBrush) { if (window.setStatus) setStatus('⚠ ui/brush_engine.js não carregou — reinicie o Studio e recarregue a página (Ctrl+F5).'); return; }
+    if (tool === 'clone' && !state.cloneJob) return;
+    window.BtBrush.stamp(ctx, x, y, brushOpts(tool, size, color));
+  }
+
+  // Um ponto do traço: respeita o espaçamento da ponta e depois aplica as simetrias do editor.
+  function paintStrokePoint(ctx, x, y, col) {
+    if (window.BtBrush && !window.BtBrush.gate(state.brushStroke, x, y, brushOpts(state.tool, state.size, col))) return;
+    applySymmetry(x, y, (px, py) => drawStamp(ctx, px, py, state.tool, state.size, col));
+  }
+
+  // ---------------- Carimbo de clonagem ----------------
+  // Alt+clique (ou o botão "🎯 Origem" e um clique) marca a origem; ao pintar, copia dali com a ponta atual.
+  function startCloneStroke(pt) {
+    if (!state.cloneSrc) return false;
+    const aligned = $('ed-clone-aligned') ? $('ed-clone-aligned').checked : true;
+    if (!aligned || !state.cloneOffset) state.cloneOffset = { x: state.cloneSrc.x - pt.x, y: state.cloneSrc.y - pt.y };
+    const all = ($('ed-clone-sample')?.value || 'layer') === 'all';
+    const l = curLayer();
+    const src = all ? flattenToCanvas() : (() => { const c = document.createElement('canvas'); c.width = state.w; c.height = state.h; c.getContext('2d').drawImage(l.canvas, 0, 0); return c; })();
+    state.cloneJob = { src, ox: state.cloneOffset.x, oy: state.cloneOffset.y };
+    return true;
+  }
+  window.edCloneSetSourceMode = function () {
+    state.clonePickNext = true;
+    if (window.setStatus) setStatus('🎯 Clique na imagem para marcar a ORIGEM do carimbo (no computador também dá para usar Alt+clique).');
+  };
 
   function mirrorShapePoint(x, y) {
     const out = [[x, y]];
@@ -1826,6 +1879,25 @@
       ctx.stroke();
       ctx.setLineDash([]);
 
+      // marcador da origem do carimbo de clonagem (acompanha o pincel enquanto pinta)
+      if (state.tool === 'clone' && state.cloneSrc) {
+        const off = state.cloneOffset;
+        const sp = off && state.cursor.inside ? { x: state.cursor.x + off.x, y: state.cursor.y + off.y } : state.cloneSrc;
+        const sx = ox + (sp.x + 0.5) * state.zoom, sy = oy + (sp.y + 0.5) * state.zoom;
+        const rr = Math.max(6, state.size * state.zoom / 2);
+        ctx.save();
+        ctx.setLineDash([]);
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = 'rgba(0,0,0,0.8)';
+        ctx.beginPath(); ctx.arc(sx, sy, rr + 1, 0, Math.PI * 2); ctx.stroke();
+        ctx.strokeStyle = '#38bdf8';
+        ctx.beginPath(); ctx.arc(sx, sy, rr, 0, Math.PI * 2);
+        ctx.moveTo(sx - rr - 5, sy); ctx.lineTo(sx + rr + 5, sy);
+        ctx.moveTo(sx, sy - rr - 5); ctx.lineTo(sx, sy + rr + 5);
+        ctx.stroke();
+        ctx.restore();
+      }
+
       if (state.cursor.inside) {
         const cx = ox + (state.cursor.x + 0.5) * state.zoom;
         const cy = oy + (state.cursor.y + 0.5) * state.zoom;
@@ -2301,6 +2373,16 @@
       }
       if (e.button !== 0) return;
 
+      // Carimbo de clonagem: Alt+clique (ou modo "🎯 Origem") marca de onde copiar
+      if (state.tool === 'clone' && (e.altKey || state.clonePickNext)) {
+        state.cloneSrc = { x: pt.x, y: pt.y };
+        state.cloneOffset = null;
+        state.clonePickNext = false;
+        if (window.setStatus) setStatus(`🎯 Origem do carimbo em X: ${pt.x}, Y: ${pt.y}. Agora pinte onde quer a cópia.`);
+        renderAll();
+        return;
+      }
+
       // Arraste da alça central da barra de simetria
       if (state.sym && state.sym.mode !== 'off') {
         const { cx, cy } = getSymOrigin();
@@ -2332,6 +2414,7 @@
         if (window.setStatus) setStatus('🔒 Camada oculta — ative o olho (👁) para editar ou apagar.');
         return;
       }
+      if (l && l.textData && !TEXT_SAFE_TOOLS.has(state.tool) && !textLayerGuard(l)) return;
       if (l && l.isGuide3D && l.guide3d && window.EdGuide3D) {
         const lx = pt.sx - state.panX, ly = pt.sy - state.panY;
         if (l.guide3d.sketchMode && window.EdGuide3D.hitTestSurface) {
@@ -2459,13 +2542,16 @@
       }
 
       if (state.tool === 'text') {
-        state.pendingTextPt = { x: Math.max(0, pt.x), y: Math.max(0, pt.y) };
-        const ov = $('ed-text-overlay');
-        if (ov) {
-          if ($('ed-txt-color') && $('ed-color')) $('ed-txt-color').value = $('ed-color').value;
-          ov.style.display = 'flex';
-          setTimeout(() => { const tv = $('ed-txt-val'); if (tv) { tv.focus(); tv.select(); } }, 20);
+        const tl = curLayer();
+        const hitBox = tl && tl.textData && tl.textBox && pt.x >= tl.textBox.x - 2 && pt.x <= tl.textBox.x + tl.textBox.w + 2 && pt.y >= tl.textBox.y - 2 && pt.y <= tl.textBox.y + tl.textBox.h + 2;
+        if (hitBox) { // arrasta o texto (mover sem perder a edição)
+          pushUndo();
+          state.textDrag = { l: tl, sx: pt.x, sy: pt.y, cx: tl.textData.cx, cy: tl.textData.cy, moved: false };
+          return;
         }
+        state.editingTextLayer = null;
+        state.pendingTextPt = { x: Math.max(0, pt.x), y: Math.max(0, pt.y) };
+        openImgTextDialog(null, state.pendingTextPt);
         return;
       }
 
@@ -2475,13 +2561,18 @@
         state.shapeStart = pt;
         renderShapePreview(pt.x, pt.y, pt.x, pt.y);
       } else {
+        if (state.tool === 'clone' && !startCloneStroke(pt)) {
+          if (window.setStatus) setStatus('🎯 Primeiro marque a origem: Alt+clique na imagem (ou botão "🎯 Origem" e um clique).');
+          return;
+        }
         pushUndo();
         state.drawing = true;
         state.lastPt = pt;
+        state.brushStroke = window.BtBrush ? window.BtBrush.newStroke() : null;
         const l = curLayer();
         if (l) {
           const col = $('ed-color').value;
-          applySymmetry(pt.x, pt.y, (px, py) => drawStamp(l.ctx, px, py, state.tool, state.size, col));
+          paintStrokePoint(l.ctx, pt.x, pt.y, col);
         }
       }
       renderAll();
@@ -2490,6 +2581,15 @@
     vp.addEventListener('pointermove', e => {
       const pt = screenToPixel(e.clientX, e.clientY);
       state.cursor = { x: pt.x, y: pt.y, inside: pt.x >= 0 && pt.y >= 0 && pt.x < state.w && pt.y < state.h };
+      if (state.textDrag) {
+        const d = state.textDrag;
+        d.l.textData.cx = Math.round(d.cx + (pt.x - d.sx));
+        d.l.textData.cy = Math.round(d.cy + (pt.y - d.sy));
+        d.moved = true;
+        renderTextLayer(d.l);
+        renderAll();
+        return;
+      }
       if (state.sym && state.sym.dragging) {
         const fx = (pt.sx - state.panX) / state.zoom;
         const fy = (pt.sy - state.panY) / state.zoom;
@@ -2656,7 +2756,7 @@
           if (l && state.lastPt) {
             const col = $('ed-color').value;
             drawLinePoints(state.lastPt.x, state.lastPt.y, pt.x, pt.y, (x, y) => {
-              applySymmetry(x, y, (px, py) => drawStamp(l.ctx, px, py, state.tool, state.size, col));
+              paintStrokePoint(l.ctx, x, y, col);
             });
           }
           state.lastPt = pt;
@@ -2666,6 +2766,14 @@
     });
 
     const endDraw = () => {
+      if (state.textDrag) {
+        const moved = state.textDrag.moved;
+        state.textDrag = null;
+        if (!moved) state.undoStack.pop(); // só clicou: não deixa um passo vazio no Ctrl+Z
+        else if (window.setStatus) setStatus('✥ Texto movido (continua editável).');
+        renderAll();
+        return;
+      }
       if (state.sym && state.sym.dragging) {
         state.sym.dragging = false;
         renderAll();
@@ -2771,10 +2879,13 @@
       state.drawing = false;
       state.g3dDrag = null;
       state.lastPt = null;
+      state.cloneJob = null;
+      state.brushStroke = null;
       renderAll();
     };
     vp.addEventListener('pointerup', endDraw);
     vp.addEventListener('dblclick', () => {
+      if (state.tool === 'text' && curLayer() && curLayer().textData) { window.edEditTextLayer(); return; }
       if (state.tool === 'polygon' && state.polyPts.length >= 3) commitPolygon();
       if (state.tool === 'lasso' && state.lassoPts.length >= 3) {
         state.polySelection = state.lassoPts.slice();
@@ -2883,6 +2994,9 @@
     window.addEventListener('resize', () => {
       if ($('view-editor')?.classList.contains('active')) renderAll();
     });
+    if (window.ResizeObserver) {
+      try { new ResizeObserver(() => onViewportResize()).observe(vp); } catch (e) { /* navegador antigo: segue sem */ }
+    }
   }
 
   // ---------------- Abrir & Exportar ----------------
@@ -3110,7 +3224,7 @@
         file_name: clean,
         overwrite,
         data_url: dataUrl,
-        btpic: withBtpic ? JSON.stringify(buildBtpicPayload()) : null,
+        btpic: withBtpic ? await buildBtpicJsonWithProgress() : null,
         prompt: 'Exportada no Editor de Imagens',
       })
     });
@@ -3173,9 +3287,34 @@
         panelPoly: l.panelPoly || null,
         panelOverflow: !!l.panelOverflow,
         panelHiddenFrame: !!l.panelHiddenFrame,
+        textData: l.textData || null,
         data_url: l.isGroup ? '' : l.canvas.toDataURL('image/png'),
       })),
+      // Imagem já mesclada (como sai na exportação): a galeria e a importação usam esta prévia
+      // em vez de remontar as camadas, garantindo o mesmo resultado nos dois caminhos.
+      preview: (() => { try { return flattenToCanvas().toDataURL('image/png'); } catch (e) { return ''; } })(),
     };
+  }
+
+  // Barra de progresso (ui/progress.js); sem ela, um objeto vazio que não faz nada.
+  function edJob(title, detail) {
+    if (window.btProgress) return window.btProgress.start(title, detail, { immediate: true });
+    return { update() { return this; }, detail() { return this; }, done() {}, fail() {} };
+  }
+  const edNextFrame = () => new Promise(r => setTimeout(r, 0));
+
+  // Monta o .btpic (camadas -> PNG) mostrando a barra antes, para a tela não parecer travada.
+  async function buildBtpicJsonWithProgress() {
+    const job = edJob('Preparando projeto', `Convertendo ${state.layers.length} camada(s)…`);
+    await edNextFrame();
+    try {
+      const txt = JSON.stringify(buildBtpicPayload());
+      job.done(`Projeto pronto (${(txt.length / 1048576).toFixed(1)} MB)`);
+      return txt;
+    } catch (e) {
+      job.fail(e.message || String(e));
+      throw e;
+    }
   }
 
   // Precisa do projeto editável? (mais de uma camada ou recursos que se perdem ao achatar)
@@ -3189,8 +3328,7 @@
       catch (e) { alert('Não deu para salvar na galeria: ' + e.message); }
       return;
     }
-    const payload = buildBtpicPayload();
-    const blob = new Blob([JSON.stringify(payload)], { type: 'application/json' });
+    const blob = new Blob([await buildBtpicJsonWithProgress()], { type: 'application/json' });
     await saveBlobWithDest(blob, `${baseName || 'projeto'}.btpic`, 'btpic', dest || 'browser', '💾 Projeto .btpic salvo com todas as camadas e quadros sem crop!');
   };
 
@@ -3202,7 +3340,12 @@
     if ($('ed-w')) $('ed-w').value = state.w;
     if ($('ed-h')) $('ed-h').value = state.h;
     const loaded = [];
+    const job = edJob('Abrindo ' + (displayName || 'projeto'), `${data.layers.length} camada(s)…`);
+    let li = 0;
+    try {
     for (const ld of data.layers) {
+      li++;
+      job.update((li - 1) / data.layers.length, `Camada ${li} de ${data.layers.length}: ${ld.name || 'Camada'}`);
       const nl = createLayer(ld.name || 'Camada', state.w, state.h);
       nl.id = ld.id || nl.id;
       nl.visible = ld.visible !== false;
@@ -3219,6 +3362,7 @@
       if (ld.panelPoly) nl.panelPoly = ld.panelPoly;
       if (ld.panelOverflow) nl.panelOverflow = true;
       if (ld.panelHiddenFrame) nl.panelHiddenFrame = true;
+      if (ld.textData && typeof ld.textData === 'object') nl.textData = ld.textData;
       if (ld.data_url && !nl.isGroup) {
         await new Promise(res => {
           const im = new Image();
@@ -3229,7 +3373,13 @@
       }
       loaded.push(nl);
     }
+    } catch (e) {
+      job.fail(e.message || String(e));
+      throw e;
+    }
+    job.done(`${loaded.length} camada(s) carregada(s)`);
     state.layers = loaded.length ? loaded : [createLayer('Camada 1', state.w, state.h)];
+    state.layers.forEach(l => { if (l.textData) computeTextBox(l); });
     state.activeLayer = Math.max(0, Math.min(state.layers.length - 1, Number(data.activeLayer) || 0));
     state.sourceName = String(displayName || 'projeto').replace(/\.[a-z0-9]+$/i, '');
     state.undoStack.length = 0;
@@ -3237,6 +3387,103 @@
     renderLayersList();
     edFitView();
   }
+
+  // ---------- Modo capa: o Editor de Texto usa este editor para a capa/contracapa ----------
+  // Guarda o que estava aberto, edita a capa e, ao concluir, devolve { btpic, png } e restaura tudo.
+  let coverSess = null;
+  function coverBar(show, title) {
+    let bar = $('ed-cover-bar');
+    if (!show) { if (bar) bar.remove(); return; }
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.id = 'ed-cover-bar';
+      bar.className = 'ed-cover-bar';
+      const pane = $('ed-pane-image');
+      if (pane) pane.insertBefore(bar, pane.firstChild);
+    }
+    bar.innerHTML = '';
+    const lbl = document.createElement('span');
+    lbl.innerHTML = '📕 Editando: <b></b> <small>— tudo do editor vale aqui (camadas, textos, letreiros, imagens). Importe a arte em 📄 Arquivo.</small>';
+    lbl.querySelector('b').textContent = title || 'capa';
+    const ok = document.createElement('button');
+    ok.className = 'primary-btn'; ok.textContent = '✔ Concluir e voltar ao documento';
+    ok.onclick = () => window.edCoverFinish(true);
+    const no = document.createElement('button');
+    no.className = 'mini-btn'; no.textContent = '✕ Descartar alterações';
+    no.onclick = () => { if (confirm('Descartar as alterações desta capa?')) window.edCoverFinish(false); };
+    bar.append(lbl, ok, no);
+  }
+  window.edCoverActive = () => !!coverSess;
+  window.edCoverSession = async function (o) {
+    if (coverSess) { alert('Já tem uma capa aberta no Editor de Imagens. Conclua ou descarte antes.'); return false; }
+    edInitOnce();
+    const stash = buildBtpicPayload();
+    stash.preview = '';
+    coverSess = { o, stash, keep: { sourceName: state.sourceName, galleryFileName: state.galleryFileName, galleryOwnedFile: state.galleryOwnedFile } };
+    const edBtn = document.querySelector('.tab-btn[data-tab="editors"]');
+    if (window.switchTab) switchTab('editors', edBtn);
+    if (window.switchEditorTab) switchEditorTab('image');
+    try {
+      if (o.btpic) await loadBtpicData(o.btpic, o.title);
+      else {
+        window.edNewCanvas(o.w, o.h);
+        const l = state.layers[0];
+        l.name = 'Fundo';
+        l.ctx.fillStyle = o.bg || '#ffffff';
+        l.ctx.fillRect(0, 0, state.w, state.h);
+        if (o.imageUrl) {   // imagem pronta: entra numa camada, cobrindo a página
+          await new Promise(res => {
+            const im = new Image();
+            im.onload = () => {
+              const nl = createLayer('Arte', state.w, state.h);
+              const z = Math.max(state.w / im.width, state.h / im.height);
+              const dw = im.width * z, dh = im.height * z;
+              nl.ctx.imageSmoothingEnabled = true;
+              nl.ctx.imageSmoothingQuality = 'high';
+              nl.ctx.drawImage(im, (state.w - dw) / 2, (state.h - dh) / 2, dw, dh);
+              state.layers.push(nl);
+              state.activeLayer = state.layers.length - 1;
+              res();
+            };
+            im.onerror = res;
+            im.src = o.imageUrl;
+          });
+        }
+        renderLayersList();
+        renderAll();
+      }
+      state.sourceName = String(o.title || 'capa');
+      state.galleryFileName = ''; state.galleryOwnedFile = '';
+      state.undoStack.length = 0; state.redoStack.length = 0;
+    } catch (e) {
+      coverSess = null;
+      alert('Não deu para abrir a capa: ' + e.message);
+      return false;
+    }
+    coverBar(true, o.title);
+    if (window.setStatus) setStatus(`📕 ${o.title || 'Capa'}: ${state.w}×${state.h} px. Ao terminar, clique em "Concluir e voltar ao documento".`);
+    return true;
+  };
+  window.edCoverFinish = async function (keepIt) {
+    if (!coverSess) return;
+    const sess = coverSess;
+    let res = null;
+    if (keepIt) {
+      const job = edJob('Guardando a capa', 'Montando a imagem…');
+      await edNextFrame();
+      try { const bt = buildBtpicPayload(); res = { btpic: bt, png: bt.preview, w: state.w, h: state.h }; job.done('Capa pronta'); }
+      catch (e) { job.fail(e.message); alert('Não deu para guardar a capa: ' + e.message); return; }
+    }
+    coverSess = null;
+    coverBar(false);
+    try { await loadBtpicData(sess.stash, sess.keep.sourceName || 'projeto'); } catch (e) { window.edNewCanvas(); }
+    Object.assign(state, sess.keep);
+    const edBtn = document.querySelector('.tab-btn[data-tab="editors"]');
+    if (window.switchTab) switchTab('editors', edBtn);
+    if (window.switchEditorTab) switchEditorTab('doc');
+    try { if (res) await sess.o.onDone(res); else if (sess.o.onCancel) sess.o.onCancel(); }
+    catch (e) { alert('Erro ao aplicar a capa: ' + e.message); }
+  };
 
   window.edOpenBtpicFile = async function (input) {
     const file = input.files && input.files[0];
@@ -3357,10 +3604,11 @@
     const label = fileName.replace(/\.png$/i, '');
     if (window.setStatus) setStatus('Salvando imagem na Galeria...');
     try {
+      const btpicTxt = needsBtpic() ? await buildBtpicJsonWithProgress() : null;
       const r = await fetch('/api/image/upload', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ label, file_name: fileName, overwrite, data_url: dataUrl, btpic: needsBtpic() ? JSON.stringify(buildBtpicPayload()) : null, prompt: 'Editada no Editor de Pixel Art', ...storyMeta })
+        body: JSON.stringify({ label, file_name: fileName, overwrite, data_url: dataUrl, btpic: btpicTxt, prompt: 'Editada no Editor de Pixel Art', ...storyMeta })
       });
       const d = await r.json().catch(() => ({}));
       if (!r.ok || !d.ok) throw new Error(d.message || d.error || ('HTTP ' + r.status));
@@ -4084,31 +4332,180 @@
     edSetTool(state.tool || 'pencil');
   };
 
+  // ---------------- Camadas de texto editáveis (T e Letreiros/Onomatopeias) ----------------
+  const TEXT_SAFE_TOOLS = new Set(['text', 'pan', 'eyedropper', 'select', 'lasso', 'lasso_free']);
+
+  // Redesenha a camada a partir do texto guardado (centro em textData.cx/cy).
+  function renderTextLayer(l) {
+    if (!l || !l.textData || !window.BtTextArt) return;
+    const r = window.BtTextArt.render(l.textData);
+    l.ctx.clearRect(0, 0, l.canvas.width, l.canvas.height);
+    const x = Math.round(l.textData.cx - r.w / 2), y = Math.round(l.textData.cy - r.h / 2);
+    l.ctx.drawImage(r.canvas, x, y);
+    l.textBox = { x, y, w: r.w, h: r.h };
+  }
+  function computeTextBox(l) {
+    if (!l.textData || !window.BtTextArt) return;
+    const r = window.BtTextArt.render(l.textData);
+    l.textBox = { x: Math.round(l.textData.cx - r.w / 2), y: Math.round(l.textData.cy - r.h / 2), w: r.w, h: r.h };
+  }
+  window.edRenderTextLayer = renderTextLayer;
+  window.addEventListener('bt-fonts-loaded', e => {
+    const fam = e.detail && e.detail.family;
+    let any = false;
+    state.layers.forEach(l => { if (l.textData && l.textData.font === fam) { renderTextLayer(l); any = true; } });
+    if (any) renderAll();
+  });
+
+  function layerNameFromText(td) {
+    const t = String(td.text || '').replace(/\s+/g, ' ').trim();
+    return (t.length > 22 ? t.slice(0, 22) + '…' : t) || 'Texto';
+  }
+
+  // Cria (sem camada) ou atualiza (com camada) e mantém tudo editável.
+  function applyTextData(td, layer, anchorTopLeft) {
+    if (!window.BtTextArt) { alert('ui/text_art.js não carregou. Reinicie o Studio e recarregue a página (Ctrl+F5).'); return null; }
+    pushUndo();
+    let l = layer;
+    if (!l) {
+      l = createLayer(layerNameFromText(td), state.w, state.h);
+      state.layers.splice(state.activeLayer + 1, 0, l);
+      state.activeLayer += 1;
+    } else if (l.textData && l.name === layerNameFromText(l.textData)) {
+      l.name = layerNameFromText(td); // o nome acompanha o texto, a não ser que o usuário tenha renomeado
+    }
+    l.textData = td;
+    if (anchorTopLeft) { // ferramenta T: o clique marca o canto superior esquerdo
+      const r = window.BtTextArt.render(td);
+      td.cx = Math.round(anchorTopLeft.x + r.w / 2);
+      td.cy = Math.round(anchorTopLeft.y + r.h / 2);
+    }
+    renderTextLayer(l);
+    renderLayersList();
+    renderAll();
+    return l;
+  }
+
+  function fillTextOverlay(td) {
+    const d = td || {};
+    if ($('ed-txt-val')) $('ed-txt-val').value = td ? (d.text || '') : '';
+    if (td) {
+      const sel = $('ed-txt-font');
+      if (sel) {
+        if (![...sel.options].some(o => o.value === d.font)) sel.add(new Option(d.font, d.font));
+        sel.value = d.font || 'Arial';
+      }
+      if ($('ed-txt-size')) $('ed-txt-size').value = d.size || 18;
+      if ($('ed-txt-bold')) $('ed-txt-bold').checked = !!d.bold;
+      if ($('ed-txt-italic')) $('ed-txt-italic').checked = !!d.italic;
+      if ($('ed-txt-color')) $('ed-txt-color').value = d.color || '#ffffff';
+    }
+    const title = $('ed-txt-title');
+    if (title) title.textContent = td ? '🔤 Editar Texto (camada editável)' : '🔤 Inserir Texto (nova camada editável)';
+    const btn = $('ed-txt-apply');
+    if (btn) btn.textContent = td ? '✔ Atualizar Texto' : '✔ Criar Camada de Texto';
+  }
+
   window.edCommitTextTool = function () {
     const ov = $('ed-text-overlay');
     const txt = $('ed-txt-val')?.value || '';
     if (ov) ov.style.display = 'none';
+    const editing = state.editingTextLayer && state.layers.includes(state.editingTextLayer) ? state.editingTextLayer : null;
+    state.editingTextLayer = null;
     if (!txt.trim()) return;
-    const l = curLayer();
-    if (!l || l.isGroup || l.isGuide3D) return;
-    pushUndo();
-    const font = $('ed-txt-font')?.value || 'Arial';
-    const sz = Math.max(6, Math.min(300, parseInt($('ed-txt-size')?.value, 10) || 18));
-    const bold = $('ed-txt-bold')?.checked ? 'bold ' : '';
-    const italic = $('ed-txt-italic')?.checked ? 'italic ' : '';
-    const col = $('ed-txt-color')?.value || $('ed-color')?.value || '#ffffff';
-    const pt = state.pendingTextPt || { x: Math.round(state.w * 0.1), y: Math.round(state.h * 0.5) };
-    const ctx = l.ctx;
-    ctx.save();
-    ctx.font = `${italic}${bold}${sz}px "${font}", sans-serif`;
-    ctx.fillStyle = col;
-    ctx.textBaseline = 'top';
-    txt.split('\n').forEach((line, idx) => {
-      ctx.fillText(line, pt.x, pt.y + idx * Math.round(sz * 1.2));
+    const base = editing ? JSON.parse(JSON.stringify(editing.textData)) : window.BtTextArt ? window.BtTextArt.defaults('text', state.w, state.h) : {};
+    Object.assign(base, {
+      text: txt,
+      font: $('ed-txt-font')?.value || 'Arial',
+      size: Math.max(4, Math.min(600, parseInt($('ed-txt-size')?.value, 10) || 18)),
+      bold: !!$('ed-txt-bold')?.checked,
+      italic: !!$('ed-txt-italic')?.checked,
+      color: $('ed-txt-color')?.value || $('ed-color')?.value || '#ffffff',
     });
-    ctx.restore();
+    if (!editing) { base.align = 'left'; base.crisp = state.w <= 128 && state.h <= 128; }
+    const pt = state.pendingTextPt || { x: Math.round(state.w * 0.1), y: Math.round(state.h * 0.5) };
+    const l = applyTextData(base, editing, editing ? null : pt);
+    if (l && window.setStatus) setStatus(editing ? '✏ Texto atualizado (continua editável).' : '🅣 Camada de texto criada — arraste com T para mover, duplo clique para editar.');
+  };
+
+  // Abre o editor certo para a camada de texto ativa
+  window.edEditTextLayer = function () {
+    const l = curLayer();
+    if (!l || !l.textData) return;
+    renderLayersList();
+    if (l.textData.kind === 'wordart') { window.edOpenWordArt(l); return; }
+    openImgTextDialog(l, null);
+  };
+
+  // Janela da ferramenta T (compartilhada com a Animação): cria ou edita a camada de texto
+  function openImgTextDialog(layer, pt) {
+    const TA = window.BtTextArt;
+    if (!TA || !TA.openTextDialog) { alert('ui/text_art.js não carregou. Reinicie o Studio e recarregue a página (Ctrl+F5).'); return; }
+    const editing = layer && layer.textData ? layer : null;
+    const td = editing ? JSON.parse(JSON.stringify(editing.textData)) : TA.defaults('text', state.w, state.h);
+    if (!editing) {
+      td.text = '';
+      td.align = 'left';
+      td.crisp = state.w <= 128 && state.h <= 128;
+      td.color = $('ed-color')?.value || '#ffffff';
+    }
+    TA.openTextDialog({
+      td, editing: !!editing,
+      onApply: res => {
+        const l = applyTextData(res, editing, editing ? null : (pt || { x: Math.round(state.w * 0.1), y: Math.round(state.h * 0.5) }));
+        if (l && window.setStatus) setStatus(editing ? '✏ Texto atualizado (continua editável).' : '🅣 Camada de texto criada — arraste com T para mover, duplo clique para editar.');
+      },
+      onWordArt: res => window.edOpenWordArt(editing, res.text, editing ? null : pt),
+    });
+  }
+
+  // Texto comum -> letreiro: leva o texto da janela T para o editor de onomatopeias
+  window.edTextToWordArt = function () {
+    const ov = $('ed-text-overlay');
+    if (ov) ov.style.display = 'none';
+    const editing = state.editingTextLayer && state.layers.includes(state.editingTextLayer) ? state.editingTextLayer : null;
+    state.editingTextLayer = null;
+    if (editing) {
+      window.edOpenWordArt(editing, $('ed-txt-val')?.value || ''); // mantém a posição; ganha o estilo de letreiro
+    } else {
+      window.edOpenWordArt(null, $('ed-txt-val')?.value || '', state.pendingTextPt);
+    }
+  };
+
+  window.edRasterizeTextLayer = function () {
+    const l = curLayer();
+    if (!l || !l.textData) { if (window.setStatus) setStatus('A camada ativa não é de texto.'); return; }
+    pushUndo();
+    delete l.textData;
+    delete l.textBox;
+    renderLayersList();
     renderAll();
-    if (window.setStatus) setStatus('Texto aplicado na camada.');
+    if (window.setStatus) setStatus(`🖼 "${l.name}" convertida em imagem (agora pode pintar/apagar; Ctrl+Z desfaz).`);
+  };
+
+  // ---------------- Editor de Onomatopeias / Letreiros (estilo WordArt) ----------------
+  window.edOpenWordArt = function (layer, initialText, atPoint) {
+    const TA = window.BtTextArt;
+    if (!TA) { alert('ui/text_art.js não carregou. Reinicie o Studio e recarregue a página (Ctrl+F5).'); return; }
+    window.edInitOnce();
+    const editing = layer && layer.textData ? layer : null;
+    const td = editing ? JSON.parse(JSON.stringify(editing.textData)) : TA.defaults('wordart', state.w, state.h);
+    if (editing) { // camada T virando letreiro: completa os campos que o texto simples não tem
+      const d = TA.defaults('wordart', state.w, state.h);
+      for (const k of Object.keys(d)) if (td[k] === undefined) td[k] = d[k];
+    }
+    td.kind = 'wordart';
+    if (initialText && initialText.trim()) td.text = initialText;
+    TA.openWordArtEditor({
+      td, editing: !!editing,
+      onApply: res => {
+        if (!editing) {
+          if (atPoint) { res.cx = atPoint.x; res.cy = atPoint.y; } else { res.cx = Math.round(state.w / 2); res.cy = Math.round(state.h / 2); }
+        }
+        const l = applyTextData(res, editing, null);
+        if (l && window.setStatus) setStatus(editing ? '💥 Letreiro atualizado (continua editável).' : '💥 Letreiro criado como camada editável — arraste com T para mover, duplo clique para editar.');
+      },
+    });
   };
 
   window.edFlip = function (axis) {
