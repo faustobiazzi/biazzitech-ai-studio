@@ -253,6 +253,15 @@ def delete_user(name):
     return True, f"Usuário '{name}' removido." + ("" if users else " Sem usuários: o acesso voltou a ser livre.")
 
 
+def _prune_sessions():
+    """Apaga sessões expiradas (antes elas ficavam em _sessions para sempre;
+    a validade já era conferida, mas o dicionário só crescia)."""
+    now = time.time()
+    with _lock:
+        for t in [t for t, s in _sessions.items() if s.get("exp", 0) <= now]:
+            _sessions.pop(t, None)
+
+
 def _drop_sessions(name):
     for t in [t for t, s in _sessions.items() if s["user"] == name]:
         _sessions.pop(t, None)
@@ -269,6 +278,7 @@ def _blocked(ip):
 
 def login(name, password, ip):
     """Retorna (token_sessao, mensagem)."""
+    _prune_sessions()
     with _lock:
         who = (name or "").strip()[:40]
         if _blocked(ip):
@@ -293,6 +303,7 @@ def logout(token):
 
 def user_from_request(cookie_header, auth_header):
     """Usuário (dict com name/perms) pela sessão do navegador ou pelo token de API (Bearer btk_...)."""
+    _prune_sessions()
     users = _users()
     if not users:
         return None

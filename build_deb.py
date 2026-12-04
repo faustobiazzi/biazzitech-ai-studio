@@ -19,10 +19,13 @@ import gzip
 import hashlib
 import io
 import os
+import sys
 import tarfile
 import time
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, ROOT)
+import file_assoc  # noqa: E402  (tipos MIME de .btpic/.bt3d/.btvideo)
 PKG = "biazzitech-ai-studio"
 APP_DIR = "usr/lib/" + PKG
 # só o que roda no Linux: os instaladores .ps1/.bat, o gerador do .exe e os testes ficam de fora
@@ -44,13 +47,14 @@ Type=Application
 Name=BiazziTech Studio
 GenericName=Estúdio de IA
 Comment=Chat com memória, busca na web, imagens, quadrinhos e Godot com vários provedores de IA
-Exec=biazzitech-studio
+Exec=biazzitech-studio %F
+MimeType={mime};
 Icon=biazzitech-ai-studio
 Terminal=false
 Categories=Development;Graphics;Utility;
 Keywords=IA;AI;chat;Godot;pixel art;quadrinhos;
 StartupNotify=false
-"""
+""".replace("{mime}", file_assoc.MIME_TYPES)
 
 COPYRIGHT = """Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: BiazziTech Studio
@@ -66,6 +70,7 @@ License: AGPL-3.0-or-later
 POSTINST = """#!/bin/sh
 set -e
 # atualiza o menu e o cache de ícones, se as ferramentas existirem
+command -v update-mime-database >/dev/null 2>&1 && update-mime-database /usr/share/mime || true
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q /usr/share/applications || true
 command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q -t /usr/share/icons/hicolor || true
 exit 0
@@ -79,6 +84,8 @@ def _files():
         if name.endswith(".py") and name not in SKIP_PY:
             out.append((f"{APP_DIR}/{name}", os.path.join(ROOT, name), False))
     out.append((f"{APP_DIR}/studio_ui.html", os.path.join(ROOT, "studio_ui.html"), False))
+    if os.path.isfile(os.path.join(ROOT, "VERSION")):
+        out.append((f"{APP_DIR}/VERSION", os.path.join(ROOT, "VERSION"), False))
     for name in sorted(os.listdir(os.path.join(ROOT, "ui"))):
         p = os.path.join(ROOT, "ui", name)
         if os.path.isfile(p):
@@ -140,6 +147,7 @@ def build(version, out_dir):
         ("usr/bin/biazzitech-studio", LAUNCHER.encode(), 0o755),
         ("usr/bin/biazzitech-studio-mcp", MCP.encode(), 0o755),
         (f"usr/share/applications/{PKG}.desktop", DESKTOP.encode(), 0o644),
+        (f"usr/share/mime/packages/{PKG}.xml", file_assoc.MIME_XML.encode(), 0o644),
         (f"usr/share/doc/{PKG}/copyright", COPYRIGHT.encode(), 0o644),
     ]
     installed_kb = sum(len(d) for _, d, _ in data_entries) // 1024 + 1

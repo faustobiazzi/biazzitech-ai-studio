@@ -9,12 +9,14 @@ Ferramentas de código (GDScript/Godot), texto/lore (rodízio entre provedores) 
 import os
 import sys
 import json
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import provider_router as router
 
 import free_image_gen  # noqa: E402
 import pixai_gen  # noqa: E402
+import mcp_paths  # noqa: E402  (valida o output_path: nada fora das pastas permitidas)
 
 load_env = router.load_env
 load_env()
@@ -54,8 +56,12 @@ def _stderr(msg):
 
 def call_pixai(prompt: str, negative_prompt: str = "", aspect_ratio: str = "1:1", output_path: str = "") -> str:
     try:
+        dest = mcp_paths.resolve_mcp_output_path(output_path, f"pixai_gen_{int(time.time())}.png")
+    except ValueError as e:
+        return f"ERRO PixAI: {e}"
+    try:
         saved = pixai_gen.generate_pixai_image(prompt, negative_prompt=negative_prompt, aspect_ratio=aspect_ratio,
-                                               output_path=output_path or None, log=_stderr)
+                                               output_path=dest, log=_stderr)
     except Exception as e:
         return f"ERRO PixAI: {e}"
     return f"Imagem PixAI gerada e salva em: {saved}"
@@ -63,8 +69,13 @@ def call_pixai(prompt: str, negative_prompt: str = "", aspect_ratio: str = "1:1"
 
 def call_free_image(prompt: str, model: str = "flux", aspect_ratio: str = "1:1", output_path: str = "") -> str:
     w, h = free_image_gen.ASPECT_SIZES.get(aspect_ratio, (1024, 1024))
+    safe_model = model.split("/")[-1].replace(".", "_")
     try:
-        saved = free_image_gen.generate_pollinations_image(prompt, output_path=output_path or None, width=w, height=h,
+        dest = mcp_paths.resolve_mcp_output_path(output_path, f"generated_{safe_model}_{int(time.time())}.png")
+    except ValueError as e:
+        return f"Erro ao gerar imagem no Pollinations: {e}"
+    try:
+        saved = free_image_gen.generate_pollinations_image(prompt, output_path=dest, width=w, height=h,
                                                             model=model, log=_stderr)
     except Exception as e:
         return f"Erro ao gerar imagem no Pollinations: {e}"
@@ -107,7 +118,7 @@ TOOLS = [
                 "prompt": {"type": "string", "description": "Prompt positivo para a arte"},
                 "negative_prompt": {"type": "string", "description": "Prompt negativo (opcional)"},
                 "aspect_ratio": {"type": "string", "enum": ["1:1", "3:4", "4:3", "9:16", "16:9"], "default": "1:1"},
-                "output_path": {"type": "string", "description": "Caminho do arquivo de destino (opcional)"}
+                "output_path": {"type": "string", "description": "Caminho do arquivo de destino (opcional; sem ele, salva na galeria de imagens da pasta de dados). Aceita nome simples, caminho dentro da pasta de dados ou da pasta de um projeto/universo; outra pasta só se liberada em BIAZZITECH_MCP_OUTPUT_DIRS"}
             },
             "required": ["prompt"]
         }
@@ -121,7 +132,7 @@ TOOLS = [
                 "prompt": {"type": "string", "description": "Prompt descritivo da arte"},
                 "model": {"type": "string", "enum": ["flux", "flux-pro", "flux-flex", "turbo", "anime"], "default": "flux", "description": "Modelo gerador no gateway Pollinations"},
                 "aspect_ratio": {"type": "string", "enum": ["1:1", "16:9", "9:16", "3:4", "4:3"], "default": "1:1"},
-                "output_path": {"type": "string", "description": "Caminho do arquivo final (opcional)"}
+                "output_path": {"type": "string", "description": "Caminho do arquivo final (opcional; sem ele, salva na galeria de imagens da pasta de dados). Aceita nome simples, caminho dentro da pasta de dados ou da pasta de um projeto/universo; outra pasta só se liberada em BIAZZITECH_MCP_OUTPUT_DIRS"}
             },
             "required": ["prompt"]
         }

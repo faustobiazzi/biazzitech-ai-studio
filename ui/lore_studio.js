@@ -188,15 +188,13 @@
       del.className = 'ed-layer-btn'; del.textContent = '✕'; del.title = 'Excluir universo';
       del.onclick = async e => {
         e.stopPropagation();
-        if (!confirm(`Excluir universo "${u.name}"? (Os arquivos vinculados no seu PC NÃO são apagados.)`)) return;
-        await apiPost({ action: 'delete_universe', universe_id: u.id });
-        await loadLoreUniverses();
+        loreAskDelete(u);
       };
       top.append(title, del);
 
       const sub = document.createElement('span');
       sub.className = 'ref-name';
-      sub.textContent = `${(u.works || []).length} obra(s) · ${(u.events || []).length} fato(s)`;
+      sub.textContent = `${u.migrated ? '📁 pasta de projeto' : 'JSON (legado)'} · ${(u.works || []).length} obra(s) · ${(u.events || []).length} fato(s)`;
       card.append(top, sub);
       box.appendChild(card);
     });
@@ -255,6 +253,18 @@
       </div>
 
       <div class="lore-card">
+        <strong>5. Pasta de Projeto (opção 3)</strong>
+        <div class="ref-name">${u.migrated
+          ? `📁 Este universo é uma pasta de projeto: ${(u.project_dir || '')}. Os arquivos vinculados foram copiados para dentro dela (originais intactos). O project.json é o manifesto versionado da pasta.`
+          : 'Este universo ainda é só uma entrada no lore_universes.json, com arquivos vinculados por referência (sem cópia). Migrar copia os arquivos para uma pasta de projeto com project.json — os originais ficam onde estão.'}</div>
+        <div class="lore-form-row">
+          ${u.migrated
+            ? `<button class="mini-btn" onclick="loreUndoMigration()">↩ Desfazer migração (voltar para JSON)</button>`
+            : `<button class="mini-btn key-save" onclick="loreMigrateUniverse()">📁 Migrar para pasta de projeto</button>`}
+        </div>
+      </div>
+
+      <div class="lore-card">
         <strong>4. Busca de Coerência por Todo o Universo (100% Offline)</strong>
         <div class="lore-form-row">
           <input id="ls-query" placeholder="Pergunte ou busque personagem/poder/evento (ex.: Kael magia)" onkeydown="if(event.key==='Enter') loreSearch()">
@@ -309,6 +319,91 @@
       leList.appendChild(row);
     });
   }
+
+  window.loreMigrateUniverse = async function () {
+    const u = st.universes.find(x => x.id === st.activeUid);
+    if (!u) return;
+    if (!confirm(`Migrar "${u.name}" para pasta de projeto?\n\nOs arquivos vinculados serão COPIADOS para <dados>/projetos/<nome>/ (os originais ficam onde estão, sem apagar nem mover nada). Antes, é feito um backup do lore_universes.json. Você pode desfazer depois.`)) return;
+    try {
+      const res = await apiPost({ action: 'migrate', universe_id: u.id });
+      alert(res.already ? 'Este universo já é uma pasta de projeto.' : `Migração pronta: ${res.copied.length} arquivo(s) copiado(s) para ${res.project_dir}.${res.missing.length ? `\n${res.missing.length} arquivo(s) não encontrado(s) no disco (ficaram como referência).` : ''}${res.backup ? `\nBackup: ${res.backup}` : ''}`);
+      await loadLoreUniverses();
+    } catch (e) { alert(e.message); }
+  };
+
+  window.loreUndoMigration = async function () {
+    const u = st.universes.find(x => x.id === st.activeUid);
+    if (!u) return;
+    if (!confirm(`Desfazer a migração de "${u.name}"?\n\nO universo volta a apontar para os arquivos originais. A pasta do projeto fica no disco (órfã) — apague-a à mão se não quiser mais ela.`)) return;
+    try {
+      const res = await apiPost({ action: 'undo_migration', universe_id: u.id });
+      alert(res.message || 'Migração desfeita.');
+      await loadLoreUniverses();
+    } catch (e) { alert(e.message); }
+  };
+
+  // Exclusão com pergunta explícita: mostra a lista de arquivos (com a
+  // localidade de cada um e "Abrir local") e duas opções claras — Manter
+  // (só desvincula, não apaga nada) ou Deletar (pasta do projeto +
+  // externos MARCADOS aqui; externo sem marca não é apagado).
+  window.loreAskDelete = async function (u) {
+    let plan;
+    try {
+      plan = await apiPost({ action: 'delete_plan', universe_id: u.id });
+    } catch (e) { return alert(e.message); }
+    const overlay = document.createElement('div');
+    overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;z-index:9999';
+    const box = document.createElement('div');
+    box.style.cssText = 'background:var(--hatch-widget-surface,#fff);color:var(--hatch-widget-text,#111);border-radius:10px;padding:16px;max-width:640px;width:92%;max-height:84vh;overflow:auto';
+    const filesHtml = (plan.files || []).map((f, i) => {
+      const name = f.path.split(/[\\/]/).pop();
+      const tag = f.inside_project ? '📁 na pasta do projeto' : '🌐 externo (fora da pasta)';
+      const check = f.inside_project ? '' : `<input type="checkbox" data-del-ext="${i}" title="Marque para apagar este arquivo externo junto">`;
+      return `<div style="display:flex;gap:6px;align-items:center;padding:4px 0;border-bottom:1px solid #8883">
+        ${check}<span style="flex:1;word-break:break-all"><strong>${name}</strong><br><span class="ref-name">${f.location} · ${tag}</span></span>
+        <button class="mini-btn" data-open-loc="${i}">📂 Abrir local</button></div>`;
+    }).join('') || '<div class="ref-name">Nenhum arquivo vinculado.</div>';
+    box.innerHTML = `<h3 style="margin-top:0">Excluir universo "${u.name}"?</h3>
+      <p class="ref-name">Escolha o que acontece com os arquivos. Nada é apagado sem esta confirmação.</p>
+      <div>${filesHtml}</div>
+      <p class="ref-name">Deletar apaga a <strong>pasta do projeto inteira</strong>${plan.migrated ? ` (${plan.inside_project} arquivo(s) dentro dela)` : ''} + só os arquivos externos <strong>marcados</strong> acima. Externo sem marca NÃO é apagado. Manter só retira os dados de conexão (entrada no lore_universes.json + project.json) e deixa os arquivos órfãos no disco.</p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
+        <button class="mini-btn key-save" id="lore-del-keep">Manter os arquivos (só desvincular)</button>
+        <button class="mini-btn" id="lore-del-delete" style="background:#a33;color:#fff">🗑 Deletar os arquivos</button>
+        <button class="mini-btn" id="lore-del-cancel">Cancelar</button>
+      </div>`;
+    overlay.appendChild(box);
+    document.body.appendChild(overlay);
+    const close = () => overlay.remove();
+    box.querySelector('#lore-del-cancel').onclick = close;
+    box.querySelectorAll('[data-open-loc]').forEach(btn => {
+      btn.onclick = async () => {
+        const f = plan.files[parseInt(btn.dataset.openLoc, 10)];
+        try { await apiPost({ action: 'open_location', universe_id: u.id, path: f.path }); }
+        catch (e) { alert(e.message); }
+      };
+    });
+    box.querySelector('#lore-del-keep').onclick = async () => {
+      try {
+        await apiPost({ action: 'delete_universe', universe_id: u.id, mode: 'keep' });
+        close();
+        await loadLoreUniverses();
+      } catch (e) { alert(e.message); }
+    };
+    box.querySelector('#lore-del-delete').onclick = async () => {
+      const confirmed = [];
+      box.querySelectorAll('[data-del-ext]:checked').forEach(cb => {
+        confirmed.push(plan.files[parseInt(cb.dataset.delExt, 10)].path);
+      });
+      const extMarked = confirmed.length;
+      if (!confirm(`Apagar DE VEZ?\n\n- A pasta do projeto inteira${plan.migrated ? ` (${plan.inside_project} arquivo(s))` : ''}\n- ${extMarked} arquivo(s) externo(s) marcado(s)\n\nArquivos externos NÃO marcados não serão apagados. Esta ação não tem desfazer.`)) return;
+      try {
+        await apiPost({ action: 'delete_universe', universe_id: u.id, mode: 'delete', confirm_paths: confirmed });
+        close();
+        await loadLoreUniverses();
+      } catch (e) { alert(e.message); }
+    };
+  };
 
   window.loreSelectWorkScope = function (wid) { st.activeWorkId = wid || ''; };
 

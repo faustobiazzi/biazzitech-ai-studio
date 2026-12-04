@@ -10,6 +10,7 @@ BiazziTech Studio — lançador stand-alone (não precisa do Antigravity).
 Opções:
   --port N        porta (padrão 9090)
   --no-browser    não abre o navegador (útil para iniciar junto com o Windows)
+  ARQUIVO         .btpic, .bt3d, .btvideo ou .btdoc: abre direto no editor (duplo clique no arquivo)
 """
 
 import os
@@ -49,19 +50,68 @@ def open_when_ready(port, url):
         time.sleep(0.25)
 
 
+def register_remote(port, path):
+    """Servidor já aberto: entrega o arquivo a ele e recebe o código para a página.
+    Autentica com o segredo que o servidor escreveu ao subir (file_assoc.launcher_token);
+    o cabeçalho antigo X-BT-Launcher: 1 vai junto só para o servidor de versão antiga
+    ainda aceitar — o servidor novo ignora ele e exige o segredo."""
+    data = json.dumps({"path": os.path.abspath(path)}).encode("utf-8")
+    headers = {"Content-Type": "application/json", "X-BT-Launcher": "1"}
+    try:
+        import file_assoc
+        tok = file_assoc.launcher_token()
+        for _ in range(20):  # o servidor pode ainda estar escrevendo o segredo
+            if tok:
+                break
+            time.sleep(0.1)
+            tok = file_assoc.launcher_token()
+        if tok:
+            headers["X-BT-Launcher-Token"] = tok
+    except Exception:
+        pass
+    req = urllib.request.Request(f"http://127.0.0.1:{port}/api/launch/register", data=data,
+                                 headers=headers)
+    with urllib.request.urlopen(req, timeout=5) as r:
+        return json.loads(r.read().decode("utf-8")).get("token")
+
+
+def show_error(msg):
+    print("[BiazziTech] " + msg)
+    if os.name == "nt" and getattr(sys, "frozen", False):
+        try:
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(None, msg, "BiazziTech Studio", 0x30)
+        except Exception:
+            pass
+
+
 def main():
     ap = argparse.ArgumentParser(description="BiazziTech Studio (stand-alone)")
     ap.add_argument("--port", type=int, default=None, help="padrão: a porta escolhida na instalação (config.json)")
     ap.add_argument("--no-browser", action="store_true")
+    ap.add_argument("arquivos", nargs="*", help=".btpic, .bt3d, .btvideo ou .btdoc para abrir no editor")
     args = ap.parse_args()
     if not args.port:
         import access_control
         args.port = int(access_control.get_config().get("port") or 9090)
     url = f"http://localhost:{args.port}"
+    try:   # duplo clique em .btpic/.bt3d/.btvideo abre no Studio (Windows, só este usuário)
+        import file_assoc
+        file_assoc.ensure_registered()
+    except Exception:
+        pass
 
     if server_ok(args.port):
         print(f"[BiazziTech] Já está rodando em {url}")
-        if not args.no_browser:
+        opened = False
+        for f in args.arquivos:
+            try:
+                tok = register_remote(args.port, f)
+                webbrowser.open(f"{url}/?abrir={tok}")
+                opened = True
+            except Exception as e:
+                show_error(f"Não consegui abrir {f}: {e}")
+        if not args.no_browser and not opened:
             webbrowser.open(url)
         return 0
     if port_busy(args.port):
@@ -72,8 +122,22 @@ def main():
     os.environ.pop("ANTIGRAVITY_SIDECAR_WEB_PORT", None)
     import studio_server
 
-    if not args.no_browser:
-        threading.Thread(target=open_when_ready, args=(args.port, url), daemon=True).start()
+    first = url
+    if args.arquivos:
+        import file_assoc
+        for i, f in enumerate(args.arquivos):
+            try:
+                tok = file_assoc.register(f)
+            except ValueError as e:
+                show_error(str(e))
+                continue
+            target = f"{url}/?abrir={tok}"
+            if first == url:
+                first = target
+            else:   # os demais abrem em outras abas, depois da primeira
+                threading.Thread(target=open_when_ready, args=(args.port, target), daemon=True).start()
+    if not args.no_browser or first != url:
+        threading.Thread(target=open_when_ready, args=(args.port, first), daemon=True).start()
     print(f"[BiazziTech] Painel em {url}  (feche esta janela para desligar)")
     studio_server.run_proxy(args.port)
     return 0

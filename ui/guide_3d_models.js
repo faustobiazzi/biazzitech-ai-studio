@@ -329,7 +329,7 @@
     if (typeof def.build === 'function') {
       return def.build(obj, HELPERS);
     }
-    if (!def.parts && !def.bones && !def.mesh && !def.verts) return null;
+    if (!def.parts && !def.bones && !def.mesh && !def.verts && !def.vertices) return null;
     return buildFromJsonDef(def, obj);
   }
 

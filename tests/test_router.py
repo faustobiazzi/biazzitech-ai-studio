@@ -30,6 +30,23 @@ class RouterTest(unittest.TestCase):
         for model, prov in cases.items():
             self.assertEqual(router.native_provider(model), prov, model)
 
+    def test_meta_muse_provider(self):
+        self.assertIn("meta", router.PROVIDERS)
+        cfg = router.PROVIDERS["meta"]
+        self.assertEqual(cfg["key_env"], "META_API_KEY")
+        self.assertEqual(cfg["base"], "https://api.meta.ai/v1")
+        order = router.provider_order(with_instances=False)
+        self.assertLess(order.index("xai"), order.index("meta"))
+        self.assertLess(order.index("meta"), order.index("ollama"))
+        self.assertEqual(router.native_provider("muse-wonder-1.0"), "meta")
+        self.assertEqual(router.native_provider("meta/muse-spark-1.3"), "meta")
+        self.assertEqual(router.normalize_model("muse:muse-spark-1.3"), "meta/muse-spark-1.3")
+        self.assertEqual(router.resolve_models("meta", "meta/muse-spark-1.3"), ["muse-spark-1.3"])
+        self.assertEqual(router.resolve_models("meta", "muse-wonder-1.0"), ["muse-wonder-1.0"])
+        write_env(META_API_KEY="LLM_teste_123")
+        router.load_env()
+        self.assertEqual(router.provider_key("meta"), "LLM_teste_123")
+
     # ------------------------------------------------------------ .env e chaves extras
     def test_env_reload_adds_and_removes_keys(self):
         write_env(GROQ_API_KEY="gsk_teste")

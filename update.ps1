@@ -22,6 +22,7 @@ param (
     [string]$GroqKey = "",
     [string]$OpenRouterKey = "",
     [string]$XaiKey = "",
+    [string]$MetaKey = "",
     [string]$OllamaCloudKey = "",
     [string]$OpenAIKey = "",
     [string]$ClaudeKey = "",
@@ -160,6 +161,7 @@ Set-EnvKey $envPath "GEMINI_API_KEY" $GeminiKey
 Set-EnvKey $envPath "GROQ_API_KEY" $GroqKey
 Set-EnvKey $envPath "OPENROUTER_API_KEY" $OpenRouterKey
 Set-EnvKey $envPath "XAI_API_KEY" $XaiKey
+Set-EnvKey $envPath "META_API_KEY" $MetaKey
 Set-EnvKey $envPath "OLLAMA_API_KEY" $OllamaCloudKey
 Set-EnvKey $envPath "OPENAI_API_KEY" $OpenAIKey
 Set-EnvKey $envPath "CLAUDE_API_KEY" $ClaudeKey
@@ -267,6 +269,7 @@ $tools = @(
     "psd_export.py",
     "vectorize_svg.py",
     "swf_importer.py",
+    "blend_importer.py",
     "video_assets.py",
     "lore_universe.py",
     "doc_editor.py",
@@ -276,6 +279,9 @@ $tools = @(
     "free_image_gen.py",
     "pixai_gen.py",
     "model_health.py",
+    "auto_update.py",
+    "file_assoc.py",
+    "VERSION",
     "studio_ui.html"
 )
 
@@ -285,6 +291,8 @@ foreach ($t in $tools) {
     if (Test-Path $src) {
         Copy-Item -Path $src -Destination (Join-Path $appDir $t) -Force
         Write-Host "  -> $t" -ForegroundColor Gray
+    } else {
+        Write-Host "  !! $t nao encontrado no pacote (o Studio pode falhar ao iniciar)" -ForegroundColor Yellow
     }
 }
 
@@ -586,6 +594,8 @@ if ($integrarAntigravity) {
             $src = Join-Path $sourceDir $t
             if (Test-Path $src) {
                 Copy-Item $src (Join-Path $sidecarDst $t) -Force
+            } else {
+                Write-Host "  !! sidecar: $t nao encontrado no pacote" -ForegroundColor Yellow
             }
         }
 
@@ -758,7 +768,7 @@ if ($integrarAntigravity) {
     Write-Host "Antigravity:  reinicie e ative o Sidecar em Plugins > BiazziTech Studio" -ForegroundColor White
 }
 
-Write-Host "Rodizio IA:   Gemini > Groq > OpenRouter > Ollama Cloud > DeepSeek > ChatGPT > Claude > xAI > Pollinations" -ForegroundColor Gray
+Write-Host "Rodizio IA:   Gemini > Groq > OpenRouter > Ollama Cloud > DeepSeek > ChatGPT > Claude > xAI > Meta Muse > Ollama > Pollinations" -ForegroundColor Gray
 
 Write-Host "Proxy OpenAI: http://localhost:$portaEscolhida/v1" -ForegroundColor Yellow
 

@@ -115,6 +115,166 @@ class DocEditorTests(unittest.TestCase):
         self.assertEqual(len(pdf_secs), 1)
         self.assertEqual(pdf_secs[0]["orientation"], "landscape")
 
+    def test_toc_links_and_heading_bookmarks_roundtrip(self):
+        doc = {
+            "blocks": [
+                {"type": "paragraph", "toc_level": 1, "link_anchor": "_Toc111",
+                 "runs": [{"text": "Capítulo 1\t3"}]},
+                {"type": "pagebreak"},
+                {"type": "heading", "level": 2, "text": "Capítulo 1", "bookmarks": ["_Toc111"]},
+                {"type": "paragraph", "runs": [{"text": "Era uma vez."}], "bookmarks": ["marca"]},
+            ],
+        }
+        raw = doc_editor.write_docx(doc)
+        import io
+        import zipfile
+        xml = zipfile.ZipFile(io.BytesIO(raw)).read("word/document.xml").decode("utf8")
+        self.assertIn('w:anchor="_Toc111"', xml)
+        self.assertIn('w:name="_Toc111"', xml)
+        back = doc_editor.read_docx(raw)["blocks"]
+        toc = [b for b in back if b.get("link_anchor")]
+        self.assertEqual(toc[0]["link_anchor"], "_Toc111")
+        head = [b for b in back if b.get("type") == "heading"]
+        self.assertIn("_Toc111", head[0].get("bookmarks", []))
+        para = [b for b in back if "marca" in (b.get("bookmarks") or [])]
+        self.assertEqual(len(para), 1)
+
+    def test_btdoc_roundtrip_with_covers_and_notes(self):
+        import io
+        import zipfile
+        tiny_png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+        doc = {"blocks": [{"type": "heading", "level": 1, "text": "Capítulo 1"},
+                          {"type": "paragraph", "runs": [{"text": "Era uma vez."}]},
+                          {"type": "table", "rows": [["A", "B"]]}]}
+        covers = {"front": {"btpic": {"format": "biazzitech-pic-v1", "w": 1, "h": 1, "layers": []}, "png": tiny_png},
+                  "back": None, "options": {"pdf": True, "blank_inside": False}}
+        notes = {"universe_id": "u1", "refs": [{"quote": "Era", "note": "SEGREDO"}]}
+        raw = doc_editor.write_btdoc(doc, notes, covers, {"title": "Livro", "app_version": "1.9.0"})
+        self.assertTrue(doc_editor.is_btdoc(raw))
+        self.assertFalse(doc_editor.is_btdoc(doc_editor.write_docx(doc)))   # .docx comum não é projeto
+        z = zipfile.ZipFile(io.BytesIO(raw))
+        names = set(z.namelist())
+        self.assertTrue({"documento.docx", "documento.txt", "notas.json", "manifest.json", "capa.btpic", "capa.png"} <= names)
+        self.assertNotIn("contracapa.png", names)
+        self.assertIn("Era uma vez.", z.read("documento.txt").decode("utf-8"))
+        self.assertNotIn(b"SEGREDO", z.read("documento.docx"))           # notas não vão para o .docx
+        # o .docx de dentro abre sozinho (Word / outras ferramentas)
+        inner = doc_editor.read_docx(z.read("documento.docx"))
+        self.assertTrue(any(b.get("text") == "Capítulo 1" for b in inner["blocks"]))
+
+        back = doc_editor.read_btdoc(raw)
+        self.assertEqual(back["notes"]["universe_id"], "u1")
+        self.assertEqual(back["notes"]["refs"][0]["note"], "SEGREDO")
+        self.assertEqual(back["covers"]["front"]["btpic"]["format"], "biazzitech-pic-v1")
+        self.assertTrue(back["covers"]["front"]["png"].startswith("data:image/png;base64,"))
+        self.assertNotIn("back", back["covers"])
+        self.assertEqual(back["covers"]["options"], {"pdf": True, "blank_inside": False})
+        self.assertEqual(back["manifest"]["title"], "Livro")
+        self.assertTrue(any(b.get("text") == "Capítulo 1" for b in back["doc"]["blocks"]))
+
+    def test_btdoc_rejects_foreign_zip(self):
+        import io
+        import zipfile
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("manifest.json", '{"format": "outro"}')
+        self.assertFalse(doc_editor.is_btdoc(buf.getvalue()))
+        with self.assertRaises(ValueError):
+            doc_editor.read_btdoc(buf.getvalue())
+
+    def test_word_field_toc_anchor_is_read(self):
+        p = ('<w:p xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+             '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+             '<w:r><w:instrText> HYPERLINK \\l "_Toc999" </w:instrText></w:r>'
+             '<w:r><w:t>Cap</w:t></w:r></w:p>')
+        import xml.etree.ElementTree as ET
+        self.assertEqual(doc_editor._p_anchor(ET.fromstring(p)), "_Toc999")
+        p2 = p.replace('HYPERLINK \\l "_Toc999"', 'PAGEREF _Toc555 \\h')
+        self.assertEqual(doc_editor._p_anchor(ET.fromstring(p2)), "_Toc555")
+
+
+class PdfFielTests(unittest.TestCase):
+    def test_print_html_strips_scripts_and_blocks_network(self):
+        page = doc_editor.build_print_html(
+            '<div>ok</div><script>x()</script><iframe src="file:///etc/passwd"></iframe>'
+            '<img src="data:image/png;base64,AA" onerror="x()"><a onclick=\'y()\'>a</a>',
+            "</style><script>z()</script>", title="T<ç>")
+        self.assertNotIn("<script", page.lower())
+        self.assertNotIn("<iframe", page.lower())
+        self.assertNotIn("onerror", page)
+        self.assertNotIn("onclick", page)
+        self.assertIn("default-src 'none'", page)
+        self.assertIn("T&lt;ç&gt;", page)
+        self.assertIn('data:image/png;base64,AA', page)
+
+    def test_meta_update_on_classic_pdf(self):
+        doc = {"blocks": [{"type": "heading", "level": 1, "text": "Título"},
+                          {"type": "paragraph", "runs": [{"text": "Olá"}]}]}
+        pdf = doc_editor.export_pdf(doc, {"compress": "none"})
+        out = doc_editor._pdf_meta_update(pdf, {"title": "Livro ção", "author": "Ana", "layout": "booklet",
+                                                "open_two": True})
+        self.assertTrue(out.startswith(pdf))
+        self.assertIn(b"/DuplexFlipShortEdge", out[len(pdf):])
+        self.assertIn(b"/TwoPageRight", out[len(pdf):])
+        self.assertIn(b"/Prev ", out[len(pdf):])
+        self.assertTrue(out.rstrip().endswith(b"%%EOF"))
+        try:
+            import pypdf
+        except ImportError:
+            return
+        import io
+        r = pypdf.PdfReader(io.BytesIO(out))
+        self.assertEqual(r.metadata.get("/Title"), "Livro ção")
+        self.assertEqual(r.metadata.get("/Author"), "Ana")
+        self.assertEqual(r.trailer["/Root"].get("/PageLayout"), "/TwoPageRight")
+
+    def test_meta_update_leaves_unknown_pdf_alone(self):
+        junk = b"%PDF-1.7\n1 0 obj<</Type/XRef>>stream\nxx\nendstream endobj\nstartxref\n9\n%%EOF\n"
+        self.assertEqual(doc_editor._pdf_meta_update(junk, {"title": "x"}), junk)
+
+    def test_missing_browser_raises_and_info_has_hint(self):
+        orig = doc_editor.find_pdf_browser
+        doc_editor.find_pdf_browser = lambda: None
+        try:
+            info = doc_editor.pdf_browser_info()
+            self.assertFalse(info["ok"])
+            self.assertTrue(info["hint"])
+            with self.assertRaises(doc_editor.PdfBrowserMissing):
+                doc_editor.render_pdf_with_browser("<p>x</p>")
+        finally:
+            doc_editor.find_pdf_browser = orig
+
+    def test_pdf_job_parts_are_private_and_cleaned(self):
+        job = doc_editor.pdf_job_start("ana")
+        d = doc_editor._PDF_JOBS[job]["dir"]
+        doc_editor.pdf_job_append(job, "ana", '<div class="dp-side">1</div>')
+        doc_editor.pdf_job_append(job, "ana", '<div class="dp-side">2</div>')
+        with self.assertRaises(ValueError):
+            doc_editor.pdf_job_append(job, "bruno", "x")   # outro usuário não mexe na exportação
+        body = doc_editor.pdf_job_take(job, "ana")
+        self.assertEqual(body, '<div id="doc-print-root"><div class="dp-side">1</div><div class="dp-side">2</div></div>')
+        self.assertFalse(os.path.isdir(d))
+        with self.assertRaises(ValueError):
+            doc_editor.pdf_job_take(job, "ana")
+
+    def test_env_browser_path_is_used(self):
+        with tempfile.TemporaryDirectory() as d:
+            fake = os.path.join(d, "chromium.exe" if os.name == "nt" else "chromium")
+            with open(fake, "w") as f:
+                f.write("")
+            if os.name != "nt":
+                os.chmod(fake, 0o755)
+            old = os.environ.get("BT_PDF_BROWSER")
+            os.environ["BT_PDF_BROWSER"] = fake
+            try:
+                self.assertEqual(doc_editor.find_pdf_browser(), fake)
+                self.assertEqual(doc_editor.pdf_browser_info()["browser"], "Chromium")
+            finally:
+                if old is None:
+                    os.environ.pop("BT_PDF_BROWSER", None)
+                else:
+                    os.environ["BT_PDF_BROWSER"] = old
+
 
 if __name__ == "__main__":
     unittest.main()
