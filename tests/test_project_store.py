@@ -12,6 +12,7 @@ Nenhum teste acessa a internet.
 """
 import json
 import os
+import shutil
 import tempfile
 import unittest
 
@@ -372,6 +373,9 @@ class WiringTests(unittest.TestCase):
         self.assertIn("mode: 'delete'", js)
         self.assertIn("mode: 'keep'", js)
         self.assertIn("Abrir local", js)
-        node = sp.run(["node", "--check", os.path.join(root, "ui", "lore_studio.js")],
+        node_exe = shutil.which("node")
+        if not node_exe:
+            self.skipTest("Node.js não está instalado; validação sintática do JS indisponível.")
+        node = sp.run([node_exe, "--check", os.path.join(root, "ui", "lore_studio.js")],
                       capture_output=True, text=True)
         self.assertEqual(node.returncode, 0, node.stderr)

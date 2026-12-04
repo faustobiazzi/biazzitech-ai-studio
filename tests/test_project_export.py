@@ -108,8 +108,8 @@ class PackageTests(unittest.TestCase):
         ext = tempfile.mkdtemp()
         self.addCleanup(lambda: __import__("shutil").rmtree(ext, ignore_errors=True))
         doc = os.path.join(ext, "cap1.md")
-        with open(doc, "w", encoding="utf-8") as f:
-            f.write("Kael\n")
+        with open(doc, "wb") as f:
+            f.write(b"Kael\n")
         u = lore.create_universe(name, owner="ana")
         lore.link_path(u["id"], ext, owner="ana", is_admin=False)
         col = px.collect_project(u["id"], owner="ana", is_admin=False)
@@ -455,7 +455,7 @@ class SuggestDestTests(unittest.TestCase):
         self.assertFalse(sug["matched"])
         self.assertTrue(sug["dest"])
         self.assertIn("Projeto-Novo", sug["dest"])
-        self.assertIn("projetos", sug["dest"])
+        self.assertEqual(os.path.basename(os.path.dirname(sug["dest"])).lower(), "projetos")
 
     def test_no_match_never_empty(self):
         sug = px.suggest_destination({"universe": {}}, owner="bob", is_admin=False)
@@ -510,17 +510,18 @@ class UxFixTests(unittest.TestCase):
         # Sem display (como aqui), o helper falha rápido com RuntimeError claro,
         # em vez de travar o pedido — é o comportamento que a tela precisa para
         # mostrar "digite ou cole o caminho" em vez de ficar em silêncio.
-        import importlib.util
-        spec = importlib.util.spec_from_file_location(
-            "_tk_only", os.path.join(self._repo_root(), "studio_server.py"))
+        from subprocess import CompletedProcess
+        from unittest.mock import patch
+
         # Não importa o módulo inteiro (dependências pesadas): extrai só a função.
         src = self._read("studio_server.py")
         start = src.index("def _tk_file_dialog")
         end = src.index("def _load_custom_rigs")
         ns = {"__name__": "x"}
         exec("import sys\n" + src[start:end], ns)
-        with self.assertRaises(RuntimeError) as ctx:
-            ns["_tk_file_dialog"]("open", "Teste", timeout=15)
+        with patch("subprocess.run", return_value=CompletedProcess([], 1, stdout="", stderr="no display")):
+            with self.assertRaises(RuntimeError) as ctx:
+                ns["_tk_file_dialog"]("open", "Teste", timeout=15)
         self.assertIn("Digite ou cole o caminho", str(ctx.exception))
 
 
