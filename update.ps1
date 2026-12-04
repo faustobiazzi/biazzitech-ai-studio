@@ -264,6 +264,10 @@ $tools = @(
     "godot_export.py",
     "sff_importer.py",
     "sprite_export.py",
+    "psd_export.py",
+    "vectorize_svg.py",
+    "swf_importer.py",
+    "video_assets.py",
     "lore_universe.py",
     "doc_editor.py",
     "sd_local.py",
@@ -578,23 +582,11 @@ if ($integrarAntigravity) {
         Get-ChildItem $sidecarDst -Filter "deepseek_*.py" -ErrorAction SilentlyContinue |
             Remove-Item -Force
 
-        foreach ($t in @(
-            "studio_server.py",
-            "provider_router.py",
-            "model_health.py",
-            "image_providers.py",
-            "access_control.py",
-            "doc_extract.py",
-            "prompt_assist.py",
-            "characters.py",
-            "comic_layouts.py",
-            "conversations.py",
-            "web_search.py",
-            "godot_export.py",
-            "sd_local.py",
-            "studio_ui.html"
-        )) {
-            Copy-Item (Join-Path $sourceDir $t) (Join-Path $sidecarDst $t) -Force
+        foreach ($t in ($tools | Where-Object { $_ -notin @("biazzitech_studio.py", "studio_mcp.py", "studio_cli.py") })) {
+            $src = Join-Path $sourceDir $t
+            if (Test-Path $src) {
+                Copy-Item $src (Join-Path $sidecarDst $t) -Force
+            }
         }
 
         if (Test-Path $uiSrc) {
