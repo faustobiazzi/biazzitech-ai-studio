@@ -10,12 +10,14 @@ BiazziTech Studio & OpenAI-Compatible Local Proxy (Porta padrão: 9090)
 
 import os
 import re
+import secrets
 import sys
 import json
 import time
 import base64
 import struct
 import hashlib
+import ipaddress
 import socket
 import threading
 import urllib.parse
@@ -30,6 +32,7 @@ sys.path.append(os.path.join(_HOME, ".gemini", "antigravity", "scripts"))
 import provider_router as router
 import image_providers
 import access_control as access
+import rate_limit
 import doc_extract
 import prompt_assist
 import characters
@@ -42,8 +45,81 @@ import vectorize_svg
 import swf_importer
 import video_assets
 import lore_universe
+import project_export
 
 _TOOLS_INSTALL_STATE = {"running": None, "last_msg": ""}
+
+_LAUNCHER_TOKEN = None  # segredo do lançador, gerado na subida do servidor
+
+
+def _ensure_launcher_token():
+    """Segredo do lançador: gerado na subida do servidor e guardado em
+    <pasta de dados>/launcher_token (só o usuário lê). O lançador
+    (biazzitech_studio.py, mesmo usuário e mesma pasta de dados) lê o arquivo
+    e manda o segredo no cabeçalho X-BT-Launcher-Token. Um site malicioso não
+    consegue ler o arquivo nem adivinhar o segredo — diferente do antigo
+    X-BT-Launcher: 1, que qualquer um mandava. Se não der para gravar o
+    arquivo, devolve None e o lançador antigo (só o cabeçalho "1") continua
+    valendo, para não travar o duplo clique."""
+    global _LAUNCHER_TOKEN
+    if _LAUNCHER_TOKEN:
+        return _LAUNCHER_TOKEN
+    import file_assoc
+    tok = file_assoc.launcher_token()
+    if not tok:
+        tok = secrets.token_urlsafe(32)
+        try:
+            file_assoc.write_launcher_token(tok)
+        except OSError as e:
+            sys.stderr.write(f"[BiazziTech] não consegui gravar o segredo do lançador: {e}\n")
+            return None
+    _LAUNCHER_TOKEN = tok
+    return tok
+
+
+def _tk_file_dialog(kind, title, filetypes=None, timeout=120):
+    """Diálogo comum do sistema, aberto num subprocesso (não na thread do pedido).
+
+    POR QUE subprocesso: o servidor é ThreadingHTTPServer e o do_POST roda numa
+    thread de trabalho — o Tkinter precisa da thread principal. Criar tk.Tk()
+    direto na thread do pedido, como pick_file/pick_folder faziam, abre o diálogo
+    atrás do navegador, trava sem display ou falha em silêncio, e o pedido fica
+    pendurado sem timeout (o fetch do navegador também não tinha). No subprocesso
+    o Tk roda na thread principal dele, com topmost, e o pai impõe timeout — é o
+    mesmo padrão que /api/doc/pick-file já usava e funcionava.
+    kind: "open" (askopenfilename) ou "folder" (askdirectory).
+    Devolve o caminho escolhido ("" se o usuário cancelar). Levanta RuntimeError
+    com mensagem clara (e o que fazer no lugar) se o diálogo não abrir.
+    """
+    import subprocess
+    if kind == "folder":
+        body = f"p = filedialog.askdirectory(title={title!r})"
+    else:
+        ft = filetypes or "[('Todos', '*.*')]"
+        body = f"p = filedialog.askopenfilename(title={title!r}, filetypes={ft})"
+    script = (
+        "import tkinter as tk\n"
+        "from tkinter import filedialog\n"
+        "r = tk.Tk(); r.withdraw(); r.attributes('-topmost', True); r.update()\n"
+        + body + "\n"
+        "r.destroy(); print(p or '')\n"
+    )
+    try:
+        res = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(
+            f"O diálogo do PC não respondeu em {timeout} s — ele pode estar atrás do navegador "
+            "(procure o ícone na barra de tarefas do Windows) ou o PC está sem display. "
+            "Se nada aparecer, digite ou cole o caminho no campo.")
+    if res.returncode != 0:
+        err = (res.stderr or "").strip().splitlines()
+        detail = err[-1] if err else "sem display ou Tkinter indisponível"
+        raise RuntimeError(
+            f"Não foi possível abrir o diálogo do PC ({detail}). "
+            "Digite ou cole o caminho no campo.")
+    out = (res.stdout or "").strip().splitlines()
+    return out[-1] if out else ""
+
 
 
 def _load_custom_rigs() -> dict:
@@ -167,6 +243,14 @@ import web_search
 DEFAULT_PORT = 9090
 MAX_BODY = 60 * 1024 * 1024  # imagens de referência em base64 cabem com folga
 
+# Rate limiting das rotas de API (rate_limit.py): por IP + por usuário.
+# Local é generoso de propósito (o painel e os testes fazem muitas chamadas
+# seguidas); o teto da rede é bem menor. O login fica fora (já tem o
+# anti-brute-force próprio em access_control.py).
+_RATE_LIMIT_LOCAL = rate_limit.RateLimiter(rate_limit.LOCAL_IP_LIMIT)
+_RATE_LIMIT_REMOTE = rate_limit.RateLimiter(rate_limit.REMOTE_IP_LIMIT)
+_RATE_LIMIT_USER = rate_limit.RateLimiter(rate_limit.USER_LIMIT)
+
 POLLINATIONS_IMAGE_MAP = {
     "flux": "black-forest-labs/flux.1-schnell",
     "flux-pro": "black-forest-labs/flux.1.1-pro",
@@ -186,12 +270,19 @@ UI_FILES = {"studio.css": "text/css; charset=utf-8", "studio.js": "application/j
             "models/hand_anatomical.js": "application/javascript; charset=utf-8",
             "guide_3d.js": "application/javascript; charset=utf-8",
             "model3d_studio.js": "application/javascript; charset=utf-8",
+            "mesh_tools.js": "application/javascript; charset=utf-8",
+            "text_art.js": "application/javascript; charset=utf-8",
+            "brush_engine.js": "application/javascript; charset=utf-8",
+            "fonts.js": "application/javascript; charset=utf-8",
+            "updater.js": "application/javascript; charset=utf-8",
+            "progress.js": "application/javascript; charset=utf-8",
             "icon_pack.js": "application/javascript; charset=utf-8",
             "pixel_editor.js": "application/javascript; charset=utf-8",
             "spritesheet_studio.js": "application/javascript; charset=utf-8",
             "lore_studio.js": "application/javascript; charset=utf-8",
             "doc_editor.js": "application/javascript; charset=utf-8",
             "project_ide.js": "application/javascript; charset=utf-8",
+            "project_transfer.js": "application/javascript; charset=utf-8",
             "video_rig2d.js": "application/javascript; charset=utf-8",
             "video_morph.js": "application/javascript; charset=utf-8",
             "video_studio.js": "application/javascript; charset=utf-8",
@@ -237,6 +328,288 @@ def get_output_images_dir() -> str:
 
 def get_default_models3d_dir() -> str:
     return os.path.join(router.data_dir(), "models3d")
+
+
+# ---------------- Fontes: do sistema (Windows, Linux, Android/Termux, macOS) e importadas ----------------
+FONT_EXTS = {".ttf": "font/ttf", ".otf": "font/otf", ".woff": "font/woff", ".woff2": "font/woff2"}
+MAX_FONT_BYTES = 15 * 1024 * 1024
+_system_fonts_cache = {"t": 0.0, "items": []}
+
+
+def get_user_fonts_dir() -> str:
+    return os.path.join(router.data_dir(), "fonts")
+
+
+def _system_font_dirs() -> list:
+    home = os.path.expanduser("~")
+    dirs = []
+    if os.name == "nt":
+        dirs.append(os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts"))
+        if os.environ.get("LOCALAPPDATA"):
+            dirs.append(os.path.join(os.environ["LOCALAPPDATA"], "Microsoft", "Windows", "Fonts"))
+    else:
+        prefix = os.environ.get("PREFIX", "")  # Termux
+        if prefix:
+            dirs.append(os.path.join(prefix, "share", "fonts"))
+        dirs += ["/system/fonts", "/usr/share/fonts", "/usr/local/share/fonts",
+                 os.path.join(home, ".fonts"), os.path.join(home, ".local", "share", "fonts"),
+                 "/Library/Fonts", "/System/Library/Fonts", os.path.join(home, "Library", "Fonts")]
+    seen, out = set(), []
+    for d in dirs:
+        a = os.path.abspath(d)
+        if a not in seen and os.path.isdir(a):
+            seen.add(a)
+            out.append(a)
+    return out
+
+
+def font_family_name(data: bytes) -> tuple:
+    """Lê família e estilo da tabela 'name' de um TTF/OTF. Devolve (familia, estilo) ou ('', '')."""
+    try:
+        if len(data) < 12 or data[:4] in (b"wOFF", b"wOF2", b"ttcf"):
+            return "", ""
+        num_tables = struct.unpack(">H", data[4:6])[0]
+        name_off = None
+        for i in range(num_tables):
+            rec = data[12 + i * 16: 28 + i * 16]
+            if rec[:4] == b"name":
+                name_off = struct.unpack(">I", rec[8:12])[0]
+                break
+        if name_off is None:
+            return "", ""
+        _, count, str_off = struct.unpack(">HHH", data[name_off:name_off + 6])
+        found = {}
+        for i in range(count):
+            r = data[name_off + 6 + i * 12: name_off + 18 + i * 12]
+            plat, enc, lang, nid, ln, off = struct.unpack(">HHHHHH", r)
+            if nid not in (1, 2, 16, 17):
+                continue
+            raw = data[name_off + str_off + off: name_off + str_off + off + ln]
+            if plat == 3 or plat == 0:
+                txt = raw.decode("utf-16-be", "ignore")
+                score = 3 if (plat == 3 and lang in (0x409, 0x416)) else 2
+            elif plat == 1:
+                txt = raw.decode("mac_roman", "ignore")
+                score = 1
+            else:
+                continue
+            txt = txt.strip()
+            if txt and score > found.get(nid, (0, ""))[0]:
+                found[nid] = (score, txt)
+        fam = (found.get(16) or found.get(1) or (0, ""))[1]
+        sty = (found.get(17) or found.get(2) or (0, ""))[1]
+        return fam[:80], sty[:40]
+    except Exception:
+        return "", ""
+
+
+def list_system_fonts(force: bool = False) -> list:
+    """Famílias de fonte instaladas (uma por família, preferindo o estilo Regular). Cache de 10 min."""
+    if not force and _system_fonts_cache["items"] and time.time() - _system_fonts_cache["t"] < 600:
+        return _system_fonts_cache["items"]
+    fams = {}
+    n = 0
+    for base in _system_font_dirs():
+        for dirpath, _dirs, files in os.walk(base):
+            for fn in files:
+                ext = os.path.splitext(fn)[1].lower()
+                if ext not in (".ttf", ".otf"):
+                    continue
+                n += 1
+                if n > 4000:
+                    break
+                path = os.path.join(dirpath, fn)
+                try:
+                    if os.path.getsize(path) > MAX_FONT_BYTES:
+                        continue
+                    with open(path, "rb") as f:
+                        head = f.read(MAX_FONT_BYTES)
+                except OSError:
+                    continue
+                fam, sty = font_family_name(head)
+                if not fam:
+                    continue
+                regular = sty.lower() in ("regular", "normal", "book", "roman", "")
+                cur = fams.get(fam)
+                if cur is None or (regular and not cur["regular"]):
+                    fams[fam] = {"family": fam, "path": path, "regular": regular}
+    items = sorted(fams.values(), key=lambda x: x["family"].lower())
+    for i, it in enumerate(items):
+        it["id"] = f"sys{i}"
+    _system_fonts_cache.update(t=time.time(), items=items)
+    return items
+
+
+def list_user_fonts() -> list:
+    d = get_user_fonts_dir()
+    out = []
+    if not os.path.isdir(d):
+        return out
+    for fn in sorted(os.listdir(d)):
+        ext = os.path.splitext(fn)[1].lower()
+        if ext not in FONT_EXTS:
+            continue
+        path = os.path.join(d, fn)
+        fam = ""
+        try:
+            with open(path, "rb") as f:
+                fam, _ = font_family_name(f.read(MAX_FONT_BYTES))
+        except OSError:
+            continue
+        out.append({"id": "usr:" + fn, "family": fam or os.path.splitext(fn)[0], "file": fn})
+    return out
+
+
+def resolve_font_file(fid: str):
+    """id -> (caminho, content-type). Só aceita fontes listadas (nunca um caminho qualquer)."""
+    if fid.startswith("usr:"):
+        fn = os.path.basename(fid[4:])
+        ext = os.path.splitext(fn)[1].lower()
+        path = os.path.join(get_user_fonts_dir(), fn)
+        if ext in FONT_EXTS and os.path.isfile(path):
+            return path, FONT_EXTS[ext]
+        return None, None
+    for it in list_system_fonts():
+        if it["id"] == fid:
+            return it["path"], FONT_EXTS.get(os.path.splitext(it["path"])[1].lower(), "font/ttf")
+    return None, None
+
+
+def _pdf_font_faces(families) -> str:
+    """@font-face embutido (data:) para o PDF fiel: fontes importadas no app sempre; fontes do sistema
+    só no Android/Termux, onde o Chromium não enxerga /system/fonts. Nos outros sistemas o navegador
+    já usa as fontes instaladas (com negrito/itálico de verdade)."""
+    want = {str(f).strip().strip("'\"").lower() for f in (families or [])[:60] if str(f).strip()}
+    if not want:
+        return ""
+    found = {}
+    for it in list_user_fonts():
+        fam = (it.get("family") or "").lower()
+        if fam in want and fam not in found:
+            found[fam] = (it["family"], os.path.join(get_user_fonts_dir(), it["file"]))
+    if doc_editor._is_termux():
+        for it in list_system_fonts():
+            fam = (it.get("family") or "").lower()
+            if fam in want and fam not in found and it.get("path"):
+                found[fam] = (it["family"], it["path"])
+    out = []
+    for fam, path in found.values():
+        try:
+            with open(path, "rb") as f:
+                raw = f.read(MAX_FONT_BYTES + 1)
+        except OSError:
+            continue
+        if len(raw) > MAX_FONT_BYTES:
+            continue
+        ctype = FONT_EXTS.get(os.path.splitext(path)[1].lower(), "font/ttf")
+        safe = fam.replace("\\", "").replace('"', "")
+        out.append('@font-face { font-family: "' + safe + '"; src: url(data:' + ctype + ';base64,'
+                   + base64.b64encode(raw).decode("ascii") + '); }')
+    return "\n".join(out)
+
+
+def import_user_font(name: str, data_url: str) -> dict:
+    fn = os.path.basename(str(name or "")).strip()
+    stem, ext = os.path.splitext(fn)
+    ext = ext.lower()
+    if ext not in FONT_EXTS:
+        raise ValueError("Use um arquivo de fonte .ttf, .otf, .woff ou .woff2.")
+    stem = re.sub(r"[^A-Za-z0-9_\- ]+", "_", stem).strip()[:60] or "fonte"
+    raw = base64.b64decode(str(data_url or "").split(",", 1)[-1], validate=False)
+    if not raw or len(raw) > MAX_FONT_BYTES:
+        raise ValueError("Fonte vazia ou grande demais (máx. 15 MB).")
+    if raw[:4] not in (bytes((0, 1, 0, 0)), b"OTTO", b"true", b"wOFF", b"wOF2"):
+        raise ValueError("O arquivo não parece ser uma fonte válida.")
+    d = get_user_fonts_dir()
+    os.makedirs(d, exist_ok=True)
+    final = stem + ext
+    k = 2
+    while os.path.exists(os.path.join(d, final)):
+        final = f"{stem}_{k}{ext}"
+        k += 1
+    with open(os.path.join(d, final), "wb") as f:
+        f.write(raw)
+    fam, _ = font_family_name(raw)
+    return {"id": "usr:" + final, "family": fam or stem, "file": final}
+
+
+# ---------------- Biblioteca de pontas de pincel (compartilhada pelos editores) ----------------
+BRUSH_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+MAX_BRUSH_PNG = 3 * 1024 * 1024
+
+
+def get_brushes_dir() -> str:
+    return os.path.join(router.data_dir(), "brushes")
+
+
+def list_brushes() -> list:
+    """Pontas salvas: <id>.png (+ <id>.json opcional com nome e ajustes). PNG solto na pasta também vale."""
+    d = get_brushes_dir()
+    out = []
+    if not os.path.isdir(d):
+        return out
+    for fn in sorted(os.listdir(d)):
+        stem, ext = os.path.splitext(fn)
+        if ext.lower() != ".png" or not BRUSH_ID_RE.fullmatch(stem):
+            continue
+        path = os.path.join(d, fn)
+        try:
+            if os.path.getsize(path) > MAX_BRUSH_PNG:
+                continue
+            with open(path, "rb") as f:
+                png = f.read()
+        except OSError:
+            continue
+        meta = {}
+        try:
+            with open(os.path.join(d, stem + ".json"), encoding="utf-8") as f:
+                meta = json.load(f) or {}
+        except Exception:
+            meta = {}
+        out.append({
+            "id": stem,
+            "name": str(meta.get("name") or stem)[:60],
+            "cfg": meta.get("cfg") if isinstance(meta.get("cfg"), dict) else {},
+            "png": "data:image/png;base64," + base64.b64encode(png).decode("ascii"),
+        })
+    return out
+
+
+def save_brush(req: dict) -> dict:
+    bid = str(req.get("id") or "").strip()
+    if not BRUSH_ID_RE.fullmatch(bid):
+        raise ValueError("Identificador de ponta inválido.")
+    d = get_brushes_dir()
+    os.makedirs(d, exist_ok=True)
+    png_url = str(req.get("png") or "")
+    if png_url:
+        if not png_url.startswith("data:image/png;base64,"):
+            raise ValueError("A ponta precisa ser um PNG.")
+        data = base64.b64decode(png_url.split(",", 1)[1], validate=False)
+        if len(data) > MAX_BRUSH_PNG or data[:4] != bytes((0x89, 0x50, 0x4E, 0x47)):
+            raise ValueError("PNG inválido ou grande demais (máx. 3 MB).")
+        with open(os.path.join(d, bid + ".png"), "wb") as f:
+            f.write(data)
+    elif not os.path.isfile(os.path.join(d, bid + ".png")):
+        raise ValueError("Ponta não encontrada.")
+    cfg = req.get("cfg") if isinstance(req.get("cfg"), dict) else {}
+    meta = {"name": str(req.get("name") or bid)[:60], "cfg": cfg}
+    with open(os.path.join(d, bid + ".json"), "w", encoding="utf-8") as f:
+        json.dump(meta, f, ensure_ascii=False)
+    return {"id": bid, **meta}
+
+
+def delete_brush(bid: str) -> bool:
+    if not BRUSH_ID_RE.fullmatch(bid or ""):
+        return False
+    d = get_brushes_dir()
+    found = False
+    for ext in (".png", ".json"):
+        path = os.path.join(d, bid + ext)
+        if os.path.isfile(path):
+            os.remove(path)
+            found = True
+    return found
 
 
 def get_models3d_dir() -> str:
@@ -353,26 +726,170 @@ def write_btpic_sidecar(img_path: str, btpic) -> bool:
     return True
 
 
+_btpic_png_failed = {}  # caminho do .btpic -> mtime da última tentativa sem PNG gerado
+
+
+def _png_chunk(tag: bytes, cdata: bytes) -> bytes:
+    import zlib
+    return struct.pack(">I", len(cdata)) + tag + cdata + struct.pack(">I", zlib.crc32(tag + cdata) & 0xFFFFFFFF)
+
+
+def _encode_png_rgba(w: int, h: int, rgba) -> bytes:
+    """Codifica pixels RGBA 8-bit (bytes/bytearray, w*h*4) como PNG, só com a biblioteca padrão."""
+    import zlib
+    stride = w * 4
+    raw = bytearray((stride + 1) * h)
+    for y in range(h):
+        o = y * (stride + 1)
+        raw[o] = 0  # filtro PNG None
+        raw[o + 1:o + 1 + stride] = rgba[y * stride:(y + 1) * stride]
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)
+    return (b"\x89PNG\r\n\x1a\n" + _png_chunk(b"IHDR", ihdr)
+            + _png_chunk(b"IDAT", zlib.compress(bytes(raw), 6)) + _png_chunk(b"IEND", b""))
+
+
+def _decode_png_rgba(png: bytes):
+    """Decodifica PNG 8-bit (RGB/RGBA/cinza, sem entrelaçamento) para (w, h, bytearray RGBA).
+    É o formato que o canvas do navegador gera em toDataURL('image/png')."""
+    import zlib
+    if png[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError("PNG inválido")
+    pos, idat, w = 8, bytearray(), 0
+    while pos + 8 <= len(png):
+        ln, tag = struct.unpack(">I4s", png[pos:pos + 8])
+        cdata = png[pos + 8:pos + 8 + ln]
+        pos += 12 + ln
+        if tag == b"IHDR":
+            w, h, depth, ctype, _c, _f, interlace = struct.unpack(">IIBBBBB", cdata)
+        elif tag == b"IDAT":
+            idat.extend(cdata)
+        elif tag == b"IEND":
+            break
+    if not w or depth != 8 or interlace or ctype not in (0, 2, 4, 6):
+        raise ValueError("PNG não suportado")
+    bpp = {0: 1, 2: 3, 4: 2, 6: 4}[ctype]
+    stride = w * bpp
+    data = zlib.decompress(bytes(idat))
+    prev = bytearray(stride)
+    rows = bytearray()
+    for y in range(h):
+        o = y * (stride + 1)
+        ft = data[o]
+        cur = bytearray(data[o + 1:o + 1 + stride])
+        if ft == 1:
+            for i in range(bpp, stride):
+                cur[i] = (cur[i] + cur[i - bpp]) & 0xFF
+        elif ft == 2:
+            for i in range(stride):
+                cur[i] = (cur[i] + prev[i]) & 0xFF
+        elif ft == 3:
+            for i in range(stride):
+                a = cur[i - bpp] if i >= bpp else 0
+                cur[i] = (cur[i] + ((a + prev[i]) >> 1)) & 0xFF
+        elif ft == 4:
+            for i in range(stride):
+                a = cur[i - bpp] if i >= bpp else 0
+                b = prev[i]
+                c = prev[i - bpp] if i >= bpp else 0
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                cur[i] = (cur[i] + pr) & 0xFF
+        rows.extend(cur)
+        prev = cur
+    if ctype == 6:
+        return w, h, rows
+    n = w * h
+    out = bytearray(n * 4)
+    if ctype == 2:
+        for k in range(3):
+            out[k::4] = rows[k::3]
+        out[3::4] = b"\xff" * n
+    elif ctype == 0:
+        for k in range(3):
+            out[k::4] = rows
+        out[3::4] = b"\xff" * n
+    else:  # 4: cinza + alfa
+        for k in range(3):
+            out[k::4] = rows[0::2]
+        out[3::4] = rows[1::2]
+    return w, h, out
+
+
 def _png_from_btpic(btpic_path: str) -> bytes:
-    """Extrai um PNG representativo de um .btpic (para exibir na galeria quando copiado para a pasta)."""
+    """Gera o PNG da galeria para um .btpic copiado direto para a pasta.
+
+    Usa a prévia mesclada gravada pelo editor ('preview') quando existe. Em arquivos antigos, sem
+    prévia, mescla as camadas visíveis (pastas, opacidade, referências e Guia 3D seguem as regras
+    do editor). Modos de mesclagem diferentes de 'normal' e recortes de quadro são aproximados.
+    """
     try:
         with open(btpic_path, "r", encoding="utf-8") as f:
             data = json.load(f)
-        for l in (data.get("layers") or []):
-            if not isinstance(l, dict) or l.get("isGroup") or l.get("isGuide3D") or l.get("visible") is False:
+        pm = re.match(r"^data:image/png;base64,(.+)$", data.get("preview") or "", re.S)
+        if pm:
+            return base64.b64decode(pm.group(1))
+        layers = [l for l in (data.get("layers") or []) if isinstance(l, dict)]
+        groups = {l.get("id"): l for l in layers if l.get("isGroup") and l.get("id")}
+        W = int(data.get("w") or 0)
+        H = int(data.get("h") or 0)
+        canvas = None
+        for l in layers:  # índice 0 = camada de baixo
+            if l.get("isGroup") or l.get("isGuide3D"):
                 continue
-            du = l.get("data_url") or ""
-            m = re.match(r"^data:image/png;base64,(.+)$", du, re.S)
-            if m:
-                return base64.b64decode(m.group(1))
+            grp = groups.get(l.get("groupId"))
+            if l.get("visible") is False or (grp and grp.get("visible") is False):
+                continue
+            if l.get("isRef") or (grp and grp.get("isRef")):
+                continue
+            m = re.match(r"^data:image/png;base64,(.+)$", l.get("data_url") or "", re.S)
+            if not m:
+                continue
+            lw, lh, px = _decode_png_rgba(base64.b64decode(m.group(1)))
+            op = float(l.get("opacity", 1) if l.get("opacity") is not None else 1)
+            if grp:
+                op *= float(grp.get("opacity", 1) if grp.get("opacity") is not None else 1)
+            op = max(0.0, min(1.0, op))
+            if op <= 0:
+                continue
+            if canvas is None:
+                if W <= 0 or H <= 0:
+                    W, H = lw, lh
+                canvas = bytearray(W * H * 4)
+            cw, ch = min(W, lw), min(H, lh)
+            for y in range(ch):
+                so, do = y * lw * 4, y * W * 4
+                for x in range(cw):
+                    s = so + x * 4
+                    sa = px[s + 3]
+                    if not sa:
+                        continue
+                    a = sa * op / 255.0
+                    d = do + x * 4
+                    if a >= 0.999:
+                        canvas[d:d + 4] = px[s:s + 4]
+                        continue
+                    da = canvas[d + 3] / 255.0
+                    oa = a + da * (1 - a)
+                    if oa <= 0:
+                        continue
+                    for k in range(3):
+                        canvas[d + k] = int((px[s + k] * a + canvas[d + k] * da * (1 - a)) / oa + 0.5)
+                    canvas[d + 3] = int(oa * 255 + 0.5)
+        if canvas is not None:
+            return _encode_png_rgba(W, H, canvas)
     except Exception:
         pass
     return b""
 
 
 def _decode_psd_merged_png(psd_bytes: bytes):
-    """Decodifica a imagem mesclada de um .PSD 8-bit RGB/RGBA (raw ou RLE PackBits) para PNG bytes."""
-    import zlib
+    """Decodifica a imagem mesclada de um .PSD 8-bit RGB/RGBA (raw ou RLE PackBits) para PNG bytes.
+
+    Cada linha RLE é lida pelo tamanho da tabela e cortada/completada em exatamente `w` bytes, para
+    que uma linha malformada não desalinhe o resto da imagem. Os canais são intercalados por fatias
+    (velocidade de C), não pixel a pixel.
+    """
     if len(psd_bytes) < 26 or psd_bytes[:4] != b"8BPS":
         raise ValueError("Arquivo .PSD inválido.")
     ver, = struct.unpack(">H", psd_bytes[4:6])
@@ -390,52 +907,54 @@ def _decode_psd_merged_png(psd_bytes: bytes):
     n_ch = min(4, channels)
     plane_sz = w * h
     planes = []
+    src = memoryview(psd_bytes)
+    total = len(psd_bytes)
     if comp == 0:
+        if pos + plane_sz * n_ch > total:
+            raise ValueError("Arquivo .PSD incompleto (imagem mesclada truncada).")
         for ch in range(n_ch):
             start = pos + ch * plane_sz
-            planes.append(psd_bytes[start:start + plane_sz])
+            planes.append(src[start:start + plane_sz])
     elif comp == 1:
-        # PackBits RLE: primeiro vem tabela de comprimentos (channels * h * 2 bytes)
-        counts_pos = pos
-        pos += channels * h * 2
+        # PackBits RLE: primeiro vem a tabela de comprimentos (channels * h * 2 bytes, big-endian)
+        n_rows = channels * h
+        if pos + n_rows * 2 > total:
+            raise ValueError("Arquivo .PSD incompleto (tabela RLE truncada).")
+        row_lens = struct.unpack(f">{n_rows}H", psd_bytes[pos:pos + n_rows * 2])
+        pos += n_rows * 2
         for ch in range(n_ch):
-            out = bytearray()
+            plane = bytearray(plane_sz)
             for row in range(h):
-                row_len, = struct.unpack(">H", psd_bytes[counts_pos:counts_pos + 2])
-                counts_pos += 2
-                end_row = pos + row_len
-                while pos < end_row:
-                    n = struct.unpack(">b", psd_bytes[pos:pos + 1])[0]
-                    pos += 1
-                    if n >= 0:
+                row_len = row_lens[ch * h + row]
+                end_row = min(pos + row_len, total)
+                line = bytearray()
+                p = pos
+                while p < end_row and len(line) < w:
+                    n = psd_bytes[p]
+                    p += 1
+                    if n < 128:  # literal: n+1 bytes
                         k = n + 1
-                        out.extend(psd_bytes[pos:pos + k])
-                        pos += k
-                    elif n != -128:
-                        k = -n + 1
-                        out.extend(psd_bytes[pos:pos + 1] * k)
-                        pos += 1
-                if len(out) < (row + 1) * w:
-                    out.extend(b"\x00" * ((row + 1) * w - len(out)))
-            planes.append(bytes(out[:plane_sz]))
+                        line += src[p:min(p + k, end_row)]
+                        p += k
+                    elif n > 128:  # repetição: 257-n cópias do próximo byte
+                        if p < end_row:
+                            line += bytes((psd_bytes[p],)) * (257 - n)
+                        p += 1
+                    # n == 128: nada (no-op)
+                pos += row_len  # avança pela tabela, não pelo que foi lido
+                if len(line) != w:
+                    line = line[:w] if len(line) > w else line + b"\x00" * (w - len(line))
+                plane[row * w:(row + 1) * w] = line
+            planes.append(plane)
     else:
         raise ValueError(f"Compressão PSD não suportada ({comp}).")
 
-    alpha = planes[3] if n_ch >= 4 else (b"\xff" * plane_sz)
-    raw = bytearray()
-    for y in range(h):
-        raw.append(0)  # filtro PNG None
-        row_off = y * w
-        for x in range(w):
-            idx = row_off + x
-            raw.extend((planes[0][idx], planes[1][idx], planes[2][idx], alpha[idx]))
-
-    def _chunk(tag, cdata):
-        return struct.pack(">I", len(cdata)) + tag + cdata + struct.pack(">I", zlib.crc32(tag + cdata) & 0xFFFFFFFF)
-
-    ihdr = struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)
-    png = b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", zlib.compress(bytes(raw), 6)) + _chunk(b"IEND", b"")
-    return w, h, png
+    rgba = bytearray(plane_sz * 4)
+    rgba[0::4] = planes[0]
+    rgba[1::4] = planes[1]
+    rgba[2::4] = planes[2]
+    rgba[3::4] = planes[3] if n_ch >= 4 else b"\xff" * plane_sz
+    return w, h, _encode_png_rgba(w, h, rgba)
 
 
 def _image_dimensions(data: bytes):
@@ -666,15 +1185,25 @@ def sync_output_images() -> list:
         # 0) Se houver .btpic copiado manualmente sem imagem PNG correspondente, gera o PNG para aparecer na galeria
         for key, bpname in btpic_by_stem.items():
             if key not in images_by_stem:
-                png_bytes = _png_from_btpic(os.path.join(out_dir, bpname))
-                if png_bytes:
-                    png_name = os.path.splitext(bpname)[0] + ".png"
-                    png_path = os.path.join(out_dir, png_name)
-                    tmp_p = f"{png_path}.{os.getpid()}.tmp"
-                    with open(tmp_p, "wb") as f:
-                        f.write(png_bytes)
-                    os.replace(tmp_p, png_path)
-                    images_by_stem.setdefault(key, []).append(png_name)
+                bp_full = os.path.join(out_dir, bpname)
+                try:
+                    bp_mtime = os.path.getmtime(bp_full)
+                except OSError:
+                    continue
+                if _btpic_png_failed.get(bp_full) == bp_mtime:
+                    continue  # já falhou e o arquivo não mudou: não relê o JSON a cada sincronização
+                png_bytes = _png_from_btpic(bp_full)
+                if not png_bytes:
+                    _btpic_png_failed[bp_full] = bp_mtime
+                    continue
+                _btpic_png_failed.pop(bp_full, None)
+                png_name = os.path.splitext(bpname)[0] + ".png"
+                png_path = os.path.join(out_dir, png_name)
+                tmp_p = f"{png_path}.{os.getpid()}.tmp"
+                with open(tmp_p, "wb") as f:
+                    f.write(png_bytes)
+                os.replace(tmp_p, png_path)
+                images_by_stem.setdefault(key, []).append(png_name)
 
         # 1) Remove qualquer .json órfão (sem imagem correspondente de mesmo nome-base)
         for key, jname in list(json_by_stem.items()):
@@ -788,17 +1317,51 @@ def sync_output_images() -> list:
 
 
 class StudioHandler(BaseHTTPRequestHandler):
+    def _host_is_local(self) -> bool:
+        """O Host do pedido é deste PC ou da rede local? Contra DNS rebinding: um site
+        malicioso cujo domínio resolve para 127.0.0.1 manda Host=<domínio dele> — e esse
+        Host não é local, mesmo que a Origin case com ele."""
+        host = (self.headers.get("Host") or "").strip().lower()
+        if host.startswith("["):  # IPv6 [::1]:9090
+            hostname = host[1:].split("]", 1)[0]
+        else:
+            hostname = host.split(":", 1)[0]
+        if hostname in ("localhost", "127.0.0.1", "::1"):
+            return True
+        try:
+            ip = ipaddress.ip_address(hostname)
+            # 100.64.0.0/10 (CGNAT, ex.: Tailscale): alguns Pythons não o classificam
+            # como privado, mas é o endereço que o acesso remoto recomendado usa.
+            return (ip.is_loopback or ip.is_private or ip.is_link_local
+                    or ip in ipaddress.ip_network("100.64.0.0/10"))
+        except ValueError:
+            pass
+        # acesso pela rede usando o nome da máquina (ex.: http://MEUPC:9090, com ou sem .local)
+        name = hostname[:-6] if hostname.endswith(".local") else hostname
+        if name == socket.gethostname().lower():
+            return True
+        try:
+            if hostname in (h.lower() for h in access.lan_addresses()):
+                return True
+        except Exception:
+            pass
+        return False
+
     def _origin_ok(self) -> bool:
         """Bloqueia pedidos vindos de outros sites (CSRF). Aceita o próprio painel (mesma origem),
-        localhost e webviews do Antigravity."""
+        localhost e webviews do Antigravity. Exige ainda que o Host seja local: sem isso, um
+        domínio de atacante que resolva para 127.0.0.1 (DNS rebinding) passaria só porque
+        Origin == Host."""
         raw = (self.headers.get("Origin") or "").strip()
         if raw.lower() == "null":  # iframes isolados / arquivos locais: origem desconhecida
             return False
         origin = urllib.parse.urlparse(raw)
         if origin.scheme not in ("http", "https"):
             return True  # sem Origin (Continue, Cline, curl) ou webview do editor
-        if origin.hostname in ("localhost", "127.0.0.1"):
-            return True
+        if not self._host_is_local():
+            return False
+        if origin.hostname in ("localhost", "127.0.0.1", "::1"):
+            return True  # painel aberto em localhost, mesmo que o Host seja 127.0.0.1:porta
         return origin.netloc == (self.headers.get("Host") or "")
 
     def _is_local(self) -> bool:
@@ -841,6 +1404,13 @@ class StudioHandler(BaseHTTPRequestHandler):
             conv = conversations.get(cid, keys, False)
             if not conversations.can_edit(conv, keys):
                 raise conversations.ConversationError("Só o dono pode escrever nesta conversa.")
+            # vínculo projeto<->conversa: o chat com universo passa a contar na exportação
+            if req.get("universe_id"):
+                try:
+                    project_export.link_conversation(cid, req.get("universe_id"),
+                                                     req.get("work_id") or "", keys)
+                except Exception:
+                    pass
             # resposta à pergunta das opções com IA ("sim", "faça", "do it", "não"...): resolve aqui, sem gastar consulta
             if conv.get("pending_question") == "ai_options":
                 answer = conversations.parse_answer(said)
@@ -1018,6 +1588,38 @@ class StudioHandler(BaseHTTPRequestHandler):
         info = conversations.summary(out) if isinstance(out, dict) and "messages" in out else out
         self._send_json(200, {"ok": True, "result": info})
 
+    def _rate_limited(self, parsed_path) -> bool:
+        """Rate limit das rotas de API (por IP + por usuário logado).
+
+        Responde 429 + Retry-After e devolve True quando o pedido passou do
+        limite. Fora daqui: login/logout (anti-brute-force próprio),
+        /healthz e arquivos estáticos.
+        """
+        if not (parsed_path.startswith("/api/") or parsed_path.startswith("/v1/")):
+            return False
+        if parsed_path in ("/api/auth/login", "/api/auth/logout"):
+            return False
+        ip = self.client_address[0]
+        limiter = _RATE_LIMIT_LOCAL if self._is_local() else _RATE_LIMIT_REMOTE
+        ok, retry = limiter.allow(ip)
+        user = self._user() if ok else None
+        if ok and user:
+            ok, retry = _RATE_LIMIT_USER.allow(user["name"])
+        if ok:
+            return False
+        try:
+            access.log_event("rate_limit", ip, user["name"] if user else "", parsed_path)
+        except Exception:
+            pass
+        if self.command == "POST":
+            # Sem ler o corpo: fecha a conexão para não corromper o próximo
+            # pedido no mesmo keep-alive (mesmo padrão do 413).
+            self.close_connection = True
+        self._send_json(429, {"ok": False, "error": "Muitas requisições. Tente novamente em instantes.",
+                              "message": "Muitas requisições. Tente novamente em instantes."},
+                        retry_after=retry)
+        return True
+
     def _guard(self, perm, check_origin=False) -> bool:
         """Confere permissão da rota. Responde 401/403 e devolve False se negado."""
         if check_origin and not self._origin_ok():
@@ -1038,6 +1640,31 @@ class StudioHandler(BaseHTTPRequestHandler):
                 return False
             return True
         return self._guard(perms[0], check_origin)
+
+    def _project_allowed(self) -> bool:
+        """Importar/exportar lê e escreve arquivos do disco: só no PC local ou admin."""
+        return self._is_local() or self._is_admin()
+
+    def _project_jobs_dir(self):
+        d = os.path.join(router.data_dir(), "project_jobs")
+        os.makedirs(d, exist_ok=True)
+        return d
+
+    def _project_job_dir(self, job):
+        if not re.fullmatch(r"[0-9a-f]{16}", job or ""):
+            return None
+        return os.path.join(self._project_jobs_dir(), job)
+
+    def _project_prune_jobs(self, max_age=86400):
+        try:
+            now = time.time()
+            for name in os.listdir(self._project_jobs_dir()):
+                p = os.path.join(self._project_jobs_dir(), name)
+                if os.path.isdir(p) and now - os.path.getmtime(p) > max_age:
+                    import shutil
+                    shutil.rmtree(p, ignore_errors=True)
+        except OSError:
+            pass
 
     def _read_json(self, body):
         try:
@@ -1077,9 +1704,19 @@ class StudioHandler(BaseHTTPRequestHandler):
             self.send_header("Vary", "Origin")
         self._security_headers()
 
+    # O painel usa handlers inline (onclick=...) e style="..." — por isso 'unsafe-inline'
+    # em script-src/style-src. O resto é restritivo: nada de fora, nada embutido em iframe
+    # de outro site (frame-ancestors + X-Frame-Options) e nenhum plugin/objeto.
+    CSP = ("default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+           "img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; "
+           "media-src 'self' data: blob:; object-src 'none'; base-uri 'self'; form-action 'self'; "
+           "frame-ancestors 'self' http://localhost:* http://127.0.0.1:*; worker-src 'self'")
+
     def _security_headers(self):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Frame-Options", "SAMEORIGIN")
+        self.send_header("Content-Security-Policy", self.CSP)
 
     def _is_https(self) -> bool:
         return bool(getattr(self.server, "is_https", False))
@@ -1088,13 +1725,15 @@ class StudioHandler(BaseHTTPRequestHandler):
         return (f"bt_session={value}; Path=/; Max-Age={max_age}; HttpOnly; SameSite=Strict"
                 + ("; Secure" if self._is_https() else ""))
 
-    def _send_json(self, code: int, obj: dict):
+    def _send_json(self, code: int, obj: dict, retry_after=None):
         raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
         self._set_cors()
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Cache-Control", "no-store")
+        if retry_after is not None:
+            self.send_header("Retry-After", str(int(retry_after)))
         self.end_headers()
         self.wfile.write(raw)
 
@@ -1187,6 +1826,8 @@ class StudioHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         parsed_path = urllib.parse.urlparse(self.path).path
+        if self._rate_limited(parsed_path):
+            return
         if parsed_path in ("/", "/index.html", "/ui.html"):
             html = get_ui_html()
             self.send_response(200)
@@ -1215,21 +1856,209 @@ class StudioHandler(BaseHTTPRequestHandler):
         if parsed_path.startswith("/ui/") or parsed_path in ROOT_UI_FILES:
             # o service worker precisa ser servido na raiz para controlar o painel inteiro
             name = ROOT_UI_FILES.get(parsed_path) or parsed_path[len("/ui/"):]
-            data = get_ui_file(os.path.join("ui", name)) if name in UI_FILES else None
+            # Lista fixa + qualquer módulo .js da raiz de ui/ (nome simples, sem pastas): um script
+            # novo do painel funciona mesmo que alguém esqueça de registrá-lo em UI_FILES.
+            ctype = UI_FILES.get(name) or ("application/javascript; charset=utf-8"
+                                           if re.fullmatch(r"[A-Za-z0-9_-]+\.js", name) else None)
+            data = get_ui_file(os.path.join("ui", name)) if ctype else None
             if data is None:
                 self._send_json(404, {"error": "Arquivo nao encontrado"})
                 return
             self.send_response(200)
             self._security_headers()
-            self.send_header("Content-Type", UI_FILES[name])
+            self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Cache-Control", "no-cache")
             self.end_headers()
             self.wfile.write(data)
             return
 
+        if parsed_path in ("/api/update/status", "/api/update/progress", "/api/update/backups"):
+            if not self._guard("chat"):
+                return
+            import auto_update
+            if parsed_path.endswith("/progress"):
+                self._send_json(200, dict(auto_update.progress(), ok=True))
+            elif parsed_path.endswith("/backups"):
+                self._send_json(200, {"ok": True, "items": auto_update.list_backups(),
+                                      "kind": auto_update.install_kind()})
+            else:
+                st = auto_update.check(force=False)
+                st["is_admin"] = self._is_admin()
+                self._send_json(200, st)
+            return
+
+        if parsed_path == "/api/launch/file":
+            # arquivo aberto com duplo clique (.btpic/.bt3d/.btvideo): entregue uma vez pelo código
+            if not self._guard("chat"):
+                return
+            import file_assoc
+            tok = (urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query).get("t") or [""])[0]
+            try:
+                self._send_json(200, dict(file_assoc.take(tok), ok=True))
+            except (ValueError, OSError) as e:
+                self._send_json(404, {"ok": False, "message": str(e)})
+            return
+
+        if parsed_path == "/api/fileassoc":
+            if not self._guard("chat"):
+                return
+            import file_assoc
+            self._send_json(200, {"ok": True, "supported": os.name == "nt",
+                                  "enabled": not os.path.exists(file_assoc.disabled_flag()),
+                                  "registered": file_assoc.windows_registered(),
+                                  "can_change": self._is_local() and self._is_admin()})
+            return
+
+        if parsed_path == "/api/project/export/download":
+            if not self._guard("chat"):
+                return
+            if not self._project_allowed():
+                self._send_json(403, {"ok": False, "message": "Exportar projetos só funciona no PC local ou para administradores."})
+                return
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            job = (qs.get("job") or [""])[0]
+            jdir = self._project_job_dir(job)
+            p = os.path.join(jdir, "package.btproj.zip") if jdir else None
+            if not p or not os.path.isfile(p):
+                self._send_json(404, {"ok": False, "message": "Pacote não encontrado (job expirado?)."})
+                return
+            fname = os.path.basename(p)
+            try:
+                size = os.path.getsize(p)
+                self.send_response(200)
+                self._security_headers()
+                self.send_header("Content-Type", "application/zip")
+                self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
+                self.send_header("Content-Length", str(size))
+                self.end_headers()
+                with open(p, "rb") as f:
+                    while True:
+                        chunk = f.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+            except OSError as e:
+                self._send_json(500, {"ok": False, "message": f"Falha ao baixar o pacote: {e}"})
+            return
+
+        if parsed_path == "/api/project/preview":
+            # pré-visualização de um arquivo do disco (texto ou imagem, até 2 MB)
+            if not self._guard("chat"):
+                return
+            if not self._is_local():
+                self._send_json(403, {"ok": False, "message": "Pré-visualização só no PC local."})
+                return
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            path = (qs.get("path") or [""])[0]
+            if not path or not os.path.isfile(path):
+                self._send_json(404, {"ok": False, "message": "Arquivo não encontrado."})
+                return
+            ext = os.path.splitext(path)[1].lower()
+            try:
+                size = os.path.getsize(path)
+                if size > 2 * 1024 * 1024:
+                    self._send_json(200, {"ok": True, "kind": "big", "size": size,
+                                          "message": "Arquivo grande demais para pré-visualizar."})
+                    return
+                with open(path, "rb") as f:
+                    raw = f.read()
+                if ext in (".md", ".txt", ".json", ".csv", ".yaml", ".yml", ".rst"):
+                    self._send_json(200, {"ok": True, "kind": "text", "size": size,
+                                          "text": raw.decode("utf-8", errors="replace")[:2000]})
+                elif ext in (".png", ".jpg", ".jpeg", ".webp", ".gif"):
+                    mime = "image/jpeg" if ext in (".jpg", ".jpeg") else f"image/{ext[1:]}"
+                    self._send_json(200, {"ok": True, "kind": "image", "size": size,
+                                          "data_url": f"data:{mime};base64," + base64.b64encode(raw).decode("ascii")})
+                else:
+                    self._send_json(200, {"ok": True, "kind": "file", "size": size})
+            except OSError as e:
+                self._send_json(500, {"ok": False, "message": str(e)})
+            return
+
+        if parsed_path == "/api/project/import/preview":
+            # pré-visualização de um arquivo que VEM no pacote (para comparar no conflito)
+            if not self._guard("chat"):
+                return
+            if not self._project_allowed():
+                self._send_json(403, {"ok": False, "message": "Sem permissão."})
+                return
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            job = (qs.get("job") or [""])[0]
+            rel = (qs.get("rel") or [""])[0]
+            jdir = self._project_job_dir(job)
+            p = os.path.join(jdir, "package.btproj.zip") if jdir else None
+            if not p or not os.path.isfile(p) or not rel:
+                self._send_json(404, {"ok": False, "message": "Pacote ou arquivo não encontrado."})
+                return
+            try:
+                import zipfile
+                with zipfile.ZipFile(p) as z:
+                    info = z.getinfo(f"files/{rel}")
+                    if info.file_size > 2 * 1024 * 1024:
+                        self._send_json(200, {"ok": True, "kind": "big", "size": info.file_size})
+                        return
+                    raw = z.read(info)
+                ext = os.path.splitext(rel)[1].lower()
+                if ext in (".md", ".txt", ".json", ".csv", ".yaml", ".yml", ".rst"):
+                    self._send_json(200, {"ok": True, "kind": "text",
+                                          "text": raw.decode("utf-8", errors="replace")[:2000]})
+                elif ext in (".png", ".jpg", ".jpeg", ".webp", ".gif"):
+                    mime = "image/jpeg" if ext in (".jpg", ".jpeg") else f"image/{ext[1:]}"
+                    self._send_json(200, {"ok": True, "kind": "image",
+                                          "data_url": f"data:{mime};base64," + base64.b64encode(raw).decode("ascii")})
+                else:
+                    self._send_json(200, {"ok": True, "kind": "file", "size": len(raw)})
+            except Exception as e:
+                self._send_json(400, {"ok": False, "message": str(e)})
+            return
+
+        if parsed_path == "/api/doc/pdf-engine":
+            if not self._guard("chat"):
+                return
+            self._send_json(200, dict(doc_editor.pdf_browser_info(), termux=doc_editor._is_termux()))
+            return
+
         if parsed_path == "/healthz":
             self._send_json(200, {"status": "ok", "port": self.server.server_port, "app": "biazzitech"})
+            return
+
+        if parsed_path == "/api/fonts":
+            if not self._guard_any(("chat", "imagens")):
+                return
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            want_sys = (qs.get("system") or ["0"])[0] == "1"
+            sys_items = [{"id": it["id"], "family": it["family"]} for it in list_system_fonts()] if want_sys else []
+            self._send_json(200, {"ok": True, "dir": get_user_fonts_dir(), "user": list_user_fonts(), "system": sys_items})
+            return
+
+        if parsed_path == "/api/fonts/file":
+            if not self._guard_any(("chat", "imagens")):
+                return
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            path, ctype = resolve_font_file((qs.get("id") or [""])[0])
+            if not path:
+                self._send_json(404, {"ok": False, "message": "Fonte não encontrada."})
+                return
+            try:
+                with open(path, "rb") as f:
+                    data = f.read(MAX_FONT_BYTES)
+            except OSError:
+                self._send_json(404, {"ok": False, "message": "Fonte não encontrada."})
+                return
+            self.send_response(200)
+            self._security_headers()
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "max-age=86400")
+            self.end_headers()
+            self.wfile.write(data)
+            return
+
+        if parsed_path == "/api/brushes":
+            if not self._guard("imagens"):
+                return
+            self._send_json(200, {"ok": True, "dir": get_brushes_dir(), "brushes": list_brushes()})
             return
 
         if parsed_path == "/api/guide3d/models":
@@ -1550,12 +2379,14 @@ class StudioHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         parsed_path = urllib.parse.urlparse(self.path).path
+        if self._rate_limited(parsed_path):
+            return
         try:
             content_length = int(self.headers.get("Content-Length", 0))
         except ValueError:
             content_length = 0
         if content_length > MAX_BODY:
-            self._send_json(413, {"ok": False, "message": "Pedido grande demais (máx. 60 MB)."})
+            self._send_json(413, {"ok": False, "message": "Pedido grande demais (máx. 60 MB por pedido). Se precisar enviar um arquivo maior, contate o administrador."})
             self.close_connection = True
             return
         body = self.rfile.read(content_length) if content_length > 0 else b"{}"
@@ -1619,6 +2450,51 @@ class StudioHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"ok": True, "monitor_network": globals()["MONITOR_NETWORK"]})
             return
 
+        if parsed_path in ("/api/fonts/import", "/api/fonts/delete"):
+            # importar/apagar fonte mexe nos arquivos do app: só quem pode usar o editor de imagens
+            if not self._guard("imagens"):
+                return
+            try:
+                req = json.loads(body.decode("utf-8") or "{}")
+            except Exception:
+                req = {}
+            try:
+                if parsed_path.endswith("/import"):
+                    self._send_json(200, {"ok": True, "font": import_user_font(req.get("name"), req.get("data"))})
+                else:
+                    fid = str(req.get("id") or "")
+                    path, _ = resolve_font_file(fid) if fid.startswith("usr:") else (None, None)
+                    if not path:
+                        self._send_json(404, {"ok": False, "message": "Fonte não encontrada."})
+                    else:
+                        os.remove(path)
+                        self._send_json(200, {"ok": True})
+            except ValueError as e:
+                self._send_json(400, {"ok": False, "message": str(e)})
+            except OSError as e:
+                self._send_json(500, {"ok": False, "message": f"Não foi possível gravar a fonte: {e}"})
+            return
+
+        if parsed_path in ("/api/brushes/save", "/api/brushes/delete"):
+            # salvar/apagar ponta mexe nos arquivos do app: só quem pode usar o editor de imagens
+            if not self._guard("imagens"):
+                return
+            try:
+                req = json.loads(body.decode("utf-8") or "{}")
+            except Exception:
+                req = {}
+            try:
+                if parsed_path.endswith("/save"):
+                    self._send_json(200, {"ok": True, "brush": save_brush(req)})
+                else:
+                    ok = delete_brush(str(req.get("id") or ""))
+                    self._send_json(200 if ok else 404, {"ok": ok, "message": "" if ok else "Ponta não encontrada."})
+            except ValueError as e:
+                self._send_json(400, {"ok": False, "message": str(e)})
+            except OSError as e:
+                self._send_json(500, {"ok": False, "message": f"Não foi possível gravar a ponta: {e}"})
+            return
+
         if parsed_path == "/api/guide3d/config":
             if not self._is_local() and not self._is_admin():
                 self._send_json(403, {"ok": False, "message": "Acesso negado."})
@@ -1641,6 +2517,36 @@ class StudioHandler(BaseHTTPRequestHandler):
                 "models_dir": get_models3d_dir(),
                 "default_dir": get_default_models3d_dir(),
             })
+            return
+
+        if parsed_path == "/api/guide3d/save":
+            if not self._is_local() and not self._is_admin():
+                self._send_json(403, {"ok": False, "message": "Acesso negado."})
+                return
+            try:
+                req = json.loads(body.decode("utf-8") or "{}")
+            except Exception:
+                req = {}
+            fn = os.path.basename(str(req.get("filename") or "").strip())
+            data = req.get("data")
+            ext_dir = get_models3d_dir()
+            if not fn or not fn.lower().endswith(".json") or not _valid_model_filename(fn) or not isinstance(data, dict) or not ext_dir:
+                self._send_json(400, {"ok": False, "message": "Nome ou dados de modelo inválidos."})
+                return
+            os.makedirs(ext_dir, exist_ok=True)
+            target = os.path.abspath(os.path.join(ext_dir, fn))
+            base = os.path.abspath(ext_dir)
+            if os.path.commonpath([base, target]) != base:
+                self._send_json(400, {"ok": False, "message": "Caminho inválido."})
+                return
+            try:
+                tmp = f"{target}.{os.getpid()}.tmp"
+                with open(tmp, "w", encoding="utf-8") as f:
+                    json.dump(data, f, ensure_ascii=False)
+                os.replace(tmp, target)
+                self._send_json(200, {"ok": True, "filename": fn, "dir": ext_dir})
+            except Exception as e:
+                self._send_json(500, {"ok": False, "message": str(e)})
             return
 
         if parsed_path == "/api/guide3d/delete":
@@ -2194,6 +3100,20 @@ class StudioHandler(BaseHTTPRequestHandler):
                 self._send_json(400, {"ok": False, "message": f"IA indisponível: {e}"})
             return
 
+        if parsed_path == "/api/model3d/import-blend":
+            if not self._guard("imagens"):
+                return
+            import blend_importer
+            req = self._read_json(body)
+            data_url = req.get("data") or ""
+            raw = base64.b64decode(data_url.split(",", 1)[-1]) if data_url else b""
+            try:
+                res = blend_importer.import_blend(raw, req.get("engine") or "auto")
+                self._send_json(200, {"ok": True, "blend": res})
+            except Exception as e:
+                self._send_json(400, {"ok": False, "message": f"Falha ao ler .blend: {e}"})
+            return
+
         if parsed_path == "/api/video/import-swf":
             if not self._guard("imagens"):
                 return
@@ -2416,9 +3336,16 @@ class StudioHandler(BaseHTTPRequestHandler):
                         raw = f.read()
                 else:
                     raw = base64.b64decode((req.get("data") or "").split(",", 1)[-1])
+                name = os.path.basename(path or req.get("name") or "documento.docx")
+                if doc_editor.is_btdoc(raw):
+                    # projeto .btdoc: documento + capa/contracapa + notas, tudo num zip
+                    bt = doc_editor.read_btdoc(raw)
+                    self._send_json(200, {"ok": True, "doc": bt["doc"], "notes": bt["notes"], "covers": bt["covers"],
+                                          "manifest": bt["manifest"], "format": "btdoc", "path": path, "name": name})
+                    return
                 doc = doc_editor.read_docx(raw)
                 notes = doc_editor.load_sidecar_notes(path) if path else {"universe_id": "", "work_id": "", "refs": []}
-                self._send_json(200, {"ok": True, "doc": doc, "notes": notes, "path": path, "name": os.path.basename(path or req.get("name") or "documento.docx")})
+                self._send_json(200, {"ok": True, "doc": doc, "notes": notes, "path": path, "name": name})
             except Exception as e:
                 self._send_json(400, {"ok": False, "message": f"Falha ao abrir .docx: {e}"})
             return
@@ -2430,7 +3357,35 @@ class StudioHandler(BaseHTTPRequestHandler):
             doc = req.get("doc") or {}
             notes = req.get("notes") or {}
             path = (req.get("path") or "").strip()
+            as_btdoc = req.get("format") == "btdoc" or path.lower().endswith(".btdoc")
             try:
+                if as_btdoc:
+                    meta = {"title": req.get("title") or "", "editor": req.get("editor") or {}}
+                    try:
+                        import auto_update
+                        meta["app_version"] = auto_update.current_version()
+                    except Exception:
+                        pass
+                    data = doc_editor.write_btdoc(doc, notes, req.get("covers") or {}, meta)
+                    if path and req.get("to_disk"):
+                        if not self._is_local():
+                            raise ValueError("Salvar direto no disco só funciona no PC local.")
+                        tmp = path + ".tmp"
+                        with open(tmp, "wb") as f:
+                            f.write(data)
+                        os.replace(tmp, path)
+                        self._send_json(200, {"ok": True, "path": path, "format": "btdoc"})
+                        return
+                    stem = os.path.splitext(os.path.basename(path or req.get("name") or "documento"))[0]
+                    fname = re.sub(r"[^\w.-]", "_", stem) + ".btdoc"
+                    self.send_response(200)
+                    self._security_headers()
+                    self.send_header("Content-Type", "application/zip")
+                    self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
                 docx_bytes = doc_editor.write_docx(doc)
                 if path and req.get("to_disk"):
                     if not self._is_local():
@@ -2460,8 +3415,10 @@ class StudioHandler(BaseHTTPRequestHandler):
             req = self._read_json(body)
             doc = req.get("doc") or {}
             try:
-                pdf_bytes = doc_editor.export_pdf(doc)
-                fname = re.sub(r"[^\w.-]", "_", os.path.splitext(req.get("name") or "documento")[0]) + ".pdf"
+                opts = req.get("options") if isinstance(req.get("options"), dict) else {}
+                pdf_bytes = doc_editor.export_pdf(doc, opts)
+                suffix = {"booklet": "_brochura", "nup2": "_2porfolha"}.get(str(opts.get("layout") or ""), "")
+                fname = re.sub(r"[^\w.-]", "_", os.path.splitext(req.get("name") or "documento")[0]) + suffix + ".pdf"
                 self.send_response(200)
                 self._security_headers()
                 self.send_header("Content-Type", "application/pdf")
@@ -2471,6 +3428,136 @@ class StudioHandler(BaseHTTPRequestHandler):
                 self.wfile.write(pdf_bytes)
             except Exception as e:
                 self._send_json(400, {"ok": False, "message": f"Falha ao exportar PDF: {e}"})
+            return
+
+        if parsed_path == "/api/launch/register":
+            # só o lançador neste PC (sem Origin de navegador), autenticado pelo segredo
+            # gerado na subida do servidor — o antigo X-BT-Launcher: 1 sozinho não basta
+            token = _ensure_launcher_token()
+            sent = self.headers.get("X-BT-Launcher-Token") or ""
+            ok_token = bool(token) and secrets.compare_digest(sent, token)
+            legacy = not token and self.headers.get("X-BT-Launcher") == "1"
+            if (not self._is_local() or self.headers.get("Origin") or not (ok_token or legacy)):
+                self._send_json(403, {"ok": False, "message": "Só o lançador deste PC."})
+                return
+            import file_assoc
+            try:
+                tok = file_assoc.register(self._read_json(body).get("path"))
+                self._send_json(200, {"ok": True, "token": tok})
+            except ValueError as e:
+                self._send_json(400, {"ok": False, "message": str(e)})
+            return
+
+        if parsed_path == "/api/fileassoc":
+            # mexe no registro do Windows deste PC: só administrador, no próprio PC
+            if not self._guard("admin", check_origin=True):
+                return
+            if not self._is_local():
+                self._send_json(403, {"ok": False, "message": "Só no próprio PC."})
+                return
+            import file_assoc
+            flag = file_assoc.disabled_flag()
+            try:
+                if self._read_json(body).get("enabled"):
+                    if os.path.exists(flag):
+                        os.remove(flag)
+                    file_assoc.register_windows()
+                else:
+                    os.makedirs(os.path.dirname(flag), exist_ok=True)
+                    with open(flag, "w", encoding="utf-8") as f:
+                        f.write("1")
+                    file_assoc.unregister_windows()
+                self._send_json(200, {"ok": True, "enabled": not os.path.exists(flag),
+                                      "registered": file_assoc.windows_registered()})
+            except OSError as e:
+                self._send_json(500, {"ok": False, "message": str(e)})
+            return
+
+        if parsed_path in ("/api/update/check", "/api/update/settings", "/api/update/apply", "/api/update/rollback"):
+            # atualização do app: só administrador (ou quem usa no próprio PC sem login)
+            if not self._guard("admin", check_origin=True):
+                return
+            import auto_update
+            req = self._read_json(body)
+            try:
+                if parsed_path.endswith("/check"):
+                    st = auto_update.check(force=True)
+                    st["is_admin"] = True
+                    self._send_json(200, st)
+                elif parsed_path.endswith("/settings"):
+                    ch = {}
+                    if "auto_check" in req:
+                        ch["auto_check"] = bool(req.get("auto_check"))
+                    if "skip" in req:
+                        ch["skip"] = str(req.get("skip") or "")[:40]
+                    s = auto_update.save_settings(**ch)
+                    self._send_json(200, {"ok": True, "auto_check": s["auto_check"], "skip": s["skip"]})
+                elif parsed_path.endswith("/apply"):
+                    auto_update.apply(req.get("version"), restart=lambda: schedule_restart(1.2))
+                    self._send_json(200, {"ok": True, "started": True})
+                else:
+                    if auto_update.install_kind() != "files":
+                        raise RuntimeError("desfazer só existe na instalação pelo instalador (pasta do app).")
+                    b = auto_update.rollback(req.get("id") or None)
+                    schedule_restart(1.2)
+                    self._send_json(200, {"ok": True, "restarting": True,
+                                          "message": "Voltando para a versão " + (b.get("version") or "anterior") + "…"})
+            except Exception as e:
+                self._send_json(400, {"ok": False, "message": str(e)})
+            return
+
+        if parsed_path in ("/api/doc/export-pdf-fiel/start", "/api/doc/export-pdf-fiel/part"):
+            # Documentos grandes (livros com imagens) sobem em partes para uma pasta temporária só
+            # desta exportação (nome único por pedido: dois usuários na rede não se atrapalham).
+            if not self._guard("chat", check_origin=True):
+                return
+            req = self._read_json(body)
+            try:
+                if parsed_path.endswith("/start"):
+                    info = doc_editor.pdf_browser_info()
+                    if not info["ok"]:
+                        self._send_json(501, {"ok": False, "missing_browser": True, "message": info["hint"]})
+                        return
+                    job = doc_editor.pdf_job_start(self._owner())
+                    self._send_json(200, {"ok": True, "job": job})
+                else:
+                    n = doc_editor.pdf_job_append(req.get("job"), self._owner(), req.get("html") or "")
+                    self._send_json(200, {"ok": True, "bytes": n})
+            except Exception as e:
+                self._send_json(400, {"ok": False, "message": str(e)})
+            return
+
+        if parsed_path == "/api/doc/export-pdf-fiel":
+            # PDF igual à tela: o cliente manda as folhas já montadas (normal, brochura, 2 por folha);
+            # um Chrome/Edge/Chromium sem janela imprime. 501 = sem navegador (o cliente usa o PDF simples).
+            if not self._guard("chat", check_origin=True):
+                return
+            req = self._read_json(body)
+            opts = req.get("options") if isinstance(req.get("options"), dict) else {}
+            try:
+                body_html = req.get("html") or ""
+                if req.get("job"):
+                    body_html = doc_editor.pdf_job_take(req.get("job"), self._owner())
+                base_css = (get_ui_file(os.path.join("ui", "studio.css")) or b"").decode("utf-8", "replace")
+                page_html = doc_editor.build_print_html(body_html, req.get("css") or "",
+                                                        title=opts.get("title") or "",
+                                                        font_faces=_pdf_font_faces(req.get("fonts")),
+                                                        base_css=base_css)
+                sides = page_html.count('class="dp-side"')
+                pdf_bytes = doc_editor.render_pdf_with_browser(page_html, opts, timeout=max(240, 60 + sides * 2))
+                suffix = {"booklet": "_brochura", "nup2": "_2porfolha"}.get(str(opts.get("layout") or ""), "")
+                fname = re.sub(r"[^\w.-]", "_", os.path.splitext(req.get("name") or "documento")[0]) + suffix + ".pdf"
+                self.send_response(200)
+                self._security_headers()
+                self.send_header("Content-Type", "application/pdf")
+                self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
+                self.send_header("Content-Length", str(len(pdf_bytes)))
+                self.end_headers()
+                self.wfile.write(pdf_bytes)
+            except doc_editor.PdfBrowserMissing as e:
+                self._send_json(501, {"ok": False, "missing_browser": True, "message": str(e)})
+            except Exception as e:
+                self._send_json(400, {"ok": False, "message": f"Falha ao gerar o PDF fiel: {e}"})
             return
 
         if parsed_path == "/api/doc/import-pdf":
@@ -2483,6 +3570,44 @@ class StudioHandler(BaseHTTPRequestHandler):
                 self._send_json(200, {"ok": True, "doc": doc, "name": req.get("name") or "documento.pdf"})
             except Exception as e:
                 self._send_json(400, {"ok": False, "message": f"Falha ao importar PDF: {e}"})
+            return
+
+        if parsed_path == "/api/doc/ai-text":
+            if not self._guard("chat", check_origin=True):
+                return
+            req = self._read_json(body)
+            task = str(req.get("task") or "")
+            text = str(req.get("text") or "").strip()[:6000]
+            lang = str(req.get("lang") or "Português").strip()[:40]
+            if not text or task not in ("synonyms", "translate"):
+                self._send_json(400, {"ok": False, "message": "Pedido inválido."})
+                return
+            if task == "synonyms":
+                system = ("Você é um dicionário de sinônimos em português do Brasil. Responda SOMENTE com até 12 "
+                          "sinônimos da palavra/expressão dada, separados por vírgula, sem explicações e sem numeração. "
+                          "Se não houver sinônimos, responda vazio.")
+            else:
+                system = (f"Traduza o texto do usuário para {lang}. Responda SOMENTE com a tradução, mantendo o tom, "
+                          "a pontuação e as quebras de linha; não explique nem acrescente nada.")
+            try:
+                resp_json, info = router.chat_completion({
+                    "model": "auto",
+                    "messages": [{"role": "system", "content": system}, {"role": "user", "content": text}],
+                    "temperature": 0.2,
+                }, timeout=45)
+                out = ((resp_json.get("choices") or [{}])[0].get("message", {}).get("content") or "").strip()
+                if task == "synonyms":
+                    seen, items = set(), []
+                    for w in re.split(r"[,;\n]+", out):
+                        w = re.sub(r"^[\s\-\*\d\.\)]+", "", w).strip().strip('."\'')
+                        if w and text.lower() not in w.lower() and w.lower() not in seen and len(w) <= 60:
+                            seen.add(w.lower())
+                            items.append(w)
+                    self._send_json(200, {"ok": True, "items": items[:12], "provider": info.get("provider")})
+                else:
+                    self._send_json(200, {"ok": True, "text": out, "provider": info.get("provider")})
+            except Exception as e:
+                self._send_json(200, {"ok": False, "message": f"IA indisponível ({e})."})
             return
 
         if parsed_path == "/api/doc/pdf-ai-clean":
@@ -2517,13 +3642,18 @@ class StudioHandler(BaseHTTPRequestHandler):
             req = self._read_json(body)
             mode = req.get("mode") or "open"
             tk_fn = "asksaveasfilename" if mode == "save" else "askopenfilename"
-            tk_title = "Salvar documento .docx (cria .studio.json anexo)" if mode == "save" else "Abrir documento .docx"
-            tk_extra = 'defaultextension=".docx", ' if mode == "save" else ""
+            want_bt = str(req.get("ext") or "").lower() == "btdoc"
+            if mode == "save" and want_bt:
+                tk_title, tk_extra, tk_types = "Salvar projeto .btdoc (texto + capa + notas)", 'defaultextension=".btdoc", ', "[('Projeto BiazziTech', '*.btdoc')]"
+            elif mode == "save":
+                tk_title, tk_extra, tk_types = "Salvar documento .docx (cria .studio.json anexo)", 'defaultextension=".docx", ', "[('Word DOCX', '*.docx')]"
+            else:
+                tk_title, tk_extra, tk_types = "Abrir documento", "", "[('Documentos', '*.docx *.btdoc'), ('Word DOCX', '*.docx'), ('Projeto BiazziTech', '*.btdoc')]"
             tk_script = (
                 "import tkinter as tk\n"
                 "from tkinter import filedialog\n"
                 "r = tk.Tk(); r.withdraw(); r.attributes('-topmost', True)\n"
-                f"p = filedialog.{tk_fn}({tk_extra}filetypes=[('Word DOCX', '*.docx')], title={tk_title!r})\n"
+                f"p = filedialog.{tk_fn}({tk_extra}filetypes={tk_types}, title={tk_title!r})\n"
                 "r.destroy(); print(p or '')\n"
             )
             p = ""
@@ -2547,8 +3677,24 @@ class StudioHandler(BaseHTTPRequestHandler):
                 if act == "create_universe":
                     res = lore_universe.create_universe(req.get("name"), req.get("description"), owner=me)
                 elif act == "delete_universe":
-                    lore_universe.delete_universe(req.get("universe_id"), owner=me, is_admin=adm)
-                    res = True
+                    # Exclusão com pergunta explícita (ver lore_studio.js):
+                    # mode=keep (padrão) só desvincula; mode=delete apaga a
+                    # pasta do projeto + só os externos listados em
+                    # confirm_paths. Sem plano + confirmação, nada é apagado.
+                    res = lore_universe.delete_universe(
+                        req.get("universe_id"), owner=me, is_admin=adm,
+                        mode=req.get("mode") or "keep",
+                        confirm_paths=req.get("confirm_paths") or [],
+                    )
+                elif act == "delete_plan":
+                    res = lore_universe.plan_delete_universe(req.get("universe_id"), owner=me, is_admin=adm)
+                elif act == "open_location":
+                    res = lore_universe.open_file_location(
+                        req.get("universe_id"), req.get("path") or "", owner=me, is_admin=adm)
+                elif act == "migrate":
+                    res = lore_universe.migrate_universe(req.get("universe_id"), owner=me, is_admin=adm)
+                elif act == "undo_migration":
+                    res = lore_universe.undo_migration(req.get("universe_id"), owner=me, is_admin=adm)
                 elif act == "upsert_work":
                     res = lore_universe.upsert_work(
                         req.get("universe_id"), req.get("title"), req.get("role") or "principal",
@@ -2578,13 +3724,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                 elif act == "pick_folder":
                     if not self._is_local():
                         raise ValueError("Seletor de pasta só funciona no PC local.")
-                    import tkinter as tk
-                    from tkinter import filedialog
-                    root = tk.Tk()
-                    root.withdraw()
-                    root.attributes("-topmost", True)
-                    chosen = filedialog.askdirectory(title="Selecione a pasta para vincular (sem copiar)")
-                    root.destroy()
+                    chosen = _tk_file_dialog("folder", "Selecione a pasta para vincular (sem copiar)")
                     res = {"path": chosen or ""}
                 else:
                     raise ValueError(f"Ação desconhecida: {act}")
@@ -2593,6 +3733,206 @@ class StudioHandler(BaseHTTPRequestHandler):
                 self._send_json(403, {"ok": False, "message": str(e)})
             except Exception as e:
                 self._send_json(400, {"ok": False, "message": str(e)})
+            return
+
+        if parsed_path == "/api/project/export":
+            if not self._guard("chat"):
+                return
+            if not self._project_allowed():
+                self._send_json(403, {"ok": False, "message": "Exportar projetos só funciona no PC local ou para administradores."})
+                return
+            req = self._read_json(body)
+            act = req.get("action") or ""
+            me, adm = self._owner(), self._is_admin()
+            try:
+                if act == "collect":
+                    col = project_export.collect_project(
+                        req.get("universe_id") or "", owner=me, is_admin=adm,
+                        extra_paths=req.get("extra_paths") or [],
+                        extra_conversation_ids=req.get("extra_conversation_ids") or [])
+                    self._send_json(200, {"ok": True, "result": col})
+                elif act == "conversations":
+                    uid = req.get("universe_id") or ""
+                    out = []
+                    for s in conversations.list_for(me, adm):
+                        try:
+                            c = conversations._load(s["id"])
+                        except Exception:
+                            continue
+                        out.append({**s, "universe_id": c.get("universe_id") or "",
+                                    "work_id": c.get("work_id") or "",
+                                    "linked": c.get("universe_id") == uid})
+                    self._send_json(200, {"ok": True, "result": out})
+                elif act == "build":
+                    self._project_prune_jobs()
+                    col = project_export.collect_project(
+                        req.get("universe_id") or "", owner=me, is_admin=adm,
+                        extra_paths=req.get("extra_paths") or [],
+                        extra_conversation_ids=req.get("extra_conversation_ids") or [])
+                    selected = req.get("selected")
+                    if isinstance(selected, list):
+                        keep = set(selected)
+                        col["items"] = [it for it in col["items"] if it["rel"] in keep]
+                        col["total_files"] = len(col["items"])
+                        col["total_bytes"] = sum(it["size"] for it in col["items"])
+                    job = secrets.token_hex(8)
+                    jdir = self._project_job_dir(job)
+                    os.makedirs(jdir, exist_ok=True)
+                    out_path, mf = project_export.build_package(
+                        col, owner=me, out_path=os.path.join(jdir, "package.btproj.zip"))
+                    self._send_json(200, {"ok": True, "result": {
+                        "job": job, "filename": f"{mf['universe']['name'] or 'projeto'}.btproj.zip",
+                        "size": os.path.getsize(out_path), "total_files": mf["total_files"],
+                        "total_bytes": mf["total_bytes"], "missing": mf["missing"],
+                        "skipped": mf["skipped"]}})
+                elif act == "pick_folder":
+                    if not self._is_local():
+                        raise ValueError("Seletor de pasta só funciona no PC local.")
+                    chosen = _tk_file_dialog("folder", "Selecione a pasta de destino do projeto")
+                    self._send_json(200, {"ok": True, "result": {"path": chosen or ""}})
+                else:
+                    raise ValueError(f"Ação desconhecida: {act}")
+            except project_export.ProjectError as e:
+                self._send_json(400, {"ok": False, "message": str(e)})
+            except (ValueError, PermissionError) as e:
+                self._send_json(400, {"ok": False, "message": str(e)})
+            except Exception as e:
+                self._send_json(500, {"ok": False, "message": str(e)})
+            return
+
+        if parsed_path == "/api/project/import":
+            if not self._guard("chat"):
+                return
+            if not self._project_allowed():
+                self._send_json(403, {"ok": False, "message": "Importar projetos só funciona no PC local ou para administradores."})
+                return
+            req = self._read_json(body)
+            act = req.get("action") or ""
+            me, adm = self._owner(), self._is_admin()
+            try:
+                if act == "start":
+                    self._project_prune_jobs()
+                    job = secrets.token_hex(8)
+                    os.makedirs(self._project_job_dir(job), exist_ok=True)
+                    self._send_json(200, {"ok": True, "result": {"job": job}})
+                elif act == "upload":
+                    raw = base64.b64decode((req.get("data") or "").split(",", 1)[-1] or "")
+                    if not raw:
+                        raise ValueError("Nenhum dado enviado.")
+                    job = secrets.token_hex(8)
+                    jdir = self._project_job_dir(job)
+                    os.makedirs(jdir, exist_ok=True)
+                    with open(os.path.join(jdir, "package.btproj.zip"), "wb") as f:
+                        f.write(raw)
+                    mf, _ = project_export.validate_package(os.path.join(jdir, "package.btproj.zip"))
+                    self._send_json(200, {"ok": True, "result": {
+                        "job": job, "universe": mf.get("universe") or {},
+                        "total_files": mf.get("total_files"), "total_bytes": mf.get("total_bytes"),
+                        "conversations": len(mf.get("conversations") or []),
+                        "missing": mf.get("missing") or []}})
+                elif act == "from_path":
+                    # Importar por caminho local: o pacote já está no PC, então o
+                    # servidor só COPIA o arquivo para a pasta do job (streaming,
+                    # sem passar pelo corpo do POST). Por isso não esbarra no
+                    # teto de 60 MB do MAX_BODY. Só funciona no PC local.
+                    # Local ESTRITO (127.0.0.1/::1, pelo endereço do cliente):
+                    # acesso pela LAN ou pelo Tailscale vem de outro aparelho,
+                    # então o arquivo não está no disco do servidor — nesse
+                    # caso cai no upload via rede.
+                    if not self._is_local():
+                        self._send_json(403, {"ok": False, "message": "Importar por caminho só funciona no PC local (localhost). A partir da rede, envie o pacote pelo upload."})
+                        return
+                    src_path = (req.get("path") or "").strip()
+                    if not src_path or not os.path.isfile(src_path):
+                        raise ValueError("Pacote não encontrado nesse caminho.")
+                    job = secrets.token_hex(8)
+                    jdir = self._project_job_dir(job)
+                    os.makedirs(jdir, exist_ok=True)
+                    import shutil
+                    shutil.copyfile(src_path, os.path.join(jdir, "package.btproj.zip"))
+                    mf, _ = project_export.validate_package(os.path.join(jdir, "package.btproj.zip"))
+                    self._send_json(200, {"ok": True, "result": {
+                        "job": job, "universe": mf.get("universe") or {},
+                        "total_files": mf.get("total_files"), "total_bytes": mf.get("total_bytes"),
+                        "conversations": len(mf.get("conversations") or []),
+                        "missing": mf.get("missing") or []}})
+                elif act == "pick_file":
+                    # Diálogo comum do sistema, aberto no PC onde o servidor
+                    # roda (o navegador não entrega o caminho completo do
+                    # arquivo escolhido): só faz sentido no localhost.
+                    if not self._is_local():
+                        self._send_json(403, {"ok": False, "message": "O seletor de arquivos do PC só funciona no PC local (localhost). A partir da rede, envie o pacote pelo upload."})
+                        return
+                    chosen = _tk_file_dialog(
+                        "open", "Escolha o pacote .btproj.zip",
+                        filetypes="[('Pacote de projeto', '*.btproj.zip'), ('ZIP', '*.zip'), ('Todos', '*.*')]")
+                    self._send_json(200, {"ok": True, "result": {"path": chosen or ""}})
+                elif act == "part":
+                    job = req.get("job") or ""
+                    jdir = self._project_job_dir(job)
+                    if not jdir:
+                        raise ValueError("Job inválido.")
+                    raw = base64.b64decode((req.get("data") or "").split(",", 1)[-1] or "")
+                    part_path = os.path.join(jdir, "package.btproj.zip.part")
+                    with open(part_path, "ab") as f:
+                        f.write(raw)
+                    if os.path.getsize(part_path) > project_export.MAX_TOTAL_BYTES:
+                        os.remove(part_path)
+                        raise ValueError("Pacote grande demais (limite de 512 MB para importação via rede). Se precisar importar um pacote maior, contate o administrador.")
+                    self._send_json(200, {"ok": True, "result": {"received": os.path.getsize(part_path)}})
+                elif act == "finish":
+                    job = req.get("job") or ""
+                    jdir = self._project_job_dir(job)
+                    if not jdir:
+                        raise ValueError("Job inválido.")
+                    part_path = os.path.join(jdir, "package.btproj.zip.part")
+                    final = os.path.join(jdir, "package.btproj.zip")
+                    if not os.path.isfile(part_path):
+                        raise ValueError("Nenhuma parte enviada.")
+                    os.replace(part_path, final)
+                    mf, _ = project_export.validate_package(final)
+                    self._send_json(200, {"ok": True, "result": {
+                        "job": job, "universe": mf.get("universe") or {},
+                        "total_files": mf.get("total_files"), "total_bytes": mf.get("total_bytes"),
+                        "conversations": len(mf.get("conversations") or []),
+                        "missing": mf.get("missing") or []}})
+                elif act == "suggest_dest":
+                    # Destino automático: depois de ler o pacote, a tela puxa o
+                    # destino do projeto correspondente (ou sugere uma pasta
+                    # nova) — o usuário nunca precisa digitar o destino à mão.
+                    job = req.get("job") or ""
+                    jdir = self._project_job_dir(job)
+                    if not jdir:
+                        raise ValueError("Job inválido.")
+                    mf, _ = project_export.validate_package(os.path.join(jdir, "package.btproj.zip"))
+                    sug = project_export.suggest_destination(mf, owner=me, is_admin=adm)
+                    self._send_json(200, {"ok": True, "result": sug})
+                elif act == "plan":
+                    job = req.get("job") or ""
+                    jdir = self._project_job_dir(job)
+                    if not jdir:
+                        raise ValueError("Job inválido.")
+                    mf, _ = project_export.validate_package(os.path.join(jdir, "package.btproj.zip"))
+                    plan = project_export.plan_import(mf, req.get("dest") or "", owner=me, is_admin=adm)
+                    self._send_json(200, {"ok": True, "result": plan})
+                elif act == "apply":
+                    job = req.get("job") or ""
+                    jdir = self._project_job_dir(job)
+                    if not jdir:
+                        raise ValueError("Job inválido.")
+                    res = project_export.apply_import(
+                        os.path.join(jdir, "package.btproj.zip"), req.get("dest") or "",
+                        decisions=req.get("decisions") or {}, owner=me, is_admin=adm,
+                        universe_name=req.get("universe_name") or None)
+                    self._send_json(200, {"ok": True, "result": res})
+                else:
+                    raise ValueError(f"Ação desconhecida: {act}")
+            except project_export.ProjectError as e:
+                self._send_json(400, {"ok": False, "message": str(e)})
+            except (ValueError, PermissionError) as e:
+                self._send_json(400, {"ok": False, "message": str(e)})
+            except Exception as e:
+                self._send_json(500, {"ok": False, "message": str(e)})
             return
 
         if parsed_path == "/api/project/open-file":
@@ -3183,6 +4523,22 @@ def request_rebind():
     threading.Thread(target=worker, daemon=True).start()
 
 
+def _start_update_watch():
+    """Guarda o .exe anterior depois de uma troca e confere versão nova (se o usuário não desligou)."""
+    def worker():
+        try:
+            import auto_update
+            auto_update.cleanup_old_exe()
+            time.sleep(25)
+            while not _stopping:
+                if auto_update.get_settings().get("auto_check"):
+                    auto_update.check(force=False)
+                time.sleep(auto_update.CHECK_EVERY_S)
+        except Exception as e:
+            print(f"[BiazziTech Studio] Verificação de atualização indisponível: {e}")
+    threading.Thread(target=worker, daemon=True).start()
+
+
 def run_proxy(port: int = None):
     port = int(port or access.get_config().get("port") or DEFAULT_PORT)
     sidecar_env_port = os.environ.get("ANTIGRAVITY_SIDECAR_WEB_PORT")
@@ -3193,6 +4549,8 @@ def run_proxy(port: int = None):
         threading.Thread(target=_serve_loop, args=(port, True), daemon=True).start()
 
     threading.Thread(target=_https_loop, daemon=True).start()
+    _ensure_launcher_token()
+    _start_update_watch()
     write_sidecar_info(primary_port)
     print(f"[BiazziTech Studio] Endpoint OpenAI:    http://localhost:{primary_port}/v1/chat/completions")
     try:
