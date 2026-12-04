@@ -20,6 +20,7 @@ param (
     [string]$GroqKey = "",
     [string]$OpenRouterKey = "",
     [string]$XaiKey = "",
+    [string]$MetaKey = "",
     [string]$OllamaCloudKey = "",
     [string]$OpenAIKey = "",
     [string]$ClaudeKey = "",
@@ -126,6 +127,7 @@ Set-EnvKey $envPath "GEMINI_API_KEY" $GeminiKey
 Set-EnvKey $envPath "GROQ_API_KEY" $GroqKey
 Set-EnvKey $envPath "OPENROUTER_API_KEY" $OpenRouterKey
 Set-EnvKey $envPath "XAI_API_KEY" $XaiKey
+Set-EnvKey $envPath "META_API_KEY" $MetaKey
 Set-EnvKey $envPath "OLLAMA_API_KEY" $OllamaCloudKey
 Set-EnvKey $envPath "OPENAI_API_KEY" $OpenAIKey
 Set-EnvKey $envPath "CLAUDE_API_KEY" $ClaudeKey
@@ -177,13 +179,15 @@ Write-Host "[2/6] Instalando o BiazziTech Studio em $appDir..." -ForegroundColor
 New-Item -ItemType Directory -Path $appDir -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $appHome "imagens") -Force | Out-Null
 
-$tools = @("biazzitech_studio.py", "studio_server.py", "provider_router.py", "image_providers.py", "access_control.py", "doc_extract.py", "prompt_assist.py", "characters.py", "comic_layouts.py", "conversations.py", "web_search.py", "godot_export.py", "sff_importer.py", "sprite_export.py", "psd_export.py", "vectorize_svg.py", "swf_importer.py", "video_assets.py", "lore_universe.py", "doc_editor.py", "sd_local.py", "studio_ui.html",
-           "studio_mcp.py", "studio_cli.py", "free_image_gen.py", "pixai_gen.py", "model_health.py")
+$tools = @("biazzitech_studio.py", "studio_server.py", "provider_router.py", "image_providers.py", "access_control.py", "doc_extract.py", "prompt_assist.py", "characters.py", "comic_layouts.py", "conversations.py", "web_search.py", "godot_export.py", "sff_importer.py", "sprite_export.py", "psd_export.py", "vectorize_svg.py", "swf_importer.py", "blend_importer.py", "video_assets.py", "lore_universe.py", "doc_editor.py", "sd_local.py", "studio_ui.html",
+           "studio_mcp.py", "studio_cli.py", "free_image_gen.py", "pixai_gen.py", "model_health.py", "auto_update.py", "file_assoc.py", "VERSION")
 foreach ($t in $tools) {
     $src = Join-Path $sourceDir $t
     if (Test-Path $src) {
         Copy-Item -Path $src -Destination (Join-Path $appDir $t) -Force
         Write-Host "  -> $t" -ForegroundColor Gray
+    } else {
+        Write-Host "  !! $t nao encontrado no pacote (o Studio pode falhar ao iniciar)" -ForegroundColor Yellow
     }
 }
 # Arquivos do painel (CSS/JS)
@@ -340,6 +344,7 @@ if ($integrarAntigravity) {
         foreach ($t in ($tools | Where-Object { $_ -notin @("biazzitech_studio.py", "studio_mcp.py", "studio_cli.py") })) {
             $src = Join-Path $sourceDir $t
             if (Test-Path $src) { Copy-Item -Path $src -Destination (Join-Path $sidecarDst $t) -Force }
+            else { Write-Host "  !! sidecar: $t nao encontrado no pacote" -ForegroundColor Yellow }
         }
         if (Test-Path $uiSrc) {
             New-Item -ItemType Directory -Path (Join-Path $sidecarDst "ui") -Force | Out-Null
@@ -476,7 +481,7 @@ Write-Host "Arquivos:     $appHome  (imagens em $appHome\imagens)" -ForegroundCo
 if ($integrarAntigravity) {
     Write-Host "Antigravity:  reinicie e ative o Sidecar em Plugins > BiazziTech Studio" -ForegroundColor White
 }
-Write-Host "Rodizio IA:   Gemini > Groq > OpenRouter > Ollama Cloud > DeepSeek > ChatGPT > Claude > xAI > Ollama > Pollinations" -ForegroundColor Gray
+Write-Host "Rodizio IA:   Gemini > Groq > OpenRouter > Ollama Cloud > DeepSeek > ChatGPT > Claude > xAI > Meta Muse > Ollama > Pollinations" -ForegroundColor Gray
 Write-Host "Proxy OpenAI: http://localhost:$portaEscolhida/v1 (chave: local; com usuarios, use o token btk_ do usuario)" -ForegroundColor Yellow
 if ($cfgFinal.lan_active) { Write-Host "Na rede:      $((@($cfgFinal.lan_ips) | ForEach-Object { "$($esquema)://$($_):$portaRede" }) -join '  ')" -ForegroundColor White }
 Write-Host "==========================================================" -ForegroundColor Cyan

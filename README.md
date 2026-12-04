@@ -3,7 +3,7 @@
 Estúdio de IA para quem cria jogos e histórias: código (Godot 4 / GDScript, Lua, Python, C#), lore, **páginas de quadrinho com personagens consistentes**, pixel art e **exportação direta para o Godot** — alternando sozinho entre vários provedores de IA, gratuitos primeiro.
 
 - **Roda sozinho** (precisa só de Python, ou nem isso com o `.exe`) **ou dentro do Google Antigravity** como painel lateral (Sidecar) + servidor MCP.
-- **Rodízio automático** entre Gemini, Groq, OpenRouter, Ollama Cloud, DeepSeek, ChatGPT, Claude, xAI, Ollama local e Pollinations: se um dá limite, falta de saldo ou erro, o próximo responde.
+- **Rodízio automático** entre Gemini, Groq, OpenRouter, Ollama Cloud, DeepSeek, ChatGPT, Claude, xAI, Meta Muse, Ollama local e Pollinations: se um dá limite, falta de saldo ou erro, o próximo responde.
 - **Quadrinhos**: fichas de personagem reutilizáveis, 20 modelos de página (e os seus, desenhados no Paint) (grades, dinâmicos com cortes inclinados, mistos), divisão da página descrita em texto, personagem que "vaza" do quadro e **onomatopeias** (hachurado, explosão, tremido) letreiradas na montagem.
 - **Imagens**: Flux/Pollinations e **pixel art para jogos** (PixelLab, Retro Diffusion, Scenario), com imagem de referência e animação.
 - **Godot 4**: spritesheet vira `SpriteFrames` com animações nomeadas; tileset vira `TileSet` pronto — é só copiar a pasta para o projeto.
@@ -255,8 +255,9 @@ O painel, o proxy, o MCP e os `.bat` usam o `provider_router.py`, que tenta os p
 | 6 | ChatGPT (OpenAI) | `OPENAI_API_KEY` | pago |
 | 7 | Claude (Anthropic) | `CLAUDE_API_KEY` | pago |
 | 8 | xAI Grok | `XAI_API_KEY` | pago |
-| 9 | Ollama (local) | `OLLAMA_ENABLED=1`, `OLLAMA_MODEL` | grátis, no seu PC |
-| 10 | Pollinations | `POLLINATIONS_API_KEY` | rede de segurança |
+| 9 | Meta Muse (`muse-spark` / `muse-wonder`) | `META_API_KEY` | pago por token (dev.meta.ai) |
+| 10 | Ollama (local) | `OLLAMA_ENABLED=1`, `OLLAMA_MODEL` | grátis, no seu PC |
+| 11 | Pollinations | `POLLINATIONS_API_KEY` | rede de segurança |
 
 **Como decide:**
 - **429 (limite)** → espera o tempo que o provedor informar (ou até o reset diário); **402 (sem saldo)** e **401/403 (chave recusada)** → 6 h; **erro de rede/5xx** → 30 s. Volta sozinho.
