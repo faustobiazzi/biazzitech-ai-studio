@@ -1,0 +1,123 @@
+{
+  "documents": {
+    "MANUAL_3D_E_EDICAO.md": {
+      "path": "MANUAL_3D_E_EDICAO.md",
+      "title": "🗿 Manual das Novidades — Modelador 3D, Guia 3D, Rig 2D e Seleção",
+      "headings": [
+        {
+          "depth": 1,
+          "text": "🗿 Manual das Novidades — Modelador 3D, Guia 3D, Rig 2D e Seleção",
+          "anchor": "manual-das-novidades-modelador-3d-guia-3d-rig-2d-e-selecao"
+        },
+        {
+          "depth": 2,
+          "text": "1. Modelador 3D: Ribbon, Multi-Objetos, Agrupamento e Barra de Apoio",
+          "anchor": "1-modelador-3d-ribbon-multi-objetos-agrupamento-e-barra-de-apoio"
+        },
+        {
+          "depth": 2,
+          "text": "2. Modelador 3D: 5 Vistas, Referência 2D, Zoom e Janela Destacada",
+          "anchor": "2-modelador-3d-5-vistas-referencia-2d-zoom-e-janela-destacada"
+        },
+        {
+          "depth": 2,
+          "text": "3. Botão Direito Inteligente no Modelador 3D",
+          "anchor": "3-botao-direito-inteligente-no-modelador-3d"
+        },
+        {
+          "depth": 2,
+          "text": "4. Guia 3D no Editor de Imagens e Animação / Vídeo (Rascunho no 3D, Importação e Exportação)",
+          "anchor": "4-guia-3d-no-editor-de-imagens-e-animacao-video-rascunho-no-3d-importacao-e-exportacao"
+        },
+        {
+          "depth": 2,
+          "text": "5. Inverter Seleção (`Ctrl+Shift+I`) e Rig 2D de Mão Articulada",
+          "anchor": "5-inverter-selecao-ctrlshifti-e-rig-2d-de-mao-articulada"
+        },
+        {
+          "depth": 2,
+          "text": "6. Modo Mobile do Modelador 3D",
+          "anchor": "6-modo-mobile-do-modelador-3d"
+        },
+        {
+          "depth": 2,
+          "text": "7. Novidades da 1.8.1 — Biblioteca 3D Compartilhada, Pastas/Limites de Rig e Múltiplas Luzes",
+          "anchor": "7-novidades-da-181-biblioteca-3d-compartilhada-pastaslimites-de-rig-e-multiplas-luzes"
+        }
+      ],
+      "links": [],
+      "wikiLinks": [],
+      "tags": [],
+      "images": [
+        "img/14-modelador-3d.png",
+        "img/15-modelador-5vistas.png",
+        "img/16-guia3d-rascunho.png",
+        "img/17-animacao-rig-mao.png"
+      ],
+      "tables": 0,
+      "mermaidBlocks": 0,
+      "katexBlocks": 0,
+      "wordCount": 991,
+      "lineCount": 83,
+      "lastModified": 1796305450
+    },
+    "MANUAL_SCRIPT_ANIMACAO.md": {
+      "path": "MANUAL_SCRIPT_ANIMACAO.md",
+      "title": "Manual do Script Manual da Timeline (Animação / Vídeo 2D)",
+      "headings": [
+        {
+          "depth": 1,
+          "text": "Manual do Script Manual da Timeline (Animação / Vídeo 2D)",
+          "anchor": "manual-do-script-manual-da-timeline-animacao-video-2d"
+        },
+        {
+          "depth": 2,
+          "text": "Sintaxe básica",
+          "anchor": "sintaxe-basica"
+        },
+        {
+          "depth": 2,
+          "text": "Parâmetros disponíveis",
+          "anchor": "parametros-disponiveis"
+        },
+        {
+          "depth": 2,
+          "text": "Exemplos práticos",
+          "anchor": "exemplos-praticos"
+        },
+        {
+          "depth": 3,
+          "text": "1. Entrada pela esquerda com Fade In",
+          "anchor": "1-entrada-pela-esquerda-com-fade-in"
+        },
+        {
+          "depth": 3,
+          "text": "2. Quique (Bounce) simples",
+          "anchor": "2-quique-bounce-simples"
+        },
+        {
+          "depth": 3,
+          "text": "3. Giro contínuo + Zoom",
+          "anchor": "3-giro-continuo-zoom"
+        },
+        {
+          "depth": 2,
+          "text": "Dicas",
+          "anchor": "dicas"
+        }
+      ],
+      "links": [],
+      "wikiLinks": [],
+      "tags": [],
+      "images": [],
+      "tables": 1,
+      "mermaidBlocks": 0,
+      "katexBlocks": 0,
+      "wordCount": 407,
+      "lineCount": 66,
+      "lastModified": 1796392006
+    }
+  },
+  "version": 1,
+  "indexedAt": 1796392006
+}

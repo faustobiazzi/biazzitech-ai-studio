@@ -44,6 +44,7 @@ Invoke-Py (@(
     "--name", "BiazziTech Studio",
     "--add-data", ((Join-Path $root "studio_ui.html") + "${sep}."),
     "--add-data", ((Join-Path $root "ui") + "${sep}ui"),
+    "--add-data", ((Join-Path $root "VERSION") + "${sep}."),
     "--paths", $root,
     "--hidden-import", "studio_server",
     "--hidden-import", "provider_router",
@@ -57,7 +58,10 @@ Invoke-Py (@(
     "--hidden-import", "conversations",
     "--hidden-import", "web_search",
     "--hidden-import", "godot_export",
+    "--hidden-import", "blend_importer",
     "--hidden-import", "sd_local",
+    "--hidden-import", "auto_update",
+    "--hidden-import", "file_assoc",
     # arquivos temporarios fora do OneDrive (ele trava arquivos durante a limpeza)
     "--distpath", (Join-Path $root "dist"),
     "--workpath", (Join-Path $env:TEMP "biazzitech_build\work"),

@@ -29,7 +29,7 @@ cat > "$PREFIX/bin/studio" <<'EOS'
 # Abre o BiazziTech AI Studio. Uso: studio [porta]
 PORT="${1:-9090}"
 cd "$HOME/biazzitech-ai-studio" || exit 1
-git pull --ff-only -q 2>/dev/null || true          # atualiza quando tiver internet
+[ -f "$HOME/.biazzitech/no_autoupdate" ] || git pull --ff-only -q 2>/dev/null || true   # atualiza quando tiver internet (desligável em Configurações)
 termux-wake-lock 2>/dev/null || true               # impede o Android de pausar o servidor com a tela apagada
 ( sleep 3; termux-open-url "http://localhost:$PORT/" ) &
 echo "Studio em http://localhost:$PORT  (Ctrl+C para desligar)"

@@ -12,4 +12,4 @@ echo.
 powershell -NoProfile -ExecutionPolicy Bypass -File "%TOOLS_DIR%\update.ps1"
 
 echo.
-pause
+Abrir_Painel_Studio_IA.bat
