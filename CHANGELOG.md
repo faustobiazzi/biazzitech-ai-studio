@@ -1,5 +1,15 @@
 # Registro de alterações — BiazziTech AI Studio
 
+## v1.12.0 — 2026-12-09
+
+> Release que consolida as evoluções técnicas de VTuber/`.btmask`, Timeline/Animação, Editor de Imagens, Modelador 3D e modo App desde a `1.11.0` (ignorando patches intermediários):
+
+- **Máscara VTuber & `.btmask`**: criador próprio (**➕ Novo** e **🧭 Wizard** guiado) com importação/exportação `.btmask` v2/v1, abertura e exportação `.btmask` em camadas e páginas de humor no **Editor de Imagens** (round-trip completo e associação no duplo clique), dropdown dinâmico **Humor** com pré-carregamento na prévia (incluindo humores customizados do modelo), **física secundária** selecionável por item (`bust`, cauda, asas, mãos, acessório) com camada `bust` separada do torso estático, franja/cauda à frente, rotação até 360°, exemplo **Coiso**, biblioteca local e keyframes na timeline.
+- **Estúdio de Animação & Timeline**: redimensionamento da coluna de camadas até 25% da tela (`--vid-label-w`), renomear camada com duplo clique ou menu de contexto, seleção múltipla de frames para inclusão/deleção em lote com aviso ao remover frames sobre interpolação (**Tween**/**Morph**).
+- **Editor de Imagens & Ribbon**: botões sem ícone mantêm texto visível no modo compacto (`.rib-txt-only`) e o painel de **Camadas** colapsado encosta corretamente no canto direito liberando o palco.
+- **Modelador 3D**: balão de ajuda de Pintura 3D posicionado em `fixed` sem corte na barra lateral.
+- **Launcher / Configurações**: opção **Abrir em janela dedicada (modo App)** isolada via `--app`.
+
 ## v1.11.0 — 2026-12-08
 
 > Release que consolida os patches `v1.10.1` a `v1.10.35` abaixo, ignorando rollbacks. Inclui as correções finais do Modelador 3D e Android, APK release assinado, executáveis Windows e pacote `.deb`.

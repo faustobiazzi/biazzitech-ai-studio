@@ -949,7 +949,7 @@ class TestVtuberMaskStatic(unittest.TestCase):
         self.assertIn("Tutorial: monte sua própria personagem VTuber", html)
         self.assertIn("Lizandra é apenas o exemplo", html)
         self.assertIn("folha de personagem anime", html)
-        self.assertEqual(_load("VERSION").strip(), "1.11.7")
+        self.assertEqual(_load("VERSION").strip(), "1.12.0")
         for path in ("CHANGELOG.md", "docs/release_notes/v1.11.0.md",
                      "studio_ui.html"):
             src = _load(path)
