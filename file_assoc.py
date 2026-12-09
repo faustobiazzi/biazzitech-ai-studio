@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-Abrir projetos do Studio com duplo clique (.btpic, .bt3d, .btvideo, .btdoc).
+Abrir projetos do Studio com duplo clique (.btpic, .btmask, .bt3d, .btvideo, .btdoc).
 
 - Windows: registra as extensões para o usuário atual (HKCU, sem pedir administrador),
   apontando para o .exe (ou para o pythonw + biazzitech_studio.py na instalação por script).
@@ -19,6 +19,7 @@ import threading
 # extensão -> (editor da página, descrição, tipo MIME)
 EXTS = {
     ".btpic": ("image", "Projeto de imagem do BiazziTech Studio", "application/x-biazzitech-btpic"),
+    ".btmask": ("btmask", "Máscara VTuber do BiazziTech Studio", "application/x-biazzitech-btmask"),
     ".bt3d": ("model3d", "Modelo 3D do BiazziTech Studio", "application/x-biazzitech-bt3d"),
     ".btvideo": ("video", "Animação do BiazziTech Studio", "application/x-biazzitech-btvideo"),
     ".btdoc": ("doc", "Documento do BiazziTech Studio (texto + capa)", "application/x-biazzitech-btdoc"),
@@ -40,7 +41,7 @@ def register(path):
     path = os.path.abspath(str(path or ""))
     kind = kind_of(path)
     if not kind:
-        raise ValueError("Tipo de arquivo não suportado (use .btpic, .bt3d, .btvideo ou .btdoc).")
+        raise ValueError("Tipo de arquivo não suportado (use .btpic, .btmask, .bt3d, .btvideo ou .btdoc).")
     if not os.path.isfile(path):
         raise ValueError("Arquivo não encontrado: " + path)
     if os.path.getsize(path) > MAX_BYTES:
@@ -93,40 +94,111 @@ def _icon():
     return None
 
 
-def windows_registered(cmd=None):
-    """True se as três extensões já apontam para este comando."""
+def _effective_default(progid, classes_default, user_choice):
+    """Padrão efetivo no Windows: UserChoice (escolha protegida do usuário)
+    manda; sem ele, vale o padrão de Software\\Classes."""
+    if user_choice:
+        return user_choice == progid
+    return classes_default == progid
+
+
+def _reg_value(winreg, subkey, name=""):
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, subkey) as k:
+            return winreg.QueryValueEx(k, name)[0]
+    except OSError:
+        return None
+
+
+def _user_choice(winreg, ext):
+    return _reg_value(
+        winreg,
+        r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\{}\UserChoice".format(ext),
+        "ProgId")
+
+
+def _windows_registration_current(winreg, cmd):
+    """True se ProgID/OpenWith/comando/ícone já estão como o Studio espera.
+
+    Não exige ser o padrão efetivo: se o usuário já escolheu outro programa
+    (UserChoice), o Studio fica em "Abrir com" e não fica reescrevendo o
+    registro a cada abertura tentando tomar a associação.
+    """
+    icon = _icon()
+    for ext, (_, desc, mime) in EXTS.items():
+        pid = PROGID.format(ext)
+        if _reg_value(winreg, r"Software\Classes\{}\shell\open\command".format(pid)) != cmd:
+            return False
+        if _reg_value(winreg, r"Software\Classes\{}".format(pid)) != desc:
+            return False
+        if _reg_value(winreg, r"Software\Classes\{}\shell\open".format(pid)) != "Abrir no BiazziTech Studio":
+            return False
+        if icon and _reg_value(winreg, r"Software\Classes\{}\DefaultIcon".format(pid)) != icon:
+            return False
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                                r"Software\Classes\{}\OpenWithProgids".format(ext)) as k:
+                winreg.QueryValueEx(k, pid)
+        except OSError:
+            return False
+        if _reg_value(winreg, r"Software\Classes\{}".format(ext), "Content Type") != mime:
+            return False
+        choice = _user_choice(winreg, ext)
+        if not choice and _reg_value(winreg, r"Software\Classes\{}".format(ext)) != pid:
+            return False
+    return True
+
+
+def windows_default_status(cmd=None):
+    """Estado da associação no Windows para a tela de configurações."""
+    status = {"registered": False, "needs_user_choice": False,
+              "user_choice_extensions": []}
     if os.name != "nt":
-        return False
+        return status
     import winreg
     cmd = cmd or launch_command()
     try:
-        for ext in EXTS:
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
-                                r"Software\Classes\{}\shell\open\command".format(PROGID.format(ext))) as k:
-                if winreg.QueryValueEx(k, "")[0] != cmd:
-                    return False
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Classes\{}".format(ext)) as k:
-                if winreg.QueryValueEx(k, "")[0] != PROGID.format(ext):
-                    return False
-        return True
+        current = _windows_registration_current(winreg, cmd)
     except OSError:
-        return False
+        current = False
+    blocked = []
+    for ext in EXTS:
+        choice = _user_choice(winreg, ext)
+        classes_default = _reg_value(winreg, r"Software\Classes\{}".format(ext))
+        if not _effective_default(PROGID.format(ext), classes_default, choice):
+            blocked.append(ext)
+    status["user_choice_extensions"] = blocked
+    status["needs_user_choice"] = bool(current and blocked)
+    status["registered"] = bool(current and not blocked)
+    return status
+
+
+def windows_registered(cmd=None):
+    """True se todas as extensões abrem no Studio por padrão neste usuário."""
+    return windows_default_status(cmd)["registered"]
 
 
 def register_windows(cmd=None):
-    """Associa as extensões ao Studio (só para este usuário). Devolve True se mudou algo."""
+    """Associa as extensões ao Studio (só para este usuário). Devolve True se mudou algo.
+
+    Registra ProgID, descrição, ícone e "Abrir com" e define o padrão em
+    Software\\Classes quando o Windows ainda não tem uma escolha protegida do
+    usuário (UserChoice). Se já houver outro padrão escolhido, não sequestra:
+    a tela de configurações orienta confirmar em "Abrir com"/Aplicativos padrão.
+    """
     if os.name != "nt":
         return False
     import winreg
     cmd = cmd or launch_command()
-    if windows_registered(cmd):
+    if _windows_registration_current(winreg, cmd):
         return False
     icon = _icon()
     base = r"Software\Classes"
     for ext, (_, desc, mime) in EXTS.items():
         pid = PROGID.format(ext)
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, base + "\\" + ext) as k:
-            winreg.SetValueEx(k, "", 0, winreg.REG_SZ, pid)
+            if not _user_choice(winreg, ext):
+                winreg.SetValueEx(k, "", 0, winreg.REG_SZ, pid)
             winreg.SetValueEx(k, "Content Type", 0, winreg.REG_SZ, mime)
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, base + "\\" + ext + r"\OpenWithProgids") as k:
             winreg.SetValueEx(k, pid, 0, winreg.REG_NONE, b"")
@@ -148,6 +220,7 @@ def register_windows(cmd=None):
 
 
 def unregister_windows():
+    """Remove só o que é do Studio; não apaga escolha/valores de outros apps."""
     if os.name != "nt":
         return
     import winreg
@@ -165,14 +238,33 @@ def unregister_windows():
         except OSError:
             pass
 
-    for ext in EXTS:
-        _del_tree(winreg.HKEY_CURRENT_USER, r"Software\Classes\{}".format(PROGID.format(ext)))
+    for ext, (_, _, mime) in EXTS.items():
+        pid = PROGID.format(ext)
+        _del_tree(winreg.HKEY_CURRENT_USER, r"Software\Classes\{}".format(pid))
         try:
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Classes\{}".format(ext)) as k:
-                if winreg.QueryValueEx(k, "")[0] == PROGID.format(ext):
-                    _del_tree(winreg.HKEY_CURRENT_USER, r"Software\Classes\{}".format(ext))
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                                r"Software\Classes\{}\OpenWithProgids".format(ext),
+                                0, winreg.KEY_SET_VALUE) as k:
+                winreg.DeleteValue(k, pid)
         except OSError:
             pass
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Classes\{}".format(ext),
+                                0, winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE) as k:
+                if winreg.QueryValueEx(k, "")[0] == pid:
+                    winreg.DeleteValue(k, "")
+                try:
+                    if winreg.QueryValueEx(k, "Content Type")[0] == mime:
+                        winreg.DeleteValue(k, "Content Type")
+                except OSError:
+                    pass
+        except OSError:
+            pass
+    try:
+        import ctypes
+        ctypes.windll.shell32.SHChangeNotify(0x08000000, 0, None, None)
+    except Exception:
+        pass
 
 
 def launcher_token_path():

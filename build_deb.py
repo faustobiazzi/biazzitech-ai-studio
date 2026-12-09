@@ -25,7 +25,7 @@ import time
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ROOT)
-import file_assoc  # noqa: E402  (tipos MIME de .btpic/.bt3d/.btvideo)
+import file_assoc  # noqa: E402  (tipos MIME dos arquivos do Studio, incl. .btmask)
 PKG = "biazzitech-ai-studio"
 APP_DIR = "usr/lib/" + PKG
 # só o que roda no Linux: os instaladores .ps1/.bat, o gerador do .exe e os testes ficam de fora
@@ -201,3 +201,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

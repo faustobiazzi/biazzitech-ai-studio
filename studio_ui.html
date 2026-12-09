@@ -470,8 +470,9 @@
         </div>
         <div class="doc-ribbon-body">
           <div id="ed-rib-file" class="toolbar ed-toolbar doc-ribbon-pane ed-ribbon-pane" style="display:none">
-            <label class="mini-btn" style="cursor:pointer" title="Abrir imagem do computador">📂 Abrir<input id="ed-file" type="file" accept="image/*" style="display:none" onchange="edOpenFile(this)"></label>
-            <label class="mini-btn" style="cursor:pointer" title="Abrir projeto editável completo (.btpic)">📂 Abrir .btpic<input type="file" accept=".btpic,.json" style="display:none" onchange="edOpenBtpicFile(this)"></label>
+            <label class="mini-btn" style="cursor:pointer" title="Abrir imagem do computador (ou máscara VTuber .btmask em camadas/páginas de humor)">📂 Abrir<input id="ed-file" type="file" accept="image/*,.btmask" style="display:none" onchange="edOpenFile(this)"></label>
+            <label class="mini-btn" style="cursor:pointer" title="Abrir projeto editável completo (.btpic)">📂 Abrir .btpic<input type="file" accept=".btpic,.btmask,.json" style="display:none" onchange="edOpenBtpicFile(this)"></label>
+            <label class="mini-btn" style="cursor:pointer" title="Abrir máscara VTuber (.btmask) como camadas nomeadas, uma página por humor/expressão; exporte de volta em Exportar/Salvar → BTMASK">🎭 Abrir .btmask<input type="file" accept=".btmask,.json,application/json" style="display:none" onchange="edOpenBtmaskFile(this)"></label>
             <button class="mini-btn" onclick="edNewCanvas(undefined, undefined, true)" title="Cria uma nova tela em branco com as dimensões atuais">📄 Novo</button>
             <button class="mini-btn" onclick="edCloseImage()" title="Fecha a imagem atual e volta para uma tela limpa">✖ Fechar</button>
             <span class="ed-sep"></span>
@@ -735,7 +736,7 @@
     <div class="ed-stage-wrap" id="ed-stage-wrap">
       <!-- Rótulo da página exibida no palco (cabeçalho da visualização, não cobre o palco):
            "Página 2", "Páginas 2 e 3" em dupla, "Capa"/"Contracapa" — atualiza ao trocar de página -->
-      <div id="ed-current-page-label" aria-live="polite" title="Página exibida no palco">Página 1</div>
+      <div id="ed-current-page-label" aria-live="polite" tabindex="0" role="button" title="Página exibida no palco — duplo clique ou F2 renomeia" ondblclick="edRenamePage(window.edActivePageIndex ? edActivePageIndex() : 0)" onkeydown="if(event.key==='F2'||event.key==='Enter'){event.preventDefault();edRenamePage(window.edActivePageIndex ? edActivePageIndex() : 0)}">Página 1</div>
       <div class="ed-ruler-corner" id="ed-ruler-corner"></div>
       <canvas class="ed-ruler-top" id="ed-ruler-top"></canvas>
       <canvas class="ed-ruler-left" id="ed-ruler-left"></canvas>
@@ -1319,7 +1320,9 @@
       <div id="vid-rib-anim" class="toolbar ed-toolbar doc-ribbon-pane vid-rib-pane" style="gap:6px;flex-wrap:wrap">
         <button class="mini-btn" id="vid-onion-btn" onclick="vidToggleOnion()" title="Papel vegetal: mostra frame anterior e próximo translúcidos">🧅 Onion Skin</button>
         <button class="mini-btn" onclick="vidInsertKeyframe()" title="Criar/duplicar Keyframe no frame atual (F6)">◆ +Keyframe</button>
-        <button class="mini-btn" onclick="vidDeleteKeyframe()" title="Remover Keyframe do frame atual">◇ -Keyframe</button>
+        <button class="mini-btn" onclick="vidDeleteKeyframe()" title="Remover Keyframe do frame atual (ou intervalo selecionado)">◇ -Keyframe</button>
+        <button class="mini-btn" id="vid-add-frames-btn" onclick="vidInsertFramesAtSel()" title="Inserir frame(s) na camada ativa (se 5 frames selecionados, insere 5)">➕ +Frame(s)</button>
+        <button class="mini-btn" id="vid-del-frames-btn" onclick="vidDeleteFramesAtSel()" title="Remover frame(s) selecionado(s) da camada ativa">➖ -Frame(s)</button>
         <button class="mini-btn" id="vid-tween-btn" onclick="vidToggleTween()" title="Interpolar posição, escala, rotação, opacidade e juntas do Rig até o próximo keyframe">✨ Tween</button>
         <button class="mini-btn" id="vid-morph-btn" onclick="vidToggleMorph()" title="Morph entre este keyframe e o próximo (vetoriza via /api/editor/vectorize-svg com fallback simples)">🦋 Morph</button>
         <select id="vid-morph-mode" onchange="vidSetMorphMode(this.value)" title="Tipo de Morph" style="font-size:var(--fs-sm)">
@@ -1972,8 +1975,8 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
               <option value="uv">Textura UV</option>
             </select>
             <span class="vid-hint-wrap">
-              <button class="mini-btn" type="button" onclick="this.parentElement.classList.toggle('open')" title="Diferença entre Traços 3D e Textura UV" style="padding:1px 5px">?</button>
-              <div class="vid-hintbox" style="left:0;right:auto;width:250px">
+              <button class="mini-btn" type="button" onclick="(function(b){const w=b.parentElement,p=w.querySelector('.vid-hintbox');w.classList.toggle('open');if(w.classList.contains('open')&&p){const r=b.getBoundingClientRect();p.style.position='fixed';p.style.zIndex='9999';p.style.left=Math.max(8,Math.min(window.innerWidth-260,r.right+6))+'px';p.style.top=Math.max(8,Math.min(window.innerHeight-200,r.top-8))+'px';p.style.right='auto';}})(this)" title="Diferença entre Traços 3D e Textura UV" style="padding:1px 5px">?</button>
+              <div class="vid-hintbox" style="width:250px">
                 <strong>🖌️ Modos de Pintura 3D</strong>
                 <div><b>1. Traços 3D (Leve):</b> grava linhas vetoriais coladas na superfície. Funciona nos <b>2 motores</b> (Canvas 2D e WebGL2) e sem precisar de UV.</div>
                 <div><b>2. Textura UV (WebGL2):</b> pinta direto em um mapa 2D (<code>1024×1024</code>) projetado na malha. Ideal para preenchimentos e detalhes estilo Clip Studio (usa WebGL2).</div>
@@ -2095,6 +2098,9 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
     <label style="font-size:var(--fs-md);display:inline-flex;align-items:center;gap:5px;cursor:pointer" title="Exibir logs de requisições HTTP no terminal do servidor (desativado por padrão)">
       <input type="checkbox" id="cfg-net-log" onchange="toggleConsoleNetLog(this.checked)"> Monitorar rede no console
     </label>
+    <label style="font-size:var(--fs-md);display:inline-flex;align-items:center;gap:5px;cursor:pointer" title="Ao iniciar o Studio, abre em janela dedicada isolada (Edge/Chrome --app sem extensões e sem barra de abas)">
+      <input type="checkbox" id="cfg-app-window" onchange="toggleAppWindowMode(this.checked)"> Abrir em janela dedicada (modo App)
+    </label>
     <span id="cfg-start-msg" style="font-size:var(--fs-md);color:var(--muted)"></span>
   </div>
   <div id="cfg-pane-providers" class="cfg-pane" style="display:none">
@@ -2160,6 +2166,18 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
             Editor de Imagens como ferramenta de papel e impressão (papel, DPI, sangria, multipágina, PDF com brochura, HQ, simetria, canvas, página dupla, pré-visualização, dupla fixa, direção de leitura e página de alerta, Junta, menu de contexto e capa/contracapa/lombada), build do <code>.exe</code> com toolchain registrada e variantes completa/lite, correção da inserção de primitivas do Modelador 3D sem <code>eval</code> e APK Android release assinado com o ícone do Studio. O release inclui também o pacote <code>.deb</code>; cada lote está documentado num patch separado, com data e SHAs, ignorando rollbacks.
           </div>
           <div>
+            <strong>v1.11.7 — Editor de imagens abre/exporta .btmask</strong> (2026-12-09, commit deste lote) — <b>🎭 Abrir .btmask</b> abre a máscara em camadas nomeadas na ordem de render (página Base/Neutra) e uma página nomeada por humor/expressão, componentes sobre a base identificada, sem achatar nem abrir zip. Exportar/Salvar → <b>BTMASK</b> faz o round-trip preservando partes, humores/componentes, nomes/ordem, transparência, posição/escala/rotação e metadados não editados. Lizandra padrão materializa as PNGs embutidas com aviso; v2/legado v1 suportados. <b>Renomear página</b> (menu de contexto, duplo clique ou F2) serve de referência do autor sem mexer na numeração; humor da pré-lista no nome vincula automaticamente ao slot do .btmask, com selo 🎭 e conflito avisado sem sobrescrever. <b>Duplo clique em .btmask</b> abre direto no Editor de Imagens pela associação existente do Studio; se o Windows já tiver outro padrão escolhido, ele pede confirmação em Abrir com/Aplicativos padrão, sem sequestrar a associação.<br>
+            <strong>v1.11.6 — VTuber: franja/cauda à frente, mãos, asas e física selecionável</strong> (2026-12-09, commit deste lote) — <b>Franja sempre à frente</b> do rosto/cabeça (padrão ligada) corrige a quebra sobre a expressão; <b>Cauda à frente</b> opcional. Novos slots combináveis <b>mãos/antebraços</b> e <b>asas/acessório de costas</b> (asas, tentáculos, pernas de aranha) com upload/Gerar via IA; <b>física secundária selecionável</b> por item (busto, cauda, acessório, asas, mãos) salva no .btmask. Pré-lista de expressões pronta no criador; rotação de parte/item e do personagem inteiro até 360° sem distorcer. Vale igual no preview, OBS, keyframes e spritesheet/export. Aviso: o Studio ainda não gera áudio/voz da personagem (sem TTS/lip-sync automático).<br>
+            <strong>v1.11.5 — VTuber: .btmask no criador + separação de camadas e física secundária</strong> (2026-12-09, commit deste lote) — <b>📂 Importar .btmask</b> e <b>💾 Exportar .btmask</b> dentro da janela Novo/Wizard, sempre visíveis no topo e na etapa Testar/Salvar; importar atualiza rascunho/preview/biblioteca sem fechar o criador, com confirmação só se o rascunho ainda não está salvo na biblioteca, e arquivo inválido não altera nada. Camada <code>bust</code> separada do torso estático (pescoço/ombros fixos, física secundária localizada só no componente <code>bust</code>); piscar/expressões sem esmaecer, achatar ou ghosting, com olho fechado opcional no modelo próprio; custom move cabeça/corpo em grupo com física secundária atenuada, sem descolar camadas.<br>
+            <strong>v1.11.4 — Vídeo: menu de contexto da camada</strong> (2026-12-09, commit deste lote) — botão direito na camada da timeline traz <b>Renomear camada</b> e, em camada de texto, <b>Editar texto</b> no editor existente; duplo clique continua renomeando e Shift+F10 abre o menu pelo teclado.<br>
+            <strong>v1.11.3 — Vídeo: controles abaixo do ribbon</strong> (2026-12-09, commit deste lote) — com Auto-ocultar ligado, o painel da ribbon não cobre mais a barra Controles/Play/Frame/Trecho/zoom no editor de vídeo; revelado, ele volta ao fluxo e empurra os controles para baixo.<br>
+            <strong>v1.11.2 — VTuber layout/keyframes</strong> (2026-12-09, commit deste lote) — modal rebalanceado sem buraco sob o preview e <b>Adicionar para keyframe</b> na timeline, com hold/transição em frames, interpolação entre poses e camada própria por personagem/modelo.<br>
+            <strong>v1.11.1 — VTuber Novo livre × Wizard guiado</strong> (2026-12-09, commit deste lote) — <b>Novo</b> vira editor livre com todas as seções abertas em qualquer ordem; <b>Wizard</b> vira passo a passo com orientação, checklist, etapas futuras bloqueadas e resumo final; alternar de modo não perde o rascunho.<br>
+            <strong>Pós-1.11.0 — VTuber expressões completas/biblioteca/IA</strong> (2026-12-09, commit deste lote) — expressões mudam olhos/sobrancelhas/boca juntos, Novo/Wizard em janela separada, Corpo e acessórios com seções visíveis, biblioteca com exclusão só de modelos do usuário (Lizandra/Lagartixa protegidas) e <b>Gerar via IA</b> com rascunho aceitar/regenerar/descartar (botão some e servidor bloqueia com IA desabilitada).<br>
+            <strong>Pós-1.11.0 — Novo/Wizard VTuber e modelo próprio</strong> (2026-12-09, commit deste lote) — <b>➕ Novo</b> e <b>🧭 Wizard</b> criam modelo próprio em etapas (frontal obrigatória, vistas opcionais, pseudo-3D simplificado, partes/expressões/orelhas/cauda/busto/itens customizados), sem ficar preso a Lizandra/Lagartixa; <b>.btmask v2</b> salva o modelo e v1 antigo abre como antes. Suíte local: 880 testes, 877 OK, 1 skipped, 2 erros pré-existentes.<br>
+            <strong>Pós-1.11.0 — Lizandra, nova VTuber exemplo</strong> (2026-12-08, commit deste lote) — a máscara VTuber abre com a <b>Lizandra</b> (arte/personagem do Fausto), recortada em partes PNG das folhas dele (cabelo branco/laranja, crista, escamas, olhos âmbar, roupa preta/laranja, cauda e expressões da folha ligadas aos parâmetros), com balanço de física secundária em cabelo/crista/cauda/busto; a lagartixa anterior continua selecionável e <b>.btmask</b> antigo abre como antes. Suíte local: 878 testes, 875 OK, 1 skipped, 2 erros pré-existentes.<br>
+            <strong>Pós-1.11.0 — Física secundária genérica no Rig 2D</strong> (2026-12-08, commit deste lote) — cada osso do Rig 2D pode ligar <b>Física secundária</b> com presets <b>Discreto</b>, <b>Cartoon</b> e <b>Exagerado</b> e sliders de rigidez, amortecimento, gravidade e amplitude, para qualquer parte mole ou pendente (cabelo, roupa, orelha, cauda, mochila). Simulação determinística por quadro/fps: preview, scrub, loop e exportação — inclusive <b>🎞️ → Spritesheet</b> — iguais; arquivo antigo sem o campo abre como antes. Suíte local: 875 testes, 872 OK, 1 skipped, 2 erros pré-existentes.<br>
+            <strong>Correção pós-release — travas do APK no publicar</strong> (2026-12-08, commit deste lote) — o APK assinado só entra no release público com decisão explícita (padrão não), a keystore nunca é apagada/regenerada, a senha não vai em linha de comando nem em texto puro novo, e o build sai do commit exportado. Suíte local: 862 testes, 859 OK, 1 skipped, 2 erros pré-existentes.<br>
             <strong>v1.10.35 — Exemplo VTuber lagartixa</strong> (2026-12-08, commit deste lote) — o exemplo da máscara VTuber vira uma lagartixa/gecko laranja de olhos grandes, sorrisão e crista, desenhada por código nas mesmas âncoras <b>.btmask v1</b>, sem foto como textura e sem tronco/patas na prévia transparente/OBS. Suíte local: 856 testes, 852 OK, 1 skipped, 3 erros pré-existentes.<br>
             <strong>v1.10.34 — Ribbon auto-ocultar + Tela &amp; Visão larga</strong> (2026-12-08, commit deste lote) — checkbox <b>Auto-ocultar ribbon</b> em todas as ribbons, desligado por padrão: ligado, recolhe para uma faixa fina e reaparece como overlay no mouse over, sem empurrar o palco; foco, menu ☰ e toque na alça mantêm visível. Tela &amp; Visão expandida em tela larga distribui os grupos e tira o vazio até o Zoom. Suíte local: 855 testes, 851 OK, 1 skipped, 3 erros pré-existentes.<br>
             <strong>v1.10.33 — Participantes do projeto na aba Sobre</strong> (2026-12-07, commit deste lote) — adendo de créditos em <b>Configurações → Sobre / About</b>, em cartão próprio antes do Datalog: quem participa do projeto e a frase do Fausto, com grafia e pontuação exatas. Suíte local: 845 testes, 841 OK, 1 skipped, 3 erros pré-existentes nesta VM/árvore (2 sem pypdf + CI do APK ainda não pushado).<br>
@@ -2389,6 +2407,7 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
         <option value="png">PNG (Imagem com transparência / sem perda)</option>
         <option value="jpg">JPG (Compactado / foto)</option>
         <option value="btpic">BTPIC (Projeto completo — camadas e quadros sem crop)</option>
+        <option value="btmask">BTMASK (Máscara VTuber — devolve o .btmask aberto em camadas/páginas de humor)</option>
         <option value="psd">PSD (Photoshop — camadas com crop de quadros)</option>
         <option value="svg">SVG / CDR (Vetorizado — compatível com CorelDRAW / Illustrator)</option>
         <option value="pdf">PDF (Documento / Impressão)</option>
@@ -2844,15 +2863,69 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
       <h2 id="vtuber-title">🎭 Máscara VTuber <small>(mockup)</small></h2>
       <button type="button" class="mini-btn" id="vtuber-close" aria-label="Fechar máscara VTuber">✕ Fechar</button>
     </div>
-    <p class="ref-name">Protótipo sobre as camadas/partes e âncoras do <strong>Rig 2D</strong>. A prévia é transparente; o quadriculado é só fundo de conferência. Webcam é opcional, local e só liga na janela própria após clique. Gravar para a timeline ainda é caminho futuro.</p>
-    <div class="vtuber-layout">
-      <div class="vtuber-preview-wrap">
-        <canvas id="vtuber-canvas" width="640" height="640" role="img" aria-label="Prévia transparente da máscara VTuber"></canvas>
-        <div id="vtuber-track-badge" class="vtuber-badge">○ Modo simulado</div>
+    <p class="ref-name"><strong>Áudio/voz:</strong> o Studio ainda <strong>não gera áudio nem voz</strong> da personagem (sem TTS e sem lip-sync automático). Para narradora, forneça/grave o áudio externamente e sincronize na timeline ou no OBS. Protótipo sobre as camadas/partes e âncoras do <strong>Rig 2D</strong>. A prévia é transparente; o quadriculado é só fundo de conferência. Webcam é opcional, local e só liga na janela própria após clique. Keyframes da pose podem ir para a timeline do vídeo sem fechar esta janela.</p>
+    <div class="vtuber-layout vtuber-main-layout">
+      <div class="vtuber-left-column">
+        <div class="vtuber-preview-wrap">
+          <canvas id="vtuber-canvas" width="640" height="640" role="img" aria-label="Prévia transparente da máscara VTuber"></canvas>
+          <div id="vtuber-track-badge" class="vtuber-badge">○ Modo simulado</div>
+        </div>
+        <fieldset>
+          <legend>Tutorial: monte sua própria personagem VTuber</legend>
+          <details id="vtuber-tutorial">
+            <summary>📖 Sua personagem, seu modelo — a Lizandra é só o exemplo do processo</summary>
+            <p class="ref-name">A Lizandra é apenas o exemplo de como o processo funciona. O objetivo deste tutorial é você montar e subir a <strong>sua própria personagem</strong> VTuber, com a sua arte ou imagens geradas por você.</p>
+            <ol class="ref-name">
+              <li><strong>Gere a folha do personagem</strong> (IA gratuita/local ou desenho próprio — nada aqui exige IA paga): peça frente, busto, fundo simples e a mesma personagem em expressões. Prompt de exemplo: <em>“folha de personagem anime, vista frontal de busto, fundo branco simples, mesma personagem em grade de expressões: neutra, alegre piscando, brava, triste, surpresa, entediada, envergonhada, beicinho, piscadinha com língua; cabelo e roupa consistentes, sem texto”</em>. Gere também uma vista com cauda/acessórios se o modelo tiver.</li>
+              <li><strong>Recorte por parte em PNG transparente</strong>, nesta ordem de desenho: asas/acessório de costas, cauda, crista, cabelo de trás, pescoço/ombros (torso estático) e busto em camada separada para o bounce, rosto/base, olhos abertos e fechados, sobrancelhas, boca/expressões, cabelo da frente/franja, acessório e mãos/antebraços. Os itens são combináveis para animação em geral (não só VTuber/narradora): o mesmo modelo serve no preview, OBS, keyframes da timeline e spritesheet/export, sem sistema paralelo. Remova o fundo e confira sobre fundo escuro: sem halo branco.</li>
+              <li><strong>Reconstrua o que fica escondido</strong>: pinte/preencha a pele sob olhos e boca no rosto base e o que está atrás do cabelo/roupa, para não abrir buraco quando a parte mexer. Expressões recortadas da folha entram como sprites alinhados aos olhos/sobrancelhas/boca do rosto base.</li>
+              <li><strong>Importe aqui</strong>: use <strong>➕ Novo (editor livre)</strong> para montar em qualquer ordem ou <strong>🧭 Wizard (guiado)</strong> para seguir etapa por etapa com checklist; suba a frontal de busto e, se tiver, vistas esquerda/direita/cima/baixo para o pseudo-3D simplificado; depois monte olhos, expressões completas (olhos/sobrancelhas/boca), orelhas, cauda, busto, mãos/antebraços, asas/acessório de costas, brincos/colares e itens customizados com rig próprio. Ligue <strong>Franja sempre à frente</strong> se a franja quebrar sobre o rosto/expressão e <strong>Cauda à frente</strong> se a personagem tiver cauda na frente do corpo. Em cada item/parte, <strong>✨ Gerar via IA</strong> cria um rascunho para aceitar, regenerar ou descartar (some se a IA estiver desabilitada). Ligue <strong>Mostrar âncoras/partes</strong> e ajuste posição/escala/rotação/ordem/âncora.</li>
+              <li><strong>Teste a simulação</strong>: cabeça, piscar, olhar, sobrancelhas, boca e sorriso; confira o balanço de física secundária selecionável em cabelo/crista/busto/cauda/acessório/asas/mãos (preset e intensidade na etapa Física). Ajuste <strong>Calibrar neutro</strong>, sensibilidade, suavização e espelho.</li>
+              <li><strong>Salve e use ao vivo</strong>: <strong>💾 Exportar .btmask</strong> guarda configuração e partes; reabra com <strong>📂 Importar .btmask</strong>. Para live, <strong>🟩 Página OBS transparente</strong> como Browser Source e <strong>📷 Rastreamento por webcam</strong> (local, só após clique).</li>
+              <li><strong>Áudio/voz da narradora</strong>: o Studio ainda não gera áudio/voz da personagem — não há TTS nem lip-sync automático. Grave/forneça o áudio externamente e sincronize na timeline do vídeo ou no OBS; a boca segue os parâmetros/keyframes que você animar.</li>
+              <li><strong>Erros comuns</strong>: partes juntas numa imagem só (não animam separadas), fundo branco virando retângulo, expressão desalinhada dos olhos/boca base, buraco ao mover (faltou reconstruir o escondido) e PNG pesado demais (reduza para ~512–1024 px por parte).</li>
+            </ol>
+          </details>
+        </fieldset>
+        <fieldset>
+          <legend>Live</legend>
+          <div class="vtuber-actions">
+            <button type="button" class="mini-btn key-save" id="vtuber-track-open" title="Abre janela isolada; nela você autoriza baixar o módulo MediaPipe e ligar a webcam">📷 Rastreamento por webcam</button>
+            <button type="button" class="mini-btn" id="vtuber-obs-open" title="Abre a página transparente para conferir e usar como Browser Source no OBS">🟩 Página OBS transparente</button>
+          </div>
+          <div class="vtuber-keyframe-box">
+            <strong>Keyframes na timeline do vídeo</strong>
+            <p class="ref-name" id="vtuber-keyframe-info">Projeto de vídeo: — fps.</p>
+            <div class="vtuber-keyframe-fields">
+              <label>Manter pose por (frames) <input id="vtuber-keyframe-hold" type="number" min="1" max="3600" value="12"></label>
+              <label>Interpolar até o próximo em (frames) <input id="vtuber-keyframe-transition" type="number" min="0" max="3600" value="6"></label>
+            </div>
+            <button type="button" class="mini-btn key-save" id="vtuber-keyframe-add" title="Captura a pose atual como keyframe na camada VTuber da timeline, sem fechar esta janela">⏺ Adicionar para keyframe</button>
+            <p class="ref-name">Hold mantém a pose exata; depois os parâmetros interpolam suavemente até o próximo keyframe. Adicionar não fecha esta janela.</p>
+            <div id="vtuber-keyframe-list" aria-label="Keyframes VTuber adicionados"></div>
+          </div>
+          <p class="ref-name">OBS Browser Source: <code>/vtuber-obs.html</code> no mesmo PC/localhost. Só parâmetros e a máscara sincronizam; frames da webcam nunca saem da janela de rastreamento.</p>
+        </fieldset>
+        <p id="vtuber-status" class="ref-name" role="status" aria-live="polite"></p>
       </div>
       <div class="vtuber-controls">
         <fieldset>
           <legend>Simulação (sem webcam)</legend>
+          <label style="display:flex;align-items:center;gap:8px;margin-bottom:8px;font-size:var(--fs-md)">Humor
+            <select id="vtuber-mood-select" aria-label="Selecionar humor / expressão da prévia" style="flex:1">
+              <option value="neutral">😐 Neutra</option>
+              <option value="happy">😄 Alegre</option>
+              <option value="angry">😠 Brava</option>
+              <option value="sad">😢 Triste / preocupada</option>
+              <option value="surprised">😲 Surpresa</option>
+              <option value="bored">😑 Entediada</option>
+              <option value="embarrassed">😳 Envergonhada</option>
+              <option value="pout">😤 Beicinho</option>
+              <option value="wink">😜 Piscadinha / língua</option>
+              <option value="mouthClosed">😶 Boca fechada</option>
+              <option value="mouthOpen">😮 Boca aberta</option>
+            </select>
+          </label>
           <div class="vtuber-sliders">
             <label class="vtuber-slider"><span>Cabeça X <output data-vtuber-param-out="headX">0.00</output></span><input type="range" min="-100" max="100" value="0" data-vtuber-param="headX" aria-label="Cabeça X simulado"></label>
             <label class="vtuber-slider"><span>Cabeça Y <output data-vtuber-param-out="headY">0.00</output></span><input type="range" min="-100" max="100" value="0" data-vtuber-param="headY" aria-label="Cabeça Y simulado"></label>
@@ -2875,20 +2948,45 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
           <label class="vtuber-slider"><span>Suavização</span><input id="vtuber-smoothing" type="range" min="0" max="95" value="55" aria-label="Suavização do movimento"></label>
           <label class="ed-chk"><input id="vtuber-mirror" type="checkbox" checked> Espelhar webcam</label>
           <label class="ed-chk"><input id="vtuber-guides" type="checkbox"> Mostrar âncoras/partes</label>
+          <label class="ed-chk"><input id="vtuber-fringe-front" type="checkbox" checked> Franja sempre à frente do rosto/cabeça</label>
+          <label class="ed-chk"><input id="vtuber-tail-front" type="checkbox"> Cauda à frente do corpo</label>
+          <label class="vtuber-slider"><span>Rotação do personagem (°)</span><input id="vtuber-character-rotation" type="range" min="-360" max="360" value="0"></label>
         </fieldset>
         <fieldset>
           <legend>Desenho sobre a máscara</legend>
+          <div class="vtuber-actions" aria-label="Criar modelo VTuber próprio">
+            <button type="button" class="mini-btn key-save" id="vtuber-new" title="Editor livre: todas as seções abertas, em qualquer ordem, sem checklist">➕ Novo (editor livre)</button>
+            <button type="button" class="mini-btn" id="vtuber-wizard-open" title="Passo a passo guiado: uma etapa por vez, checklist e etapas futuras bloqueadas">🧭 Wizard (guiado)</button>
+          </div>
+          <p class="ref-name"><strong>Novo</strong> é editor livre, com todas as seções abertas. <strong>Wizard</strong> é passo a passo guiado, com checklist e avanço por etapas. Os dados são os mesmos; Lizandra e Coiso continuam só como exemplos.</p>
+          <label>Exemplo
+            <select id="vtuber-example-select" aria-label="Personagem de exemplo da máscara VTuber">
+              <option value="lizandra">Lizandra</option>
+              <option value="lagartixa">Coiso</option>
+              <option value="custom">Modelo próprio</option>
+            </select>
+          </label>
+          <p class="ref-name">Lizandra: arte/personagem do Fausto, recortada em partes PNG animáveis das folhas dele.</p>
           <label>Parte
             <select id="vtuber-part-select" aria-label="Parte da máscara para importar">
+              <option value="backAccessory">Asas / acessório de costas</option>
+              <option value="tail">Cauda</option>
+              <option value="crest">Crista</option>
               <option value="hairBack">Cabelo de trás</option>
+              <option value="earL">Orelha esquerda</option>
+              <option value="earR">Orelha direita</option>
+              <option value="torso">Pescoço / ombros / busto</option>
+              <option value="bust">Busto (física secundária)</option>
               <option value="face">Rosto / base</option>
               <option value="eyeL">Olho esquerdo</option>
               <option value="eyeR">Olho direito</option>
               <option value="browL">Sobrancelha esquerda</option>
               <option value="browR">Sobrancelha direita</option>
               <option value="mouth">Boca</option>
-              <option value="hairFront">Cabelo da frente</option>
+              <option value="hairFront">Cabelo da frente / franja</option>
               <option value="accessory">Acessório</option>
+              <option value="handL">Mão / antebraço esquerdo</option>
+              <option value="handR">Mão / antebraço direito</option>
             </select>
           </label>
           <div class="vtuber-actions">
@@ -2897,20 +2995,328 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
             <button type="button" class="mini-btn" id="vtuber-example">Restaurar exemplo</button>
           </div>
           <div class="vtuber-actions">
-            <button type="button" class="mini-btn" id="vtuber-export" title="Salvar configuração e partes em .btmask v1">💾 Exportar .btmask</button>
+            <button type="button" class="mini-btn" id="vtuber-export" title="Salvar configuração e partes em .btmask v2 (v1 antigo continua abrindo)">💾 Exportar .btmask</button>
             <button type="button" class="mini-btn" id="vtuber-import-pick">📂 Importar .btmask</button><input id="vtuber-import-file" type="file" accept=".btmask,.json,application/json" style="display:none" aria-label="Arquivo .btmask para importar">
           </div>
         </fieldset>
         <fieldset>
-          <legend>Live</legend>
-          <div class="vtuber-actions">
-            <button type="button" class="mini-btn key-save" id="vtuber-track-open" title="Abre janela isolada; nela você autoriza baixar o módulo MediaPipe e ligar a webcam">📷 Rastreamento por webcam</button>
-            <button type="button" class="mini-btn" id="vtuber-obs-open" title="Abre a página transparente para conferir e usar como Browser Source no OBS">🟩 Página OBS transparente</button>
-            <button type="button" class="mini-btn" disabled title="Caminho futuro: gravar parâmetros como keyframes da timeline">⏺ Gravar p/ timeline (futuro)</button>
-          </div>
-          <p class="ref-name">OBS Browser Source: <code>/vtuber-obs.html</code> no mesmo PC/localhost. Só parâmetros e a máscara sincronizam; frames da webcam nunca saem da janela de rastreamento.</p>
+          <legend>Biblioteca de VTubers</legend>
+          <div id="vtuber-library-list"></div>
+          <p class="ref-name">Lizandra e Coiso são padrão do Studio e não podem ser excluídas. Excluir uma VTuber sua remove só o modelo salvo neste navegador; um arquivo .btmask exportado não é apagado.</p>
         </fieldset>
-        <p id="vtuber-status" class="ref-name" role="status" aria-live="polite"></p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Criador VTuber Novo/Wizard: janela separada do modal principal -->
+<div id="vtuber-wizard-overlay" class="overlay" style="display:none;z-index:140" role="dialog" aria-modal="true" aria-labelledby="vtuber-wizard-heading">
+  <div class="modal-box vtuber-wizard-modal">
+    <div class="modal-head">
+      <h2 id="vtuber-wizard-heading">🧭 Wizard VTuber — passo a passo guiado</h2>
+      <button type="button" class="mini-btn" id="vtuber-wizard-close" aria-label="Fechar criador VTuber (mantém o rascunho)">✕ Fechar</button>
+    </div>
+    <p class="ref-name">Fechar mantém o rascunho no autosave local. Concluir salva na biblioteca e volta ao modelo.</p>
+    <div class="vtuber-layout">
+      <div class="vtuber-preview-wrap">
+        <canvas id="vtuber-wizard-canvas" width="640" height="640" role="img" aria-label="Prévia do modelo VTuber em criação"></canvas>
+      </div>
+      <div class="vtuber-controls">
+        <fieldset id="vtuber-wizard" hidden>
+          <legend id="vtuber-wizard-title">Criador de modelo VTuber próprio</legend>
+          <p class="ref-name" id="vtuber-wizard-guide"></p>
+          <ul id="vtuber-creator-checklist" class="vtuber-creator-checklist" aria-label="Checklist do Wizard VTuber"></ul>
+          <div class="vtuber-actions">
+            <button type="button" class="mini-btn" id="vtuber-creator-mode-toggle" title="Troca entre editor livre e Wizard guiado sem perder o rascunho">Alternar modo</button>
+            <button type="button" class="mini-btn" id="vtuber-creator-import-pick" title="Carregar um arquivo .btmask (v2 modelo próprio ou v1 antigo) neste criador, sem fechar a janela" aria-label="Importar arquivo .btmask no criador VTuber">📂 Importar .btmask</button><input id="vtuber-creator-import-file" type="file" accept=".btmask,.json,application/json" style="display:none" aria-label="Arquivo .btmask para importar no criador VTuber">
+            <button type="button" class="mini-btn" id="vtuber-creator-export" title="Salvar o estado atual do rascunho/modelo em arquivo .btmask" aria-label="Exportar rascunho atual como arquivo .btmask">💾 Exportar .btmask</button>
+          </div>
+          <nav class="vtuber-wizard-steps" aria-label="Etapas do criador VTuber">
+            <button type="button" class="mini-btn" data-vtuber-step="0">1 Imagens</button>
+            <button type="button" class="mini-btn" data-vtuber-step="1">2 Rosto</button>
+            <button type="button" class="mini-btn" data-vtuber-step="2">3 Expressões</button>
+            <button type="button" class="mini-btn" data-vtuber-step="3">4 Corpo e acessórios</button>
+            <button type="button" class="mini-btn" data-vtuber-step="4">5 Física</button>
+            <button type="button" class="mini-btn" data-vtuber-step="5">6 Testar/Salvar</button>
+          </nav>
+          <section data-vtuber-panel="0" aria-label="Imagens base">
+            <label>Nome do modelo <input id="vtuber-model-name" type="text" maxlength="80" value="Minha VTuber"></label>
+            <label>Estilo da personagem (referência para Gerar via IA) <input id="vtuber-ai-style" type="text" maxlength="240" placeholder="ex.: garota lagarto, cabelo branco e laranja, crista laranja"></label>
+            <div id="vtuber-view-list" class="vtuber-view-list"></div>
+            <label class="ed-chk"><input id="vtuber-base-visible" type="checkbox" checked> Mostrar imagem-base atrás das partes</label>
+            <label class="vtuber-slider"><span>Opacidade da base</span><input id="vtuber-base-opacity" type="range" min="0" max="100" value="100"></label>
+            <p class="ref-name">Pseudo-3D simplificado: frontal é obrigatória; esquerda/direita/cima/baixo entram por crossfade, parallax e deformação leve conforme virar/inclinar. Sem vistas extras, só a frontal deforma.</p>
+          </section>
+          <section data-vtuber-panel="1" aria-label="Rosto e partes" hidden>
+            <label>Parte
+              <select id="vtuber-wizard-part-select" aria-label="Parte do rosto para montar">
+                <option value="eyeL">Olho esquerdo</option>
+                <option value="eyeR">Olho direito</option>
+                <option value="browL">Sobrancelha esquerda</option>
+                <option value="browR">Sobrancelha direita</option>
+                <option value="mouth">Boca</option>
+                <option value="face">Rosto / base</option>
+                <option value="hairFront">Cabelo da frente</option>
+                <option value="hairBack">Cabelo de trás</option>
+                <option value="crest">Crista</option>
+                <option value="earL">Orelha esquerda</option>
+                <option value="earR">Orelha direita</option>
+                <option value="torso">Pescoço / ombros / busto</option>
+                <option value="bust">Busto (física secundária)</option>
+                <option value="tail">Cauda</option>
+                <option value="accessory">Acessório</option>
+                <option value="backAccessory">Asas / acessório de costas</option>
+                <option value="handL">Mão / antebraço esquerdo</option>
+                <option value="handR">Mão / antebraço direito</option>
+              </select>
+            </label>
+            <div class="vtuber-actions">
+              <button type="button" class="mini-btn" id="vtuber-part-from-front">✂ Recortar parte da frontal</button>
+              <button type="button" class="mini-btn vtuber-ai-btn" data-ai-target="part:selected" data-ai-label="Parte selecionada">✨ Gerar via IA</button>
+              <button type="button" class="mini-btn" id="vtuber-part-clear">Remover parte</button>
+            </div>
+            <label class="ed-chk"><input id="vtuber-part-visible" type="checkbox" checked> Parte visível</label>
+            <div class="vtuber-sliders">
+              <label class="vtuber-slider"><span>Posição X</span><input id="vtuber-part-x" type="range" min="-320" max="320" value="0"></label>
+              <label class="vtuber-slider"><span>Posição Y</span><input id="vtuber-part-y" type="range" min="-320" max="320" value="0"></label>
+              <label class="vtuber-slider"><span>Escala</span><input id="vtuber-part-scale" type="range" min="10" max="300" value="100"></label>
+              <label class="vtuber-slider"><span>Rotação</span><input id="vtuber-part-rot" type="range" min="-360" max="360" value="0"></label>
+              <label class="vtuber-slider"><span>Ordem (z)</span><input id="vtuber-part-z" type="range" min="-20" max="50" value="0"></label>
+              <label class="vtuber-slider"><span>Âncora X</span><input id="vtuber-part-anchor-x" type="range" min="0" max="100" value="50"></label>
+              <label class="vtuber-slider"><span>Âncora Y</span><input id="vtuber-part-anchor-y" type="range" min="0" max="100" value="50"></label>
+            </div>
+          </section>
+          <section data-vtuber-panel="2" aria-label="Expressões" hidden>
+            <p class="ref-name">Pré-lista de expressões pronta: clique para preencher cada uma (olhos, sobrancelhas e boca) ou remover a que não usar.</p>
+            <div id="vtuber-expression-list" class="vtuber-expr-list" aria-label="Pré-lista de expressões"></div>
+            <label>Expressão
+              <select id="vtuber-expression-select"></select>
+            </label>
+            <p class="ref-name">Cada expressão controla o rosto inteiro: <strong>olho esquerdo, olho direito, sobrancelhas e boca</strong> mudam juntos. Envie imagem por componente, recorte da frontal ou gere via IA.</p>
+            <div class="vtuber-expr-grid">
+              <div class="vtuber-expr-card">
+                <strong>Olho esquerdo</strong>
+                <div class="ref-name" data-expr-comp-status="eyeL">Sem imagem ainda.</div>
+                <div class="vtuber-actions">
+                  <button type="button" class="mini-btn" data-expr-comp-pick="eyeL">📂 Imagem</button>
+                  <input type="file" accept="image/png,image/jpeg,image/webp" style="display:none" data-expr-comp-file="eyeL" aria-label="Imagem de Olho esquerdo da expressão">
+                  <button type="button" class="mini-btn" data-expr-comp-front="eyeL">✂ Recortar da frontal</button>
+                  <button type="button" class="mini-btn vtuber-ai-btn" data-ai-target="expr:eyeL" data-ai-label="Olho esquerdo da expressão">✨ Gerar via IA</button>
+                  <button type="button" class="mini-btn" data-expr-comp-clear="eyeL">Remover</button>
+                </div>
+              </div>
+              <div class="vtuber-expr-card">
+                <strong>Olho direito</strong>
+                <div class="ref-name" data-expr-comp-status="eyeR">Sem imagem ainda.</div>
+                <div class="vtuber-actions">
+                  <button type="button" class="mini-btn" data-expr-comp-pick="eyeR">📂 Imagem</button>
+                  <input type="file" accept="image/png,image/jpeg,image/webp" style="display:none" data-expr-comp-file="eyeR" aria-label="Imagem de Olho direito da expressão">
+                  <button type="button" class="mini-btn" data-expr-comp-front="eyeR">✂ Recortar da frontal</button>
+                  <button type="button" class="mini-btn vtuber-ai-btn" data-ai-target="expr:eyeR" data-ai-label="Olho direito da expressão">✨ Gerar via IA</button>
+                  <button type="button" class="mini-btn" data-expr-comp-clear="eyeR">Remover</button>
+                </div>
+              </div>
+              <div class="vtuber-expr-card">
+                <strong>Sobrancelhas</strong>
+                <div class="ref-name" data-expr-comp-status="brows">Sem imagem ainda.</div>
+                <div class="vtuber-actions">
+                  <button type="button" class="mini-btn" data-expr-comp-pick="brows">📂 Imagem</button>
+                  <input type="file" accept="image/png,image/jpeg,image/webp" style="display:none" data-expr-comp-file="brows" aria-label="Imagem de Sobrancelhas da expressão">
+                  <button type="button" class="mini-btn" data-expr-comp-front="brows">✂ Recortar da frontal</button>
+                  <button type="button" class="mini-btn vtuber-ai-btn" data-ai-target="expr:brows" data-ai-label="Sobrancelhas da expressão">✨ Gerar via IA</button>
+                  <button type="button" class="mini-btn" data-expr-comp-clear="brows">Remover</button>
+                </div>
+              </div>
+              <div class="vtuber-expr-card">
+                <strong>Boca</strong>
+                <div class="ref-name" data-expr-comp-status="mouth">Sem imagem ainda.</div>
+                <div class="vtuber-actions">
+                  <button type="button" class="mini-btn" data-expr-comp-pick="mouth">📂 Imagem</button>
+                  <input type="file" accept="image/png,image/jpeg,image/webp" style="display:none" data-expr-comp-file="mouth" aria-label="Imagem de Boca da expressão">
+                  <button type="button" class="mini-btn" data-expr-comp-front="mouth">✂ Recortar da frontal</button>
+                  <button type="button" class="mini-btn vtuber-ai-btn" data-ai-target="expr:mouth" data-ai-label="Boca da expressão">✨ Gerar via IA</button>
+                  <button type="button" class="mini-btn" data-expr-comp-clear="mouth">Remover</button>
+                </div>
+              </div>
+            </div>
+            <div class="vtuber-actions">
+              <button type="button" class="mini-btn" data-eye-closed-pick="eyeL">👁 Olho esquerdo fechado (piscar)</button>
+              <input type="file" accept="image/png,image/jpeg,image/webp" style="display:none" data-eye-closed-file="eyeL" aria-label="Imagem do olho esquerdo fechado">
+              <button type="button" class="mini-btn" data-eye-closed-pick="eyeR">👁 Olho direito fechado (piscar)</button>
+              <input type="file" accept="image/png,image/jpeg,image/webp" style="display:none" data-eye-closed-file="eyeR" aria-label="Imagem do olho direito fechado">
+            </div>
+            <p class="ref-name">Olhos fechados opcionais: ao piscar, o olho troca para essa imagem sem esmaecer nem achatar. Sem ela, o olho aberto só some no piscar. Separe também <strong>pescoço/ombros (torso estático)</strong> de <strong>busto</strong>: o bounce mexe só na camada do busto.</p>
+            <label>Folha de expressões (grade 3×3)
+              <input id="vtuber-expression-sheet" type="file" accept="image/png,image/jpeg,image/webp">
+            </label>
+            <p class="ref-name">A folha 3×3 mapeia cada célula para olhos, sobrancelhas e boca de neutra, alegre, brava, triste, surpresa, entediada, envergonhada, beicinho e piscadinha. Boca fechada/aberta podem ser imagens próprias nos componentes.</p>
+            <div class="vtuber-actions">
+              <button type="button" class="mini-btn" id="vtuber-expression-clear">Remover expressão inteira</button>
+            </div>
+            <div id="vtuber-expression-status" class="ref-name" role="status"></div>
+          </section>
+          <section data-vtuber-panel="3" aria-label="Corpo e acessórios" hidden>
+            <input type="file" id="vtuber-body-part-file" accept="image/png,image/jpeg,image/webp" style="display:none" aria-label="Arquivo de imagem da parte do corpo">
+            <div class="vtuber-body-section">
+              <h3>Cauda</h3>
+              <div id="vtuber-tail-status" class="ref-name" role="status"></div>
+              <label class="ed-chk"><input id="vtuber-tail-enabled" type="checkbox" checked> Cauda opcional visível</label>
+              <label class="ed-chk"><input id="vtuber-creator-tail-front" type="checkbox"> Cauda à frente do corpo</label>
+              <label class="ed-chk"><input id="vtuber-creator-fringe-front" type="checkbox" checked> Franja sempre à frente do rosto/cabeça</label>
+              <label class="vtuber-slider"><span>Rotação do personagem inteiro (°)</span><input id="vtuber-creator-character-rotation" type="range" min="-360" max="360" value="0"></label>
+              <p class="ref-name">Rotação de cada parte/item vai até 360° nos controles da parte; a do personagem gira o quadro inteiro sem distorcer, no preview, OBS, keyframes e spritesheet/export.</p>
+              <div class="vtuber-actions">
+                <button type="button" class="mini-btn" data-vtuber-add-part="tail">➕ Adicionar imagem da cauda</button>
+                <button type="button" class="mini-btn vtuber-ai-btn" data-ai-target="part:tail" data-ai-label="Cauda">✨ Gerar via IA</button>
+              </div>
+            </div>
+            <div class="vtuber-body-section">
+              <h3>Orelhas</h3>
+              <div id="vtuber-ears-status" class="ref-name" role="status"></div>
+              <div class="vtuber-actions">
+                <button type="button" class="mini-btn" data-vtuber-add-part="earL">➕ Orelha esquerda</button>
+                <button type="button" class="mini-btn" data-vtuber-add-part="earR">➕ Orelha direita</button>
+                <button type="button" class="mini-btn vtuber-ai-btn" data-ai-target="part:earL" data-ai-label="Orelha esquerda">✨ Gerar via IA</button>
+              </div>
+              <div class="vtuber-sliders">
+                <label>Posição das orelhas
+                  <select id="vtuber-ear-position"><option value="top">Acima da cabeça</option><option value="side">Laterais</option><option value="low">Abaixo / caídas</option></select>
+                </label>
+                <label>Rig idle das orelhas
+                  <select id="vtuber-ear-idle"><option value="off">Desligado</option><option value="dog">Cachorro</option><option value="cat">Gato</option><option value="horse">Cavalo</option></select>
+                </label>
+              </div>
+              <label class="vtuber-slider"><span>Intensidade do twitch</span><input id="vtuber-ear-intensity" type="range" min="0" max="200" value="60"></label>
+            </div>
+            <div class="vtuber-body-section">
+              <h3>Busto</h3>
+              <div id="vtuber-bust-status" class="ref-name" role="status"></div>
+              <div class="vtuber-actions">
+                <button type="button" class="mini-btn" data-vtuber-add-part="bust">➕ Adicionar imagem do busto</button>
+                <button type="button" class="mini-btn vtuber-ai-btn" data-ai-target="part:bust" data-ai-label="Busto">✨ Gerar via IA</button>
+              </div>
+              <p class="ref-name">Preset e intensidade da física secundária do busto ficam na etapa 5 Física.</p>
+            </div>
+            <div class="vtuber-body-section">
+              <h3>Mãos / antebraços</h3>
+              <div id="vtuber-hands-status" class="ref-name" role="status"></div>
+              <div class="vtuber-actions">
+                <button type="button" class="mini-btn" data-vtuber-add-part="handL">➕ Mão esquerda</button>
+                <button type="button" class="mini-btn" data-vtuber-add-part="handR">➕ Mão direita</button>
+                <button type="button" class="mini-btn vtuber-ai-btn" data-ai-target="part:handL" data-ai-label="Mão / antebraço esquerdo">✨ Gerar via IA</button>
+                <button type="button" class="mini-btn vtuber-ai-btn" data-ai-target="part:handR" data-ai-label="Mão / antebraço direito">✨ Gerar via IA</button>
+              </div>
+              <p class="ref-name">À frente do corpo, com âncora própria; preset/intensidade de física na etapa 5. Posição/escala/ordem na etapa 2 Rosto e partes.</p>
+            </div>
+            <div class="vtuber-body-section">
+              <h3>Asas / acessório de costas</h3>
+              <div id="vtuber-back-status" class="ref-name" role="status"></div>
+              <div class="vtuber-actions">
+                <button type="button" class="mini-btn" data-vtuber-add-part="backAccessory">➕ Adicionar asas / acessório de costas</button>
+                <button type="button" class="mini-btn vtuber-ai-btn" data-ai-target="part:backAccessory" data-ai-label="Asas / acessório de costas">✨ Gerar via IA</button>
+              </div>
+              <p class="ref-name">Atrás do corpo: asas, tentáculos, pernas de aranha etc. Física selecionável na etapa 5.</p>
+            </div>
+            <div class="vtuber-body-section">
+              <h3>Brincos</h3>
+              <div id="vtuber-earrings-status" class="ref-name" role="status"></div>
+              <div class="vtuber-actions">
+                <button type="button" class="mini-btn" data-vtuber-add-item-kind="earring">➕ Adicionar brinco</button>
+                <button type="button" class="mini-btn vtuber-ai-btn" data-ai-target="item:earring" data-ai-label="Brinco">✨ Gerar via IA</button>
+              </div>
+            </div>
+            <div class="vtuber-body-section">
+              <h3>Colares</h3>
+              <div id="vtuber-necklaces-status" class="ref-name" role="status"></div>
+              <div class="vtuber-actions">
+                <button type="button" class="mini-btn" data-vtuber-add-item-kind="necklace">➕ Adicionar colar</button>
+                <button type="button" class="mini-btn vtuber-ai-btn" data-ai-target="item:necklace" data-ai-label="Colar">✨ Gerar via IA</button>
+              </div>
+            </div>
+            <div class="vtuber-body-section">
+              <h3>Itens customizados</h3>
+              <div id="vtuber-item-list"></div>
+              <div class="vtuber-actions">
+                <button type="button" class="mini-btn" id="vtuber-item-pick">➕ Item por imagem</button>
+                <input id="vtuber-item-file" type="file" accept="image/png,image/jpeg,image/webp" style="display:none">
+                <button type="button" class="mini-btn vtuber-ai-btn" data-ai-target="item:custom" data-ai-label="Item customizado">✨ Gerar via IA</button>
+                <button type="button" class="mini-btn" id="vtuber-item-duplicate">Duplicar item</button>
+                <button type="button" class="mini-btn" id="vtuber-item-remove">Remover item</button>
+              </div>
+              <label>Item <select id="vtuber-item-select"></select></label>
+              <label>Nome <input id="vtuber-item-name" type="text" maxlength="80"></label>
+              <label>Comportamento de rig
+                <select id="vtuber-item-behavior">
+                  <option value="head">Fixo na cabeça</option><option value="body">Fixo no corpo</option>
+                  <option value="physics">Física secundária</option><option value="idle">Balanço idle</option>
+                  <option value="twitch">Twitch ocasional</option><option value="gaze">Seguir olhar</option>
+                  <option value="mouth">Seguir boca</option>
+                </select>
+              </label>
+              <label class="ed-chk"><input id="vtuber-item-visible" type="checkbox" checked> Item visível</label>
+              <div class="vtuber-sliders">
+                <label class="vtuber-slider"><span>Posição X</span><input id="vtuber-item-x" type="range" min="0" max="640" value="320"></label>
+                <label class="vtuber-slider"><span>Posição Y</span><input id="vtuber-item-y" type="range" min="0" max="640" value="300"></label>
+                <label class="vtuber-slider"><span>Escala</span><input id="vtuber-item-scale" type="range" min="10" max="300" value="100"></label>
+                <label class="vtuber-slider"><span>Rotação</span><input id="vtuber-item-rot" type="range" min="-360" max="360" value="0"></label>
+                <label class="vtuber-slider"><span>Ordem (z)</span><input id="vtuber-item-z" type="range" min="-20" max="80" value="20"></label>
+                <label class="vtuber-slider"><span>Intensidade</span><input id="vtuber-item-intensity" type="range" min="0" max="250" value="100"></label>
+              </div>
+            </div>
+          </section>
+          <section data-vtuber-panel="4" aria-label="Física" hidden>
+            <label>Busto — preset de física secundária
+              <select id="vtuber-bust-preset"><option value="off">Desligado</option><option value="discreto">Discreto</option><option value="cartoon">Cartoon</option><option value="exagerado">Exagerado</option></select>
+            </label>
+            <label class="vtuber-slider"><span>Intensidade do busto</span><input id="vtuber-bust-intensity" type="range" min="0" max="250" value="100"></label>
+            <label>Cauda — preset de física secundária
+              <select id="vtuber-physics-tail-preset"><option value="off">Desligado</option><option value="discreto">Discreto</option><option value="cartoon">Cartoon</option><option value="exagerado">Exagerado</option></select>
+            </label>
+            <label class="vtuber-slider"><span>Intensidade — Cauda</span><input id="vtuber-physics-tail-intensity" type="range" min="0" max="250" value="100"></label>
+            <label>Acessório — preset de física secundária
+              <select id="vtuber-physics-accessory-preset"><option value="off">Desligado</option><option value="discreto">Discreto</option><option value="cartoon">Cartoon</option><option value="exagerado">Exagerado</option></select>
+            </label>
+            <label class="vtuber-slider"><span>Intensidade — Acessório</span><input id="vtuber-physics-accessory-intensity" type="range" min="0" max="250" value="100"></label>
+            <label>Asas / acessório de costas — preset de física secundária
+              <select id="vtuber-physics-backAccessory-preset"><option value="off">Desligado</option><option value="discreto">Discreto</option><option value="cartoon">Cartoon</option><option value="exagerado">Exagerado</option></select>
+            </label>
+            <label class="vtuber-slider"><span>Intensidade — Asas / acessório de costas</span><input id="vtuber-physics-backAccessory-intensity" type="range" min="0" max="250" value="100"></label>
+            <label>Mão / antebraço esquerdo — preset de física secundária
+              <select id="vtuber-physics-handL-preset"><option value="off">Desligado</option><option value="discreto">Discreto</option><option value="cartoon">Cartoon</option><option value="exagerado">Exagerado</option></select>
+            </label>
+            <label class="vtuber-slider"><span>Intensidade — Mão / antebraço esquerdo</span><input id="vtuber-physics-handL-intensity" type="range" min="0" max="250" value="100"></label>
+            <label>Mão / antebraço direito — preset de física secundária
+              <select id="vtuber-physics-handR-preset"><option value="off">Desligado</option><option value="discreto">Discreto</option><option value="cartoon">Cartoon</option><option value="exagerado">Exagerado</option></select>
+            </label>
+            <label class="vtuber-slider"><span>Intensidade — Mão / antebraço direito</span><input id="vtuber-physics-handR-intensity" type="range" min="0" max="250" value="100"></label>
+            <p class="ref-name">Física selecionável por item combinável: busto, cauda, acessório, asas/costas e mãos têm preset e intensidade próprios, salvos no .btmask. Cabelo/crista e itens com comportamento “Física secundária” balançam com os presets existentes; orelhas podem usar idle animal na etapa anterior. Combinações valem igual no preview, OBS, keyframes da timeline e spritesheet/export.</p>
+          </section>
+          <section data-vtuber-panel="5" aria-label="Testar e salvar" hidden>
+            <div id="vtuber-wizard-summary" class="ref-name" role="status"></div>
+            <p class="ref-name">Teste nos sliders de simulação, exporte o .btmask v2, reabra importando e confira OBS/webcam. Arquivos antigos v1 continuam abrindo.</p>
+            <div class="vtuber-actions">
+              <button type="button" class="mini-btn" id="vtuber-wizard-import-pick" title="Carregar um arquivo .btmask sem fechar o criador" aria-label="Importar arquivo .btmask na etapa Testar e salvar">📂 Importar .btmask</button>
+              <button type="button" class="mini-btn" id="vtuber-wizard-export">💾 Exportar .btmask</button>
+              <button type="button" class="mini-btn" id="vtuber-wizard-finish">Concluir</button>
+            </div>
+          </section>
+          <div id="vtuber-ai-draft" class="vtuber-ai-draft" hidden>
+            <strong>Rascunho via IA</strong>
+            <p class="ref-name" id="vtuber-ai-draft-label" role="status"></p>
+            <img id="vtuber-ai-draft-img" alt="Prévia do asset gerado via IA">
+            <div class="vtuber-actions">
+              <button type="button" class="mini-btn key-save" id="vtuber-ai-accept">Aceitar</button>
+              <button type="button" class="mini-btn" id="vtuber-ai-regenerate">Regenerar</button>
+              <button type="button" class="mini-btn" id="vtuber-ai-discard">Descartar</button>
+            </div>
+          </div>
+          <p id="vtuber-wizard-status" class="ref-name" role="status" aria-live="polite"></p>
+          <div class="vtuber-actions">
+            <button type="button" class="mini-btn" id="vtuber-wizard-back">← Voltar</button>
+            <button type="button" class="mini-btn key-save" id="vtuber-wizard-next">Avançar →</button>
+            <button type="button" class="mini-btn key-save" id="vtuber-creator-save" hidden>Salvar modelo</button>
+          </div>
+        </fieldset>
       </div>
     </div>
   </div>
@@ -2935,6 +3341,7 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
 <script src="/ui/project_ide.js"></script>
 <script src="/ui/project_transfer.js"></script>
 <script src="/ui/video_rig2d.js"></script>
+<script src="/ui/lizandra_png.js"></script>
 <script src="/ui/vtuber_mask.js"></script>
 <script src="/ui/video_morph.js"></script>
 <script src="/ui/video_studio.js"></script>

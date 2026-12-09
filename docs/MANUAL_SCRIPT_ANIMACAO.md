@@ -87,3 +87,13 @@ superior** do painel, para cima (aumenta) ou para baixo (diminui).
 
 Print pendente: `56-timeline-redimensionar.png` (alça na borda superior,
 painel mais alto e painel recolhido).
+
+
+
+## Menu de contexto da camada
+
+Na timeline, o botão direito no nome ou nas células da camada abre
+**Renomear camada** e, se a camada for de texto, **Editar texto** no mesmo
+editor usado pelo palco. O duplo clique no nome continua renomeando. Com o
+foco no nome da camada, **Shift+F10** abre o menu pelo teclado; as setas
+navegam e **Esc** fecha.

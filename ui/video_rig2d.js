@@ -59,6 +59,17 @@
         { id: 'tip', name: 'Ponta', parent: 'seg3', len: 36, angle: 15, ikEnd: true },
       ],
     },
+    secondary_demo: {
+      label: 'Física secundária — orelha e cauda (exemplo)',
+      desc: 'Exemplo sem asset externo: orelha e cauda com Física secundária ligada para testar presets, scrub e exportação.',
+      bones: [
+        { id: 'root', name: 'Centro (Raiz)', parent: null, len: 0, angle: 0, isRoot: true },
+        { id: 'body', name: 'Corpo', parent: 'root', len: 72, angle: -90 },
+        { id: 'ear', name: 'Orelha', parent: 'body', len: 46, angle: -38, physics: { enabled: true, preset: 'cartoon' } },
+        { id: 'tail', name: 'Cauda', parent: 'root', len: 64, angle: 145, physics: { enabled: true, preset: 'discreto' } },
+        { id: 'tail_tip', name: 'Ponta da cauda', parent: 'tail', len: 42, angle: 18, ikEnd: true, physics: { enabled: true, preset: 'cartoon' } },
+      ],
+    },
     articulated_bus: {
       label: '🚌 Ônibus Articulado (c/ Sanfona)',
       desc: 'Dois módulos ligados por sanfona flexível de 3 elos (vista superior).',
@@ -151,6 +162,7 @@
       isHead: !!b.isHead,
       isSpring: !!b.isSpring,
       ikEnd: !!b.ikEnd,
+      physics: normalizeSecondaryPhysics(b.physics),
       part: null, // { dataUrl, w, h, scale, offsetX, offsetY }
       meshBind: null, // Reservado para futuro RigMesh (vértices + pesos por osso)
     }));
@@ -198,6 +210,144 @@
       rootY: a.rootY + (b.rootY - a.rootY) * t,
       angles,
     };
+  }
+
+
+  // Física secundária/soft-body genérica: mola angular determinística por osso.
+  // Serve para qualquer parte mole ou pendente (cabelo, roupa, orelha, cauda,
+  // mochila etc.). A simulação é função pura da sequência de poses base, do
+  // fps e dos parâmetros: preview, scrub, loop e exportação calculam igual,
+  // sem relógio real e sem depender da ordem em que os quadros foram vistos.
+  const SECONDARY_PHYSICS_PRESETS = {
+    discreto: { label: 'Discreto', stiffness: 72, damping: 78, gravity: 18, amplitude: 8 },
+    cartoon: { label: 'Cartoon', stiffness: 42, damping: 38, gravity: 35, amplitude: 22 },
+    exagerado: { label: 'Exagerado', stiffness: 24, damping: 18, gravity: 55, amplitude: 42 },
+  };
+
+  function _clampNum(v, min, max, fallback) {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(min, Math.min(max, n));
+  }
+
+  function normalizeSecondaryPhysics(input) {
+    if (!input || typeof input !== 'object') return null;
+    const presetKey = SECONDARY_PHYSICS_PRESETS[input.preset] ? input.preset : 'cartoon';
+    const preset = SECONDARY_PHYSICS_PRESETS[presetKey];
+    const hasCustom = ['stiffness', 'damping', 'gravity', 'amplitude'].some(k => input[k] != null);
+    return {
+      enabled: !!input.enabled,
+      preset: hasCustom && input.preset === 'personalizado' ? 'personalizado' : presetKey,
+      stiffness: _clampNum(input.stiffness, 0, 100, preset.stiffness),
+      damping: _clampNum(input.damping, 0, 100, preset.damping),
+      gravity: _clampNum(input.gravity, -100, 100, preset.gravity),
+      amplitude: _clampNum(input.amplitude, 0, 60, preset.amplitude),
+    };
+  }
+
+  function secondaryPhysicsPreset(key) {
+    const presetKey = SECONDARY_PHYSICS_PRESETS[key] ? key : 'cartoon';
+    return { enabled: true, preset: presetKey, ...SECONDARY_PHYSICS_PRESETS[presetKey] };
+  }
+
+  function hasSecondaryPhysics(rig) {
+    return !!(rig && Array.isArray(rig.bones) && rig.bones.some(b =>
+      b && !b.isRoot && (b.len || 0) > 0 && b.physics && b.physics.enabled));
+  }
+
+  function normalizeRigPhysics(rig) {
+    if (!rig || !Array.isArray(rig.bones)) return rig;
+    rig.bones.forEach(b => { if (b) b.physics = normalizeSecondaryPhysics(b.physics); });
+    return rig;
+  }
+
+  function _clonePose(pose, rig) {
+    const base = pose || createDefaultPose(rig);
+    return {
+      rootX: base.rootX != null ? base.rootX : 400,
+      rootY: base.rootY != null ? base.rootY : 310,
+      angles: { ...(base.angles || {}) },
+    };
+  }
+
+  // Simula a sequência inteira a partir do quadro 1 e devolve uma pose nova
+  // por quadro (bake determinístico). Não altera rig nem poses de entrada.
+  function simulateSecondaryPhysics(rig, poses, fps) {
+    const seq = Array.isArray(poses) ? poses : [];
+    const out = seq.map(p => _clonePose(p, rig));
+    if (!rig || !Array.isArray(rig.bones) || !seq.length || !hasSecondaryPhysics(rig)) return out;
+    const safeFps = _clampNum(fps, 1, 60, 12);
+    const substeps = 4;
+    const dt = 1 / (safeFps * substeps);
+    const states = {};
+    const prevAnchor = {};
+    const prevPrevAnchor = {};
+    const prevWorldAngle = {};
+    const prevPrevWorldAngle = {};
+
+    seq.forEach((basePose, frameIdx) => {
+      const pose = out[frameIdx];
+      const world = computeWorldPose(rig, _clonePose(basePose, rig));
+      rig.bones.forEach(bone => {
+        if (!bone || bone.isRoot || (bone.len || 0) <= 0) return;
+        const cfg = normalizeSecondaryPhysics(bone.physics);
+        if (!cfg || !cfg.enabled || cfg.amplitude <= 0) return;
+        const wb = world[bone.id];
+        if (!wb) return;
+        if (!states[bone.id]) states[bone.id] = { x: 0, v: 0 };
+        const st = states[bone.id];
+
+        // Aceleração da âncora e do ângulo base entre quadros (diferença
+        // finita determinística). No primeiro quadro não há histórico.
+        let force = 0;
+        const anchor = { x: wb.x1, y: wb.y1 };
+        if (prevAnchor[bone.id] && prevPrevAnchor[bone.id]) {
+          const ax = (anchor.x - 2 * prevAnchor[bone.id].x + prevPrevAnchor[bone.id].x) * safeFps * safeFps;
+          const ay = (anchor.y - 2 * prevAnchor[bone.id].y + prevPrevAnchor[bone.id].y) * safeFps * safeFps;
+          const rad = wb.worldAngle * DEG2RAD;
+          const tangentX = -Math.sin(rad);
+          const tangentY = Math.cos(rad);
+          const tangential = ax * tangentX + ay * tangentY;
+          force += -(tangential / Math.max(24, bone.len || 24)) * RAD2DEG * 1.6;
+        }
+        if (prevWorldAngle[bone.id] != null && prevPrevWorldAngle[bone.id] != null) {
+          const d1 = normAngle(wb.worldAngle - prevWorldAngle[bone.id]);
+          const d0 = normAngle(prevWorldAngle[bone.id] - prevPrevWorldAngle[bone.id]);
+          force += -((d1 - d0) * safeFps * safeFps) * 0.8;
+        }
+        // Gravidade: tendência discreta de cair em direção a "para baixo"
+        // (90°), limitada pela amplitude. Gravidade negativa inverte.
+        const sag = Math.max(-cfg.amplitude, Math.min(cfg.amplitude, normAngle(90 - wb.worldAngle)));
+        const gravityTarget = sag * (cfg.gravity / 100) * 0.7;
+
+        const omega = 2 + (cfg.stiffness / 100) * 26; // 2..28 rad/s
+        const zeta = 0.05 + (cfg.damping / 100) * 1.35; // subamortecido..sobreamortecido
+        const k = omega * omega;
+        const c = 2 * zeta * omega;
+        const forceScale = 0.35 + cfg.amplitude / 30;
+        for (let i = 0; i < substeps; i++) {
+          const accel = -k * (st.x - gravityTarget) - c * st.v + force * forceScale;
+          st.v += accel * dt;
+          st.v = Math.max(-720, Math.min(720, st.v));
+          st.x += st.v * dt;
+          if (st.x > cfg.amplitude) { st.x = cfg.amplitude; if (st.v > 0) st.v = 0; }
+          if (st.x < -cfg.amplitude) { st.x = -cfg.amplitude; if (st.v < 0) st.v = 0; }
+          if (!Number.isFinite(st.x) || !Number.isFinite(st.v)) { st.x = 0; st.v = 0; }
+        }
+        const baseAngle = (pose.angles[bone.id] != null) ? pose.angles[bone.id] : (bone.angle || 0);
+        pose.angles[bone.id] = baseAngle + st.x;
+        prevPrevAnchor[bone.id] = prevAnchor[bone.id] || null;
+        prevAnchor[bone.id] = anchor;
+        prevPrevWorldAngle[bone.id] = prevWorldAngle[bone.id] != null ? prevWorldAngle[bone.id] : null;
+        prevWorldAngle[bone.id] = wb.worldAngle;
+      });
+    });
+    return out;
+  }
+
+  // Bake = mesma função pura, quadro a quadro; exportação e preview iguais.
+  function bakeSecondaryPhysics(rig, poses, fps) {
+    return simulateSecondaryPhysics(rig, poses, fps);
   }
 
   // Forward Kinematics: retorna mapa { [boneId]: { x1, y1, x2, y2, worldAngle, bone } }
@@ -320,6 +470,7 @@
     if (!rig || !rig.enabled) return;
     const options = opts || {};
     const world = computeWorldPose(rig, pose);
+    const handleWorld = options.handlePose ? computeWorldPose(rig, options.handlePose) : world;
     const st = rig.style || {};
     const stickColor = st.stickColor || '#111111';
     const stickW = Math.max(1, st.stickWidth || 5);
@@ -399,7 +550,7 @@
     // 2. Wireframe de juntas (somente durante edição, oculto no play/export)
     if (showHandles) {
       rig.bones.forEach(bone => {
-        const wb = world[bone.id];
+        const wb = handleWorld[bone.id];
         if (!wb) return;
         const isSel = selectedId === bone.id;
         if (bone.len > 0) {
@@ -716,6 +867,65 @@ Traseira 78 0 ik</textarea>
       if (clr) clr.onclick = () => { b.part = null; b._btpicLayerId = ''; if (_wizOpenPartEditId === b.id) _wizOpenPartEditId = null; renderWizardBones(); renderBtpicWizardBox(); livePreviewRig(); };
       wrap.appendChild(row);
 
+      // Física secundária por osso/parte (nome genérico, qualquer parte mole).
+      {
+        const phys = normalizeSecondaryPhysics(b.physics) || { enabled: false, preset: 'cartoon', ...SECONDARY_PHYSICS_PRESETS.cartoon };
+        b.physics = phys;
+        const boxPhys = document.createElement('div');
+        boxPhys.className = 'rig-secondary-physics';
+        boxPhys.style.cssText = 'display:flex;flex-direction:column;gap:5px;padding:6px;background:rgba(0,0,0,0.22);border-radius:5px;font-size:10.5px';
+        const presetOpts = Object.entries(SECONDARY_PHYSICS_PRESETS)
+          .map(([k, v]) => `<option value="${k}" ${phys.preset === k ? 'selected' : ''}>${v.label}</option>`).join('') +
+          `<option value="personalizado" ${phys.preset === 'personalizado' ? 'selected' : ''}>Personalizado</option>`;
+        const slider = (key, label, min, max, title) => `
+          <label title="${title}" style="display:grid;grid-template-columns:78px 1fr 30px;align-items:center;gap:5px">
+            <span>${label}</span>
+            <input type="range" min="${min}" max="${max}" step="1" value="${Math.round(phys[key])}" data-phys="${key}" aria-label="${label} da física secundária de ${b.name}" ${phys.enabled ? '' : 'disabled'}>
+            <output data-phys-out="${key}">${Math.round(phys[key])}</output>
+          </label>`;
+        boxPhys.innerHTML = `
+          <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
+            <label style="display:flex;align-items:center;gap:4px;font-weight:700" title="Mola determinística para partes moles ou pendentes: cabelo, roupa, orelha, cauda, mochila etc.">
+              <input type="checkbox" data-phys-enabled ${phys.enabled ? 'checked' : ''}> Física secundária
+            </label>
+            <label>Preset
+              <select data-phys-preset aria-label="Preset de física secundária de ${b.name}" ${phys.enabled ? '' : 'disabled'}>${presetOpts}</select>
+            </label>
+          </div>
+          ${slider('stiffness', 'Rigidez', 0, 100, 'Maior = volta mais rápido à pose base')}
+          ${slider('damping', 'Amortecimento', 0, 100, 'Maior = balança menos tempo')}
+          ${slider('gravity', 'Gravidade', -100, 100, 'Tendência de cair para baixo; negativo inverte')}
+          ${slider('amplitude', 'Amplitude °', 0, 60, 'Limite máximo do desvio em graus')}
+          <div style="opacity:0.82">Determinística por quadro/fps: preview, scrub e exportação iguais. Anime a pose base com keyframes/Tween para ver o balanço.</div>`;
+        const enabledEl = boxPhys.querySelector('[data-phys-enabled]');
+        enabledEl.onchange = () => {
+          b.physics = normalizeSecondaryPhysics({ ...phys, enabled: !!enabledEl.checked });
+          renderWizardBones();
+          livePreviewRig();
+        };
+        const presetEl = boxPhys.querySelector('[data-phys-preset]');
+        presetEl.onchange = () => {
+          if (presetEl.value !== 'personalizado') {
+            b.physics = { ...secondaryPhysicsPreset(presetEl.value), enabled: true };
+          } else {
+            b.physics = normalizeSecondaryPhysics({ ...phys, preset: 'personalizado', enabled: true });
+          }
+          renderWizardBones();
+          livePreviewRig();
+        };
+        boxPhys.querySelectorAll('input[data-phys]').forEach(el => {
+          el.oninput = () => {
+            const key = el.dataset.phys;
+            b.physics = normalizeSecondaryPhysics({ ...b.physics, [key]: Number(el.value), preset: 'personalizado', enabled: true });
+            const out = boxPhys.querySelector(`[data-phys-out="${key}"]`);
+            if (out) out.textContent = String(Math.round(Number(el.value) || 0));
+            if (presetEl) presetEl.value = 'personalizado';
+            livePreviewRig();
+          };
+        });
+        wrap.appendChild(boxPhys);
+      }
+
       if (hasPart && _wizOpenPartEditId === b.id) {
         const p = b.part;
         const ed = document.createElement('div');
@@ -1000,9 +1210,17 @@ Traseira 78 0 ik</textarea>
     computeWorldPose,
     solveTwoBoneIK,
     solveSpringChain,
+    SECONDARY_PHYSICS_PRESETS,
+    normalizeSecondaryPhysics,
+    secondaryPhysicsPreset,
+    hasSecondaryPhysics,
+    normalizeRigPhysics,
+    simulateSecondaryPhysics,
+    bakeSecondaryPhysics,
     drawRig,
     hitTestJoint,
     detectCanvasParts,
+    normPtStr,
     _refreshTplSelect() {
       const sel = document.getElementById('rig-wiz-tpl');
       if (!sel) return;

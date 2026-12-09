@@ -67,6 +67,27 @@ class TestAutoHideStatic(unittest.TestCase):
         self.assertIn("visibility: hidden", panel)
         self.assertIn("height: 18px", self.css)  # faixa fina reservada
 
+    def test_video_play_bar_never_under_autohide_overlay(self):
+        # Regressão v1.11.3: no vídeo, o painel auto-ocultar revelado
+        # volta ao fluxo (position:static) em vez de overlay absoluto,
+        # senão cobre a barra Controles/Play/Frame/Trecho/zoom, que é o
+        # primeiro item abaixo da ribbon. Oculto, sai do fluxo.
+        self.assertIn("@media (min-width: 769px) and (min-height: 521px)", self.css)
+        self.assertIn(
+            "body.rib-autohide #ed-pane-video .rib-autohide-panel {\n"
+            "    position: static; display: none;", self.css)
+        for token in ("rib-autohide-hover", "rib-autohide-open",
+                      "rib-autohide-focus", ":focus-within"):
+            self.assertIn(
+                f"#ed-pane-video .doc-ribbon.{token} .rib-autohide-panel"
+                if token != ":focus-within" else
+                "#ed-pane-video .doc-ribbon:focus-within .rib-autohide-panel",
+                self.css)
+        # A barra de controles vive dentro do pane de vídeo: ao trocar
+        # de editor ela some com o pane, não vaza para outros editores.
+        video = self.html[self.html.index('id="ed-pane-video"'):]
+        self.assertIn('id="vid-play-bar"', video[:video.index('id="ed-pane-model3d"')])
+
     def test_mobile_drawer_not_broken(self):
         mobile = self.css[self.css.index("body.rib-autohide .rib-autohide-handle { display: none; }") - 200:]
         self.assertIn("body.rib-autohide .rib-autohide-handle { display: none; }", mobile)

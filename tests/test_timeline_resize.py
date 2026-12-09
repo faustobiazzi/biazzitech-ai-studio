@@ -130,7 +130,12 @@ class TestTimelineResizeStatic(unittest.TestCase):
 
     def test_default_height_unchanged(self):
         css = _load("ui/studio.css")
-        self.assertIn(".vid-timeline-wrap { --vid-frame-w: 18px; height: 236px;", css)
+        m = re.search(r"\.vid-timeline-wrap \{([^}]*)\}", css)
+        self.assertIsNotNone(m, "falta .vid-timeline-wrap no CSS")
+        rule = m.group(1)
+        self.assertIn("--vid-frame-w: 18px", rule)
+        self.assertIn("--vid-label-w: 176px", rule)
+        self.assertIn("height: 236px", rule)
 
     def test_manual_documents_resize(self):
         md = _load("docs/MANUAL_SCRIPT_ANIMACAO.md")
@@ -141,3 +146,4 @@ class TestTimelineResizeStatic(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

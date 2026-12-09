@@ -281,8 +281,158 @@ _VTUBER_PARAM_RANGES = {
     "gazeX": (-1, 1), "gazeY": (-1, 1), "brow": (-1, 1),
     "mouthOpen": (0, 1), "smile": (0, 1),
 }
-_VTUBER_PART_IDS = {"hairBack", "face", "eyeL", "eyeR", "browL", "browR",
-                    "mouth", "hairFront", "accessory"}
+_VTUBER_PART_IDS = {"backAccessory", "tail", "crest", "hairBack", "earL",
+                    "earR", "torso", "bust", "face", "eyeL", "eyeR",
+                    "browL", "browR", "mouth", "hairFront", "accessory",
+                    "handL", "handR"}
+_VTUBER_PHYSICS_SLOTS = {
+    "tail": ("tailPreset", "tailIntensity", "cartoon"),
+    "accessory": ("accessoryPreset", "accessoryIntensity", "cartoon"),
+    "backAccessory": ("backAccessoryPreset", "backAccessoryIntensity",
+                      "cartoon"),
+    "handL": ("handLPreset", "handLIntensity", "discreto"),
+    "handR": ("handRPreset", "handRIntensity", "discreto"),
+}
+_VTUBER_EXAMPLES = {"lizandra", "lagartixa", "custom"}
+_VTUBER_VIEWS = ("front", "left", "right", "up", "down")
+_VTUBER_EXPRESSIONS = ("neutral", "happy", "angry", "sad", "surprised",
+                       "bored", "embarrassed", "pout", "wink",
+                       "mouthClosed", "mouthOpen")
+_VTUBER_BEHAVIORS = {"head", "body", "physics", "idle", "twitch", "gaze", "mouth"}
+_VTUBER_EXPR_COMPONENTS = ("eyeL", "eyeR", "brows", "mouth")
+
+
+def _vtuber_num(value, lo, hi, default):
+    try:
+        return max(lo, min(hi, float(value)))
+    except (TypeError, ValueError):
+        return default
+
+
+def _vtuber_sanitize_image(part):
+    if not isinstance(part, dict):
+        return None
+    data_url = part.get("dataUrl")
+    if not isinstance(data_url, str):
+        return None
+    if not re.match(r"^data:image/(png|jpeg|webp);base64,", data_url):
+        return None
+    if len(data_url) > 6 * 1024 * 1024:
+        return None
+    clean = {"dataUrl": data_url}
+    for key, lo, hi, default in (("w", 1, 4096, 1), ("h", 1, 4096, 1),
+                                 ("scale", 0.05, 4, 1),
+                                 ("offsetX", -640, 640, 0),
+                                 ("offsetY", -640, 640, 0),
+                                 ("rotOffset", -360, 360, 0),
+                                 ("z", -50, 100, 0),
+                                 ("anchorX", 0, 1, 0.5),
+                                 ("anchorY", 0, 1, 0.5)):
+        clean[key] = _vtuber_num(part.get(key, default), lo, hi, default)
+    clean["flipH"] = bool(part.get("flipH"))
+    clean["visible"] = part.get("visible") is not False
+    rect = part.get("sourceRect")
+    if isinstance(rect, list) and len(rect) == 4:
+        try:
+            vals = [max(0, min(1, float(v))) for v in rect]
+            vals[2] = min(vals[2], 1 - vals[0])
+            vals[3] = min(vals[3], 1 - vals[1])
+            if vals[2] > 0 and vals[3] > 0:
+                clean["sourceRect"] = vals
+        except (TypeError, ValueError):
+            pass
+    return clean
+
+
+def _vtuber_sanitize_expression(value):
+    """Expressão completa (olhos/sobrancelhas/boca) ou legado só-imagem."""
+    if not isinstance(value, dict):
+        return None
+    out = {"components": {}}
+    legacy = _vtuber_sanitize_image(value.get("legacy") or value)
+    if legacy and ("legacy" in value or "components" not in value):
+        out["legacy"] = legacy
+    comps = value.get("components") if isinstance(value.get("components"), dict) else {}
+    for comp in _VTUBER_EXPR_COMPONENTS:
+        img = _vtuber_sanitize_image(comps.get(comp))
+        if img:
+            out["components"][comp] = img
+    if "legacy" not in out and not out["components"]:
+        return None
+    return out
+
+
+def _vtuber_sanitize_model(value):
+    if not isinstance(value, dict):
+        return None
+    views_in = value.get("views") if isinstance(value.get("views"), dict) else {}
+    expr_in = value.get("expressions") if isinstance(value.get("expressions"), dict) else {}
+    settings_in = value.get("partSettings") if isinstance(value.get("partSettings"), dict) else {}
+    ears = value.get("ears") if isinstance(value.get("ears"), dict) else {}
+    physics = value.get("physics") if isinstance(value.get("physics"), dict) else {}
+    items = []
+    if isinstance(value.get("items"), list):
+        for idx, item in enumerate(value["items"][:24]):
+            clean = _vtuber_sanitize_image(item)
+            if not clean:
+                continue
+            clean["id"] = re.sub(r"[^\w-]", "", str(item.get("id") or f"item-{idx+1}"))[:48] or f"item-{idx+1}"
+            clean["name"] = str(item.get("name") or f"Item {idx+1}")[:80]
+            clean["x"] = _vtuber_num(item.get("x", 320), -200, 840, 320)
+            clean["y"] = _vtuber_num(item.get("y", 300), -200, 840, 300)
+            clean["behavior"] = item.get("behavior") if item.get("behavior") in _VTUBER_BEHAVIORS else "head"
+            clean["kind"] = item.get("kind") if item.get("kind") in ("earring", "necklace", "custom") else "custom"
+            clean["intensity"] = _vtuber_num(item.get("intensity", 1), 0, 2.5, 1)
+            items.append(clean)
+    settings = {}
+    for part_id, st in settings_in.items():
+        if part_id not in _VTUBER_PART_IDS or not isinstance(st, dict):
+            continue
+        settings[part_id] = {
+            "visible": st.get("visible") is not False,
+            "z": _vtuber_num(st.get("z", 0), -50, 100, 0),
+            "offsetX": _vtuber_num(st.get("offsetX", 0), -640, 640, 0),
+            "offsetY": _vtuber_num(st.get("offsetY", 0), -640, 640, 0),
+            "scale": _vtuber_num(st.get("scale", 1), 0.05, 4, 1),
+            "rotOffset": _vtuber_num(st.get("rotOffset", 0), -360, 360, 0),
+            "anchorX": _vtuber_num(st.get("anchorX", 0.5), 0, 1, 0.5),
+            "anchorY": _vtuber_num(st.get("anchorY", 0.5), 0, 1, 0.5),
+        }
+    return {
+        "kind": "custom",
+        "id": re.sub(r"[^\w-]", "", str(value.get("id") or ""))[:64],
+        "name": str(value.get("name") or "Minha VTuber")[:80],
+        "aiStyle": str(value.get("aiStyle") or "")[:240],
+        "views": {k: _vtuber_sanitize_image(views_in.get(k)) for k in _VTUBER_VIEWS},
+        "baseVisible": value.get("baseVisible") is not False,
+        "baseOpacity": _vtuber_num(value.get("baseOpacity", 1), 0, 1, 1),
+        "eyeClosed": {
+            "eyeL": _vtuber_sanitize_image((value.get("eyeClosed") or {}).get("eyeL"))
+                    if isinstance(value.get("eyeClosed"), dict) else None,
+            "eyeR": _vtuber_sanitize_image((value.get("eyeClosed") or {}).get("eyeR"))
+                    if isinstance(value.get("eyeClosed"), dict) else None,
+        },
+        "expressions": {k: v for k in _VTUBER_EXPRESSIONS
+                        if (v := _vtuber_sanitize_expression(expr_in.get(k)))},
+        "partSettings": settings,
+        "ears": {
+            "position": ears.get("position") if ears.get("position") in {"top", "side", "low"} else "top",
+            "idle": ears.get("idle") if ears.get("idle") in {"off", "dog", "cat", "horse"} else "off",
+            "intensity": _vtuber_num(ears.get("intensity", 0.6), 0, 2, 0.6),
+        },
+        "tailEnabled": value.get("tailEnabled") is not False,
+        "physics": {
+            "bustPreset": physics.get("bustPreset") if physics.get("bustPreset") in {"off", "discreto", "cartoon", "exagerado"} else "discreto",
+            "bustIntensity": _vtuber_num(physics.get("bustIntensity", 1), 0, 2.5, 1),
+            **{preset_key: (physics.get(preset_key)
+                             if physics.get(preset_key) in {"off", "discreto", "cartoon", "exagerado"}
+                             else default)
+               for preset_key, _i, default in _VTUBER_PHYSICS_SLOTS.values()},
+            **{intensity_key: _vtuber_num(physics.get(intensity_key, 1), 0, 2.5, 1)
+               for _p, intensity_key, _d in _VTUBER_PHYSICS_SLOTS.values()},
+        },
+        "items": items,
+    }
 
 
 def _vtuber_sanitize_params(value):
@@ -298,10 +448,10 @@ def _vtuber_sanitize_params(value):
 
 
 def _vtuber_sanitize_config(value):
-    """Aceita só o formato .btmask v1 conhecido, com teto de tamanho."""
+    """Aceita .btmask v1 antigo e v2 com modelo próprio, com teto de tamanho."""
     if not isinstance(value, dict):
         return None
-    if value.get("format") != "biazzitech-mask" or value.get("version") != 1:
+    if value.get("format") != "biazzitech-mask" or value.get("version") not in (1, 2):
         return None
     try:
         raw = json.dumps(value, ensure_ascii=False)
@@ -312,50 +462,41 @@ def _vtuber_sanitize_config(value):
     parts = {}
     raw_parts = value.get("parts") if isinstance(value.get("parts"), dict) else {}
     for part_id, part in raw_parts.items():
-        if part_id not in _VTUBER_PART_IDS or not isinstance(part, dict):
+        if part_id not in _VTUBER_PART_IDS:
             continue
-        data_url = part.get("dataUrl")
-        if not isinstance(data_url, str):
-            continue
-        if not re.match(r"^data:image/(png|jpeg|webp);base64,", data_url):
-            continue
-        if len(data_url) > 6 * 1024 * 1024:
-            continue
-        clean = {"dataUrl": data_url}
-        for key, lo, hi, default in (("w", 1, 4096, 1), ("h", 1, 4096, 1),
-                                     ("scale", 0.05, 4, 1),
-                                     ("offsetX", -640, 640, 0),
-                                     ("offsetY", -640, 640, 0),
-                                     ("rotOffset", -180, 180, 0)):
-            try:
-                clean[key] = max(lo, min(hi, float(part.get(key, default))))
-            except (TypeError, ValueError):
-                clean[key] = default
-        clean["flipH"] = bool(part.get("flipH"))
-        rect = part.get("sourceRect")
-        if isinstance(rect, list) and len(rect) == 4:
-            try:
-                vals = [max(0, min(1, float(v))) for v in rect]
-                vals[2] = min(vals[2], 1 - vals[0])
-                vals[3] = min(vals[3], 1 - vals[1])
-                if vals[2] > 0 and vals[3] > 0:
-                    clean["sourceRect"] = vals
-            except (TypeError, ValueError):
-                pass
-        parts[part_id] = clean
+        clean = _vtuber_sanitize_image(part)
+        if clean:
+            parts[part_id] = clean
     def _num(key, lo, hi, default):
         try:
             return max(lo, min(hi, float(value.get(key, default))))
         except (TypeError, ValueError):
             return default
+    model = _vtuber_sanitize_model(value.get("model"))
+    version = 2 if model or value.get("version") == 2 else 1
     return {
-        "format": "biazzitech-mask", "version": 1, "template": "vtuber-mask-v1",
+        "format": "biazzitech-mask", "version": version,
+        "template": "vtuber-mask-v2" if version == 2 else "vtuber-mask-v1",
+        # .btmask antigo sem example continua na lagartixa legada.
+        "example": value.get("example") if value.get("example") in _VTUBER_EXAMPLES
+                   else "lagartixa",
         "sensitivity": _num("sensitivity", 0.25, 2.5, 1),
         "smoothing": _num("smoothing", 0, 0.95, 0.55),
         "mirror": value.get("mirror") is not False,
         "showGuides": bool(value.get("showGuides")),
         "neutral": _vtuber_sanitize_params(value.get("neutral")),
+        "layerOptions": {
+            "fringeFront": (value.get("layerOptions") or {}).get("fringeFront") is not False
+                           if isinstance(value.get("layerOptions"), dict) else True,
+            "tailFront": bool((value.get("layerOptions") or {}).get("tailFront"))
+                         if isinstance(value.get("layerOptions"), dict) else False,
+            "characterRotation": _vtuber_num(
+                (value.get("layerOptions") or {}).get("characterRotation", 0),
+                -360, 360, 0)
+                if isinstance(value.get("layerOptions"), dict) else 0,
+        },
         "parts": parts,
+        "model": model,
     }
 
 
@@ -369,6 +510,7 @@ def _vtuber_obs_html():
 </head><body data-vtuber-obs="1">
 <canvas id="vtuber-obs-canvas" width="720" height="720" aria-label="Máscara VTuber transparente"></canvas>
 <script src="/ui/video_rig2d.js"></script>
+<script src="/ui/lizandra_png.js"></script>
 <script src="/ui/vtuber_mask.js"></script>
 </body></html>""".encode("utf-8")
 
@@ -424,6 +566,7 @@ UI_FILES = {"studio.css": "text/css; charset=utf-8", "studio.js": "application/j
             "project_transfer.js": "application/javascript; charset=utf-8",
             "video_rig2d.js": "application/javascript; charset=utf-8",
             "vtuber_mask.js": "application/javascript; charset=utf-8",
+            "lizandra_png.js": "application/javascript; charset=utf-8",
             "video_morph.js": "application/javascript; charset=utf-8",
             "video_studio.js": "application/javascript; charset=utf-8",
             # app instalável (PWA): manifesto, service worker e ícones
@@ -2113,7 +2256,7 @@ class StudioHandler(BaseHTTPRequestHandler):
             return
 
         if parsed_path == "/api/launch/file":
-            # arquivo aberto com duplo clique (.btpic/.bt3d/.btvideo): entregue uma vez pelo código
+            # arquivo aberto com duplo clique: entregue uma vez pelo código
             if not self._guard("chat"):
                 return
             import file_assoc
@@ -2130,7 +2273,7 @@ class StudioHandler(BaseHTTPRequestHandler):
             import file_assoc
             self._send_json(200, {"ok": True, "supported": os.name == "nt",
                                   "enabled": not os.path.exists(file_assoc.disabled_flag()),
-                                  "registered": file_assoc.windows_registered(),
+                                  **file_assoc.windows_default_status(),
                                   "can_change": self._is_local() and self._is_admin()})
             return
 
@@ -2533,6 +2676,10 @@ class StudioHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"ok": True, "monitor_network": bool(globals().get("MONITOR_NETWORK", False))})
             return
 
+        if parsed_path == "/api/config/app-window":
+            self._send_json(200, {"ok": True, "app_window": bool(conversations.get_prefs("__global__").get("app_window"))})
+            return
+
         if parsed_path == "/api/video/rigs":
             if not self._guard("imagens"):
                 return
@@ -2711,6 +2858,19 @@ class StudioHandler(BaseHTTPRequestHandler):
                 req = {}
             globals()["MONITOR_NETWORK"] = bool(req.get("monitor_network"))
             self._send_json(200, {"ok": True, "monitor_network": globals()["MONITOR_NETWORK"]})
+            return
+
+        if parsed_path == "/api/config/app-window":
+            if not self._is_local() and not self._is_admin():
+                self._send_json(403, {"ok": False, "message": "Acesso negado."})
+                return
+            try:
+                req = json.loads(body.decode("utf-8") or "{}")
+            except Exception:
+                req = {}
+            enabled = bool(req.get("app_window"))
+            conversations.set_prefs("__global__", app_window=enabled)
+            self._send_json(200, {"ok": True, "app_window": enabled})
             return
 
         if parsed_path in ("/api/fonts/import", "/api/fonts/delete"):
@@ -3861,7 +4021,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                         f.write("1")
                     file_assoc.unregister_windows()
                 self._send_json(200, {"ok": True, "enabled": not os.path.exists(flag),
-                                      "registered": file_assoc.windows_registered()})
+                                      **file_assoc.windows_default_status()})
             except OSError as e:
                 self._send_json(500, {"ok": False, "message": str(e)})
             return
@@ -4538,6 +4698,12 @@ class StudioHandler(BaseHTTPRequestHandler):
             payload = json.loads(body.decode("utf-8"))
         except Exception:
             self._send_json(400, {"error": "JSON invalido"})
+            return
+
+        # IA desabilitada no Studio (bt_ai_disabled): nenhuma geração,
+        # nem pelo botão Gerar via IA do Wizard VTuber.
+        if payload.get("ai_disabled"):
+            self._send_json(403, {"ok": False, "message": "Recursos de IA desativados nas Configurações do Studio — a geração fica desabilitada. Envie uma imagem manualmente."})
             return
 
         prompt = (payload.get("prompt") or "").strip()

@@ -189,15 +189,20 @@
     });
   }
 
-  // abrir .btpic/.bt3d/.btvideo com duplo clique (registro do Windows, só este usuário)
+  // abrir arquivos do Studio com duplo clique (registro do Windows, só este usuário)
   async function renderAssoc(el) {
     if (!el) return;
     let a;
     try { a = await getJson('/api/fileassoc'); } catch (e) { return; }
     if (!a || !a.ok || !a.supported) return;
+    const assocStatus = a.registered
+      ? '✅ Associação ativa neste Windows (.btmask abre no Editor de Imagens).'
+      : (a.enabled && a.needs_user_choice
+        ? '⚠ Registrado em “Abrir com”, mas o Windows exige sua confirmação para virar padrão: botão direito no arquivo → Abrir com → BiazziTech Studio → Sempre (ou Configurações → Aplicativos → Aplicativos padrão).'
+        : (a.enabled ? 'Será ativada na próxima vez que o Studio for aberto pelo atalho ou pelo .exe.' : 'Desligado.'));
     el.innerHTML = `<label class="bt-upd-toggle" style="margin-top:8px"><input type="checkbox" ${a.enabled ? 'checked' : ''} ${a.can_change ? '' : 'disabled'}>
-        Abrir arquivos <code>.btpic</code>, <code>.bt3d</code>, <code>.btvideo</code> e <code>.btdoc</code> no Studio com duplo clique</label>
-      <div class="bt-upd-meta">${a.registered ? '✅ Associação ativa neste Windows.' : (a.enabled ? 'Será ativada na próxima vez que o Studio for aberto pelo atalho ou pelo .exe.' : 'Desligado.')}</div>`;
+        Abrir arquivos <code>.btpic</code>, <code>.btmask</code>, <code>.bt3d</code>, <code>.btvideo</code> e <code>.btdoc</code> no Studio com duplo clique</label>
+      <div class="bt-upd-meta">${assocStatus}</div>`;
     const cb = el.querySelector('input');
     cb.onchange = async () => {
       const r = await post('/api/fileassoc', { enabled: cb.checked });

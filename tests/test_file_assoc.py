@@ -20,8 +20,19 @@ class FileAssocTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 file_assoc.take(tok)          # uso único
 
+    def test_btmask_opens_in_image_editor_kind(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "lizandra.btmask")
+            with open(p, "w", encoding="utf-8") as f:
+                f.write('{"format":"biazzitech-mask","version":2}')
+            got = file_assoc.take(file_assoc.register(p))
+            self.assertEqual(got["kind"], "btmask")
+            self.assertEqual(got["name"], "lizandra.btmask")
+            self.assertIn("biazzitech-mask", got["text"])
+
     def test_kinds_and_rejections(self):
         self.assertEqual(file_assoc.kind_of("a/B.BTPIC"), "image")
+        self.assertEqual(file_assoc.kind_of("a/Lizandra.BTMASK"), "btmask")
         self.assertEqual(file_assoc.kind_of("x.btvideo"), "video")
         self.assertIsNone(file_assoc.kind_of("x.docx"))
         with tempfile.TemporaryDirectory() as d:
@@ -37,7 +48,9 @@ class FileAssocTests(unittest.TestCase):
 
     def test_linux_mime(self):
         self.assertIn('<glob pattern="*.btpic"/>', file_assoc.MIME_XML)
-        self.assertEqual(file_assoc.MIME_TYPES.count("application/x-biazzitech-"), 4)
+        self.assertEqual(file_assoc.MIME_TYPES.count("application/x-biazzitech-"), 5)
+        self.assertIn('<glob pattern="*.btmask"/>', file_assoc.MIME_XML)
+        self.assertIn("application/x-biazzitech-btmask", file_assoc.MIME_TYPES)
         self.assertIn('<glob pattern="*.btdoc"/>', file_assoc.MIME_XML)
 
     @unittest.skipUnless(os.name == "nt", "só no Windows")
@@ -55,6 +68,27 @@ class FileAssocTests(unittest.TestCase):
             file_assoc.unregister_windows()
             self.assertFalse(file_assoc.windows_registered(cmd))
             file_assoc.EXTS = orig
+
+    def test_windows_effective_default_respects_user_choice(self):
+        pid = "BiazziTech.Studio.btmask"
+        self.assertTrue(file_assoc._effective_default(pid, pid, None))
+        self.assertTrue(file_assoc._effective_default(pid, "Outro.App", pid))
+        self.assertFalse(file_assoc._effective_default(pid, pid, "Outro.App"))
+        self.assertFalse(file_assoc._effective_default(pid, "Outro.App", None))
+
+    def test_btmask_launch_routing_and_settings_copy(self):
+        def read(*parts):
+            with open(os.path.join(ROOT, *parts), encoding="utf-8") as f:
+                return f.read()
+        studio = read("ui", "studio.js")
+        updater = read("ui", "updater.js")
+        launcher = read("biazzitech_studio.py")
+        self.assertIn("btmask: 'edOpenBtmaskFile'", studio)
+        self.assertIn("EDITOR_TABS = { btmask: 'image' }", studio)
+        self.assertIn("<code>.btmask</code>", updater)
+        self.assertIn("needs_user_choice", updater)
+        self.assertIn("Abrir com", updater)
+        self.assertIn(".btmask", launcher)
 
     def test_launch_command_points_to_launcher(self):
         cmd = file_assoc.launch_command()

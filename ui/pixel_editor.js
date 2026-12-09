@@ -315,11 +315,76 @@
   // as demais pelo número no documento ("Página 2").
   function pageDisplayName(metas, idx) {
     const m = (metas || [])[idx] || {};
-    if (m.is_cover_front) return 'Capa';
-    if (m.is_cover_back) return 'Contracapa';
-    if (m.is_spine) return 'Lombada';
-    if (m.is_alert) return 'Página de alerta';
-    return 'Página ' + (idx + 1);
+    const title = String(m.title || '').trim();
+    const role = m.is_cover_front ? 'Capa'
+      : m.is_cover_back ? 'Contracapa'
+      : m.is_spine ? 'Lombada'
+      : m.is_alert ? 'Página de alerta' : '';
+    if (role) return title && title !== role ? role + ' — ' + title : role;
+    return title && !/^Página \d+$/.test(title) ? title : 'Página ' + (idx + 1);
+  }
+  // Vínculo automático página -> humor do .btmask pela convenção de nome
+  // dos auto-rigs: normaliza caixa/acento com VidRig2D.normPtStr (mesma
+  // função do Rig 2D) e reconhece palavras-chave da pré-lista de
+  // expressões, com ou sem prefixo "Expressão —"/"Humor —". O nome de
+  // exibição (meta.title) continua separado do ID interno
+  // (meta.btmask.expression): renomear para um nome sem humor não desfaz
+  // o vínculo; renomear para outro humor só revincula se o slot estiver
+  // livre — duplicado vira conflito visível, nunca sobrescrita silenciosa.
+  function btmaskExpressionFromPageName(name, defs) {
+    const norm = (globalThis.VidRig2D && globalThis.VidRig2D.normPtStr)
+      ? globalThis.VidRig2D.normPtStr
+      : (v => String(v || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''));
+    const list = (defs && defs.length) ? defs : [
+      { id: 'neutral', label: 'Neutra' }, { id: 'happy', label: 'Alegre' },
+      { id: 'angry', label: 'Brava' }, { id: 'sad', label: 'Triste / preocupada' },
+      { id: 'surprised', label: 'Surpresa' }, { id: 'bored', label: 'Entediada' },
+      { id: 'embarrassed', label: 'Envergonhada' }, { id: 'pout', label: 'Beicinho' },
+      { id: 'wink', label: 'Piscadinha / língua' },
+      { id: 'mouthClosed', label: 'Boca fechada' },
+      { id: 'mouthOpen', label: 'Boca aberta' }];
+    const aliases = {
+      mouthClosed: /\b(boca fechada|mouth ?closed)\b/,
+      mouthOpen: /\b(boca aberta|mouth ?open)\b/,
+      wink: /\b(piscadinha|piscada|lingua|wink)\b/,
+      embarrassed: /\b(envergonhad[ao]|vergonha|embarrassed)\b/,
+      surprised: /\b(surpres[ao]|surprised)\b/,
+      bored: /\b(entediad[ao]|tedio|bored)\b/,
+      pout: /\b(beicinho|beico|pout)\b/,
+      angry: /\b(brav[ao]|raiva|angry)\b/,
+      sad: /\b(triste|preocupad[ao]|sad)\b/,
+      happy: /\b(alegre|feliz|happy)\b/,
+      neutral: /\b(neutr[ao]|neutral|base)\b/,
+    };
+    const clean = norm(name).replace(/^\s*(expressao|humor)\b\s*[-—:/]?\s*/, '');
+    for (const id of Object.keys(aliases)) {
+      const def = list.find(d => d.id === id);
+      if (!def) continue;
+      const label = norm(def.label).replace(/\s*\/\s*/g, ' ');
+      if (aliases[id].test(clean) || (label && clean.includes(label))) return def;
+    }
+    return null;
+  }
+  function btmaskNameLinkPlan(metas, idx, defs) {
+    const list = metas || [];
+    const meta = list[idx] || {};
+    const def = btmaskExpressionFromPageName(meta.title, defs);
+    if (!def) return { recognized: null, target: null, conflictIdx: -1, already: false };
+    const target = def.id === 'neutral'
+      ? { kind: 'base' } : { kind: 'expression', expression: def.id };
+    const same = m => m && m.btmask && m.btmask.kind === target.kind &&
+      (target.kind === 'base' || m.btmask.expression === target.expression);
+    const conflictIdx = list.findIndex((m, i) => i !== idx && same(m));
+    return { recognized: def, target, conflictIdx, already: same(meta) };
+  }
+  function btmaskPageLinkLabel(meta) {
+    const link = meta && meta.btmask;
+    if (!link) return '';
+    if (link.kind === 'base') return 'Base / Neutra';
+    if (link.kind !== 'expression') return '';
+    const defs = (globalThis.BtVtuberMask && globalThis.BtVtuberMask.EXPRESSION_DEFS) || [];
+    const def = defs.find(d => d.id === link.expression);
+    return def ? def.label : link.expression;
   }
   // Tipo da página para o menu de contexto e os botões da faixa:
   // 'cover' | 'back' | 'spine' | 'alert' | 'miolo'. Pura, testada no node.
@@ -523,7 +588,14 @@
   function pageAccessibleName(metas, idx) {
     const list = metas || [];
     const label = pageNumberLabel(list, idx) || pageDisplayName(list, idx);
-    return label + (pageAltText(list[idx]) ? ', com texto alternativo' : ', sem texto alternativo');
+    const title = String((list[idx] || {}).title || '').trim();
+    const named = title && !/^Página \d+$/.test(title) && !label.includes(title)
+      ? ', nome: ' + title : '';
+    const bt = (list[idx] || {}).btmask;
+    const link = bt && bt.kind === 'base' ? 'Base / Neutra'
+      : bt && bt.kind === 'expression' ? bt.expression : '';
+    return label + named + (link ? ', vinculada ao humor ' + link + ' do .btmask' : '') +
+      (pageAltText(list[idx]) ? ', com texto alternativo' : ', sem texto alternativo');
   }
   // Nome acessível do palco (canvas role=img): sem descrição, o nome
   // genérico do v1.10.25; com descrição, "Página X de Y. <descrição>"
@@ -725,10 +797,21 @@
     else if (spread && a + 1 < list.length) shown = [a, a + 1];
     if (shown.length === 2) {
       const plain = shown.every(i => !list[i].is_cover_front && !list[i].is_cover_back);
-      if (plain) return 'Páginas ' + (shown[0] + 1) + ' e ' + (shown[1] + 1);
+      const named = shown.some(i => {
+        const t = String(list[i].title || '').trim();
+        return t && !/^Página \d+$/.test(t);
+      });
+      if (plain && !named) return 'Páginas ' + (shown[0] + 1) + ' e ' + (shown[1] + 1);
       return pageDisplayName(list, shown[0]) + ' + ' + pageDisplayName(list, shown[1]);
     }
-    return pageDisplayName(list, shown[0]);
+    const one = shown[0];
+    const miolo = list.map((m, i) => i).filter(i =>
+      !(list[i].is_cover_front || list[i].is_cover_back || list[i].is_spine || list[i].is_alert));
+    const number = miolo.includes(one)
+      ? 'Página ' + (miolo.indexOf(one) + 1) + ' de ' + miolo.length : '';
+    const display = pageDisplayName(list, one);
+    return number && display !== number && !/^Página \d+$/.test(display)
+      ? number + ' — ' + display : display;
   }
   // Escreve o rótulo no cabeçalho do palco; chamada no fim de
   // renderPagesStrip(), que roda a cada troca de página, Dupla liga/desliga,
@@ -1057,7 +1140,8 @@
     undoStack: [],
     redoStack: [],
     sourceName: '',
-    galleryFileName: ''
+    galleryFileName: '',
+    btmaskSource: null, // .btmask de origem (round-trip editor -> .btmask)
   };
 
   function $(id) { return document.getElementById(id); }
@@ -1092,6 +1176,7 @@
         if (l.panelOverflow) copy.panelOverflow = true;
         if (l.panelHiddenFrame) copy.panelHiddenFrame = true;
         if (l.textData) { copy.textData = JSON.parse(JSON.stringify(l.textData)); if (l.textBox) copy.textBox = { ...l.textBox }; }
+        if (l.btmask) copy.btmask = JSON.parse(JSON.stringify(l.btmask));
         copy.ctx.drawImage(l.canvas, 0, 0);
         return copy;
       })
@@ -1138,6 +1223,7 @@
       spread_id: null, // dupla fixa: id compartilhado com a outra página do spread, ou null
       alt_text: '', // texto alternativo opcional (leitor de tela); vazio = sem descrição, chave omitida no .btpic
       alt_panels: [], // descrições por quadro [{text, poly normalizado}]; vazio = chave omitida no .btpic
+      btmask: null, // página vinda de .btmask: {kind:'base'|'expression', expression:id}
     }, over || {});
   }
   function newPageEntry(meta, payload) {
@@ -1321,6 +1407,7 @@
       is_alert: !!meta.is_alert, is_spine: !!meta.is_spine, spread_id: meta.spread_id || null,
       ...(pageAltText(meta) ? { alt_text: pageAltText(meta) } : {}),
       ...(pageAltPanels(meta).length ? { alt_panels: pageAltPanels(meta) } : {}),
+      ...(meta.btmask ? { btmask: meta.btmask } : {}),
       activeLayer: s.activeLayer, layers: s.layers,
     };
   }
@@ -1946,6 +2033,7 @@
         panelOverflow: !!l.panelOverflow,
         panelHiddenFrame: !!l.panelHiddenFrame,
         textData: l.textData || null,
+        btmask: l.btmask || null,
         data_url: l.isGroup ? '' : l.canvas.toDataURL('image/png'),
       })),
     };
@@ -1974,6 +2062,7 @@
       spread_id: meta.spread_id || null,
       ...(pageAltText(meta) ? { alt_text: pageAltText(meta) } : {}),
       ...(pageAltPanels(meta).length ? { alt_panels: pageAltPanels(meta) } : {}),
+      ...(meta.btmask ? { btmask: meta.btmask } : {}),
       activeLayer: s.activeLayer,
       layers: s.layers,
     };
@@ -2013,6 +2102,7 @@
       activePage: state.activePage,
       reading_direction: state.readingDirection || 'ocidental',
       pages,
+      ...(state.btmaskSource ? { btmask_source: state.btmaskSource } : {}),
       // Prévia achatada LIMPA da página ativa (sem marcações): galeria e importação usam esta.
       preview: (() => { try { return flattenToCanvas().toDataURL('image/png'); } catch (e) { return ''; } })(),
     };
@@ -2682,6 +2772,7 @@
     state.undoStack.length = 0;
     state.redoStack.length = 0;
     state.sourceName = '';
+    state.btmaskSource = null;
     state.galleryFileName = ''; state.galleryOwnedFile = '';
     // Arquivo novo: sempre v2, 1 página. Sem keepMeta (ex.: capa, fechar), volta a 'custom'.
     const prevMeta = curPageMeta();
@@ -3685,14 +3776,44 @@
     alert('O projeto estava no formato antigo (.btpic v1, 1 página) e foi atualizado para v2 para permitir várias páginas.\nAo salvar, ele será gravado como v2 (recomendado).');
   }
 
-  window.edAddPage = async function () {
+  // Aplica o vínculo automático por nome quando há contexto .btmask
+  // (documento vindo de .btmask, página já vinculada ou prefixo
+  // explícito Expressão/Humor). Conflito não altera o vínculo atual.
+  function applyBtmaskNameLink(idx) {
+    const entry = state.pages[idx];
+    if (!entry) return null;
+    const title = String(entry.meta.title || '');
+    const norm = (window.VidRig2D && window.VidRig2D.normPtStr)
+      ? window.VidRig2D.normPtStr(title) : title.toLowerCase();
+    if (!state.btmaskSource && !entry.meta.btmask &&
+        !/^\s*(expressao|humor)\b/.test(norm)) return null;
+    const defs = window.BtVtuberMask && window.BtVtuberMask.EXPRESSION_DEFS;
+    const plan = btmaskNameLinkPlan(state.pages.map(e => e.meta), idx, defs);
+    if (!plan.recognized) return plan;
+    if (plan.conflictIdx >= 0) return plan;
+    entry.meta.btmask = plan.target;
+    if (entry.payload) entry.payload.btmask = plan.target;
+    return plan;
+  }
+  function btmaskLinkStatus(plan, idx) {
+    if (!plan || !plan.recognized) return '';
+    if (plan.conflictIdx >= 0) {
+      const other = state.pages[plan.conflictIdx];
+      return '⚠ Nome reconhece o humor "' + plan.recognized.label +
+        '", mas ele já está vinculado à página ' + (plan.conflictIdx + 1) +
+        ' ("' + ((other && other.meta.title) || '') + '"); vínculo não alterado.';
+    }
+    return '🎭 Página vinculada ao humor "' + plan.recognized.label + '" do .btmask.';
+  }
+
+  window.edAddPage = async function (title) {
     ensureDefaultPage();
     if (state.joined) await window.edUnjoinSpread({ silent: true });
     convertV1ToV2Notice();
     stashActivePage();
     const cur = curPageMeta();
     const meta = defaultPageMeta({
-      title: 'Página ' + (state.pages.length + 1),
+      title: String(title || '').trim() || ('Página ' + (state.pages.length + 1)),
       paper: cur.paper,
       orientation: cur.orientation,
       dpi: cur.dpi,
@@ -3708,8 +3829,11 @@
     const pos = activeKind === 'miolo' ? state.activePage + 1 : mioloInsertIndex(state.pages.map(e => e.meta));
     state.pages.splice(pos, 0, newPageEntry(meta, null));
     state.activePage = pos;
+    const linkPlan = applyBtmaskNameLink(pos);
     await loadPageEntry(curPageEntry(), true);
-    if (window.setStatus) setStatus(`📄 Página ${state.activePage + 1} criada (${meta.paper !== 'custom' ? meta.paper + ' · ' : ''}${state.w}×${state.h} px).`);
+    renderPagesStrip();
+    if (window.setStatus) setStatus(`📄 Página ${state.activePage + 1} criada (${meta.paper !== 'custom' ? meta.paper + ' · ' : ''}${state.w}×${state.h} px).` +
+      (btmaskLinkStatus(linkPlan, pos) ? ' ' + btmaskLinkStatus(linkPlan, pos) : ''));
   };
 
   window.edDuplicatePage = async function () {
@@ -3727,14 +3851,18 @@
     meta.alt_panels = pageAltPanels(src.meta); // cópia própria, sem compartilhar a lista
     meta.is_cover_front = false; meta.is_cover_back = false;
     meta.is_alert = false; meta.is_spine = false;
+    meta.btmask = null; // cópia não herda vínculo de humor: duplicado não sobrescreve o slot
     const payload = JSON.parse(JSON.stringify(src.payload));
     payload.layers.forEach(l => { l.id = Math.random().toString(36).slice(2, 9); });
     const srcKind = pageKind(state.pages.map(e => e.meta), state.activePage);
     const pos = srcKind === 'miolo' ? state.activePage + 1 : mioloInsertIndex(state.pages.map(e => e.meta));
     state.pages.splice(pos, 0, newPageEntry(meta, payload));
     state.activePage = pos;
+    const linkPlan = applyBtmaskNameLink(pos);
     await loadPageEntry(curPageEntry(), true);
-    if (window.setStatus) setStatus(`📄 Página ${state.activePage + 1} duplicada.`);
+    renderPagesStrip();
+    if (window.setStatus) setStatus(`📄 Página ${state.activePage + 1} duplicada.` +
+      (btmaskLinkStatus(linkPlan, pos) ? ' ' + btmaskLinkStatus(linkPlan, pos) : ''));
   };
 
   window.edDeletePage = async function () {
@@ -3758,18 +3886,27 @@
 
   // Renomear uma página (menu de contexto): o título aparece na aba
   // ("N · título") e na prévia. Prompt, mesmo padrão do renomear camada.
+  window.edActivePageIndex = function () { return state.activePage; };
   window.edRenamePage = function (idx) {
     const entry = state.pages[idx];
     if (!entry) return;
     const cur = entry.meta.title || ('Página ' + (idx + 1));
-    const name = prompt('Novo nome da página:', cur);
+    const link = btmaskPageLinkLabel(entry.meta);
+    const name = prompt('Novo nome da página' +
+      (link ? ' (vinculada ao humor "' + link + '" do .btmask)' : '') +
+      ' — humor no nome vincula automaticamente:', cur);
     if (name == null) return;
     const clean = String(name).trim();
     if (!clean) return;
     entry.meta.title = clean;
+    if (entry.payload) entry.payload.title = clean;
+    const plan = applyBtmaskNameLink(idx);
     if (idx === state.activePage) stashActivePage();
     renderPagesStrip();
-    if (window.setStatus) setStatus('Página renomeada para "' + clean + '".');
+    const note = btmaskLinkStatus(plan, idx);
+    if (plan && plan.conflictIdx >= 0) alert(note);
+    if (window.setStatus) setStatus('Página renomeada para "' + clean + '".' +
+      (note ? ' ' + note : ''));
   };
   // Definir uma página do miolo como capa ou contracapa (menu de
   // contexto): a página vai para a borda do livro (capa = primeira,
@@ -4447,6 +4584,15 @@
       if (isSelected) title += ' — selecionada para marcar como dupla (Ctrl+clique para selecionar outra)';
       b.title = title;
       b.onclick = ev => window.edSelectPageTab(i, ev);
+      b.ondblclick = ev => { ev.preventDefault(); window.edRenamePage(i); };
+      b.onkeydown = ev => {
+        if (ev.key === 'F2') { ev.preventDefault(); window.edRenamePage(i); }
+        else if (ev.key === 'ContextMenu' || (ev.shiftKey && ev.key === 'F10')) {
+          ev.preventDefault();
+          const r = b.getBoundingClientRect();
+          showPageContextMenu({ preventDefault() {}, clientX: r.left, clientY: r.bottom }, i);
+        }
+      };
       b.onpointerdown = ev => startPageDrag(ev, i, b);
       // Botão direito: menu de contexto com as ações desta página.
       b.oncontextmenu = ev => showPageContextMenu(ev, i);
@@ -4467,12 +4613,29 @@
       grip.title = 'Arrastar para reordenar (no toque, arraste por aqui)';
       lbl.append(grip, document.createTextNode(`${i + 1} · ${e.meta.title || 'Página'}` + (isMarked ? ' ⧉' : '') + (e.meta.is_cover_front ? ' 📕' : '') + (e.meta.is_cover_back ? ' 📗' : '') + (e.meta.is_spine ? ' 📏' : '') + (e.meta.is_alert ? ' ⚠' : '')));
       if (e.meta.is_alert) b.title = (b.title || '') + ' — ⚠ Página de alerta (fora da numeração do miolo; edite a arte ou remova pelo botão "⚠ Página de alerta")';
+      const linkLabel = btmaskPageLinkLabel(e.meta);
+      const linkPlan = btmaskNameLinkPlan(metas, i,
+        window.BtVtuberMask && window.BtVtuberMask.EXPRESSION_DEFS);
+      const linkConflict = linkPlan.recognized && linkPlan.conflictIdx >= 0;
+      if (linkLabel) b.title += ' — 🎭 Vinculada ao humor "' + linkLabel + '" do .btmask';
+      if (linkConflict) b.title += ' — ⚠ Nome reconhece "' + linkPlan.recognized.label +
+        '", já vinculado à página ' + (linkPlan.conflictIdx + 1) + '; esta página não sobrescreve o slot';
+      b.title += ' — duplo clique ou F2 renomeia';
       b.title += pageAltText(e.meta)
         ? ' — 💬 Com texto alternativo (botão direito: "Texto alternativo…")'
         : ' — Sem texto alternativo (botão direito: "Texto alternativo…")';
       b.setAttribute('aria-label', pageAccessibleName(metas, i));
       if (i === state.activePage) b.setAttribute('aria-current', 'page');
       b.append(thumb, lbl);
+      if (linkLabel || linkConflict) {
+        const badge = document.createElement('span');
+        badge.className = 'ed-page-btmask-badge';
+        badge.style.cssText = 'font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:76px';
+        badge.textContent = linkConflict ? '⚠ ' + linkPlan.recognized.label
+          : '🎭 ' + linkLabel;
+        badge.setAttribute('aria-hidden', 'true');
+        b.appendChild(badge);
+      }
       if (anyAltText) {
         const badge = document.createElement('span');
         badge.className = 'ed-page-alt-badge' + (pageAltText(e.meta) ? '' : ' is-missing');
@@ -6717,6 +6880,7 @@
       state.undoStack.length = 0;
       state.redoStack.length = 0;
       state.sourceName = name || 'editada';
+      state.btmaskSource = null;
       state.galleryFileName = ''; state.galleryOwnedFile = '';
       renderLayersList();
       edFitView();
@@ -6771,6 +6935,7 @@
   window.edOpenFile = function (input) {
     const file = input.files && input.files[0];
     if (!file) return;
+    if (/\.btmask$/i.test(file.name)) { window.edOpenBtmaskFile(input); return; }
     const reader = new FileReader();
     reader.onload = () => loadImageUrlIntoEditor(reader.result, file.name.replace(/\.[^.]+$/, ''));
     reader.readAsDataURL(file);
@@ -6870,6 +7035,7 @@
   const EXP_HINTS = {
     png: 'Exporta imagem achatada (sem camadas 📌/Guia 3D). Marque ou desmarque fundo transparente e escolha a escala. O texto alternativo da página vai embutido no PNG (chunk iTXt Description), salvo se você marcar o opt-out das descrições.',
     jpg: 'Formato compactado ideal para fotos. Fundo transparente é preenchido com a cor escolhida.',
+    btmask: 'Máscara VTuber (.btmask): só para documento aberto de um .btmask — devolve partes, páginas de humor/componentes, nomes/ordem, transparência, posição/escala/rotação e os metadados não editados do modelo.',
     btpic: 'Formato nativo editável (.btpic): preserva todas as camadas, pastas, referências 📌, Guia 3D, quadros de HQ e o texto alternativo de cada página, SEM crop automático.',
     psd: 'Exporta camadas e pastas para Photoshop/Krita/GIMP (aplica crop nos quadros não vazáveis; omite 📌/Guia 3D).',
     svg: 'Abre o vetorizador para gerar arte vetorial (.SVG) compatível com CorelDRAW, Illustrator e Inkscape.',
@@ -6952,6 +7118,7 @@
         png: { 'image/png': ['.png'] },
         jpg: { 'image/jpeg': ['.jpg', '.jpeg'] },
         btpic: { 'application/json': ['.btpic'] },
+        btmask: { 'application/json': ['.btmask'] },
         psd: { 'application/octet-stream': ['.psd'] },
         pdf: { 'application/pdf': ['.pdf'] },
         txt: { 'text/plain': ['.txt'] },
@@ -7155,6 +7322,7 @@
         if (ld.panelOverflow) nl.panelOverflow = true;
         if (ld.panelHiddenFrame) nl.panelHiddenFrame = true;
         if (ld.textData && typeof ld.textData === 'object') nl.textData = ld.textData;
+        if (ld.btmask && typeof ld.btmask === 'object') nl.btmask = ld.btmask;
       if (ld.data_url && !nl.isGroup) {
         await new Promise(res => {
           const im = new Image();
@@ -7198,6 +7366,8 @@
 
   async function loadBtpicData(data, displayName) {
     edInitOnce();
+    state.btmaskSource = (data && data.btmask_source && typeof data.btmask_source === 'object')
+      ? data.btmask_source : null;
     state.selectedPages = [];
     // v2: documento multipágina {format:'biazzitech-pic-v2', version:2, pages:[...]}.
     // V2 sem pages é recusado com o erro atual.
@@ -7227,9 +7397,13 @@
           spread_id: p.spread_id || null,
           alt_text: normalizeAltText(p.alt_text),
           alt_panels: normalizeAltPanels(p.alt_panels),
+          btmask: (p.btmask && typeof p.btmask === 'object') ? p.btmask : null,
         });
-        return newPageEntry(meta, { w: p.w, h: p.h, activeLayer: p.activeLayer || 0, layers: p.layers });
+        const entry = newPageEntry(meta, { w: p.w, h: p.h, activeLayer: p.activeLayer || 0, layers: p.layers });
+        if (p.thumb) entry.thumb = p.thumb;
+        return entry;
       });
+      if (state.btmaskSource) state.pages.forEach((e, i) => applyBtmaskNameLink(i));
       state.activePage = Math.max(0, Math.min(Number(data.activePage) || 0, state.pages.length - 1));
       const entry = curPageEntry();
       state.undoStack = entry.undoStack;
@@ -7363,11 +7537,620 @@
     catch (e) { alert('Erro ao aplicar a capa: ' + e.message); }
   };
 
+  // ---------------- .btmask no Editor de Imagens ----------------
+  // Abre a máscara VTuber como documento multipágina 640x640 (palco da
+  // máscara): página Base/Neutra com cada parte como camada nomeada na
+  // ordem de render e uma página por humor/expressão, com os
+  // componentes como camadas sobre cópias identificadas da base.
+  // Cada camada guarda em layer.btmask a geometria neutra (centro,
+  // caixa, escala, rotação, âncora) e a parte original; exportar de
+  // volta recorta a camada editada pela transformada inversa e
+  // preserva os metadados não editados do arquivo de origem
+  // (state.btmaskSource, que também viaja no .btpic).
+  function btmaskHash(str) {
+    let h = 5381;
+    const s = String(str || '');
+    for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0;
+    return s.length + ':' + h.toString(36);
+  }
+  function btmaskDraw(part, cx, cy, bw, bh, rot, scaleY, opacity) {
+    const p = part || {};
+    return {
+      cx: cx + (Number(p.offsetX) || 0), cy: cy + (Number(p.offsetY) || 0),
+      bw, bh, rot: (rot || 0) + (Number(p.rotOffset) || 0),
+      scale: Math.max(0.05, Math.min(4, p.scale == null ? 1 : Number(p.scale) || 1)),
+      scaleY: scaleY == null ? 1 : scaleY,
+      anchorX: p.anchorX == null ? 0.5 : Math.max(0, Math.min(1, Number(p.anchorX))),
+      anchorY: p.anchorY == null ? 0.5 : Math.max(0, Math.min(1, Number(p.anchorY))),
+      flipH: !!p.flipH, opacity: opacity == null ? 1 : opacity,
+      sourceRect: Array.isArray(p.sourceRect) ? p.sourceRect.slice() : null,
+    };
+  }
+  function btmaskLayerSpecs(cfgRaw) {
+    const M = window.BtVtuberMask;
+    if (!M) throw new Error('Módulo VTuber não carregado.');
+    const cfg = M.sanitizeConfig(cfgRaw);
+    const anchors = M.neutralAnchors();
+    const neu = cfg.neutral || {};
+    const layerOpts = M.sanitizeLayerOptions(cfg.layerOptions);
+    const orderIds = M.layerOrder(layerOpts);
+    const model = cfg.model;
+    const isCustom = cfg.example === 'custom' && !!model;
+    const shift = parent => parent === 'head'
+      ? { x: (neu.headX || 0) * 34 + (neu.yaw || 0) * 14, y: (neu.headY || 0) * 22 + (neu.pitch || 0) * 10, rot: (neu.roll || 0) * 7 }
+      : { x: (neu.headX || 0) * 10 + (neu.yaw || 0) * 5, y: (neu.headY || 0) * 7 + (neu.pitch || 0) * 3, rot: (neu.roll || 0) * 2 };
+    const defOf = id => M.PART_DEFS.find(d => d.id === id);
+    function partSpec(def, part, setting) {
+      const merged = Object.assign({}, part, setting || {});
+      const sh = shift(def.parent);
+      let x = anchors[def.id].x + def.offset[0] + sh.x;
+      let y = anchors[def.id].y + def.offset[1] + sh.y;
+      if ((def.id === 'earL' || def.id === 'earR') && model) {
+        const side = def.id === 'earL' ? -1 : 1;
+        if (model.ears.position === 'side') { x += side * 28; y += 72; }
+        if (model.ears.position === 'low') { x += side * 8; y += 150; }
+      }
+      if (def.id === 'eyeL' || def.id === 'eyeR') { x += (neu.gazeX || 0) * 7; y += (neu.gazeY || 0) * 4; }
+      const scaleY = def.id === 'mouth' ? 0.38 + (neu.mouthOpen || 0) * 0.85 : 1;
+      return {
+        name: def.label, dataUrl: part.dataUrl, visible: merged.visible !== false,
+        btmask: { role: 'part', id: def.id, original: part, setting: setting || null,
+                  draw: btmaskDraw(merged, x, y, def.box[0], def.box[1], sh.rot, scaleY) },
+      };
+    }
+    function eyeClosedSpec(eyeId, part, setting) {
+      const def = defOf(eyeId);
+      const merged = Object.assign({}, part, setting || {});
+      const sh = shift('head');
+      const x = anchors[eyeId].x + def.offset[0] + sh.x;
+      const y = anchors[eyeId].y + def.offset[1] + sh.y;
+      return {
+        name: def.label + ' fechado', dataUrl: part.dataUrl, visible: false,
+        btmask: { role: 'eyeClosed', id: eyeId, original: part, setting: setting || null,
+                  draw: btmaskDraw(merged, x, y, def.box[0], def.box[1], sh.rot, 1) },
+      };
+    }
+    function viewSpec(view, part) {
+      const aspect = Math.max(0.25, Math.min(2.5, (part.w || 1) / Math.max(1, part.h || 1)));
+      let bh = 590, bw = Math.min(560, bh * aspect);
+      if (bw >= 560) bh = bw / aspect;
+      return {
+        name: 'Vista — ' + view.label, dataUrl: part.dataUrl,
+        visible: view.id === 'front' && model.baseVisible,
+        btmask: { role: 'view', id: view.id, original: part,
+                  draw: btmaskDraw(part, 320, 330, bw, bh, 0, 1,
+                                   view.id === 'front' ? model.baseOpacity : 1) },
+      };
+    }
+    function itemSpec(item) {
+      const aspect = Math.max(0.1, Math.min(5, (item.w || 1) / Math.max(1, item.h || 1)));
+      return {
+        name: item.name || 'Item customizado', dataUrl: item.dataUrl,
+        visible: item.visible !== false,
+        btmask: { role: 'item', id: item.id, original: item,
+                  draw: btmaskDraw(item, item.x, item.y,
+                                   150 * Math.min(1, aspect), 150 / Math.max(1, aspect), 0, 1) },
+      };
+    }
+    function componentSpec(exprId, compId, part) {
+      const comp = M.EXPRESSION_COMPONENTS.find(c => c.id === compId);
+      const def = defOf(comp.part);
+      const sh = shift('head');
+      const bw = compId === 'brows' ? 230 : def.box[0];
+      const bh = compId === 'brows' ? 44 : def.box[1];
+      const cx = compId === 'brows' ? 320 + sh.x : anchors[def.id].x + def.offset[0] + sh.x;
+      const cy = anchors[def.id].y + def.offset[1] + sh.y + (compId === 'brows' ? -(neu.brow || 0) * 4 : 0);
+      return {
+        name: comp.label, dataUrl: part.dataUrl, visible: part.visible !== false,
+        btmask: { role: 'component', id: compId, expression: exprId, original: part,
+                  draw: btmaskDraw(part, cx, cy, bw, bh, sh.rot, 1) },
+      };
+    }
+    function legacySpec(exprId, part) {
+      const sh = shift('head');
+      return {
+        name: 'Expressão (imagem legada)', dataUrl: part.dataUrl, visible: part.visible !== false,
+        btmask: { role: 'legacy', id: 'legacy', expression: exprId, original: part,
+                  draw: btmaskDraw(part, 320 + sh.x, 285 + sh.y, 360, 300, sh.rot, 1) },
+      };
+    }
+    function lizSpec(id, name, role, expression) {
+      const assets = window.BtLizandraPng || {};
+      const asset = assets[id];
+      const geo = M.lizandraStageRect(id);
+      if (!asset || !geo) return null;
+      const rect = geo.rect;
+      const original = { dataUrl: asset.src, w: asset.w, h: asset.h, scale: 1,
+                         offsetX: 0, offsetY: 0, rotOffset: 0, flipH: false,
+                         visible: true, z: 0, anchorX: 0.5, anchorY: 0.5 };
+      return {
+        name, dataUrl: asset.src, visible: role !== 'eyeClosed',
+        btmask: { role, id, expression: expression || null, original, lizandraAsset: id,
+                  draw: { cx: rect[0] + rect[2] / 2, cy: rect[1] + rect[3] / 2,
+                          bw: rect[2], bh: rect[3], rot: geo.rot || 0, scale: 1,
+                          scaleY: 1, anchorX: 0.5, anchorY: 0.5, flipH: false,
+                          opacity: 1, sourceRect: null } },
+      };
+    }
+    // Ordem de render: partes (z + ordem combinável), itens, mãos/cauda
+    // à frente e franja por último — igual ao renderCustomMask.
+    const frontIds = ['handL', 'handR'];
+    if (layerOpts.tailFront) frontIds.push('tail');
+    const isFront = spec => (spec.btmask.role === 'part' || spec.btmask.role === 'base-copy') &&
+      (frontIds.includes(spec.btmask.id) ||
+       (layerOpts.fringeFront && spec.btmask.id === 'hairFront'));
+    const base = [];
+    let warning = '';
+    if (isCustom) {
+      M.VIEW_DEFS.forEach(v => { if (model.views[v.id]) base.push(viewSpec(v, model.views[v.id])); });
+      const defs = M.PART_DEFS.slice().sort((a, b) => {
+        const za = (model.partSettings[a.id] && model.partSettings[a.id].z) ||
+                   (cfg.parts[a.id] && cfg.parts[a.id].z) || 0;
+        const zb = (model.partSettings[b.id] && model.partSettings[b.id].z) ||
+                   (cfg.parts[b.id] && cfg.parts[b.id].z) || 0;
+        return (za - zb) || (orderIds.indexOf(a.id) - orderIds.indexOf(b.id));
+      });
+      const partSpecs = [];
+      defs.forEach(def => {
+        if (def.id === 'tail' && !model.tailEnabled) return;
+        const part = cfg.parts[def.id];
+        if (part) partSpecs.push(partSpec(def, part, model.partSettings[def.id]));
+        if ((def.id === 'eyeL' || def.id === 'eyeR') && model.eyeClosed[def.id])
+          partSpecs.push(eyeClosedSpec(def.id, model.eyeClosed[def.id], model.partSettings[def.id]));
+      });
+      base.push(...partSpecs.filter(sp => !isFront(sp)));
+      model.items.slice().sort((a, b) => (a.z || 0) - (b.z || 0))
+        .forEach(item => base.push(itemSpec(item)));
+      base.push(...partSpecs.filter(isFront));
+    } else {
+      orderIds.forEach(id => {
+        const def = defOf(id);
+        if (cfg.parts[id]) base.push(partSpec(def, cfg.parts[id], null));
+        else if (cfg.example === 'lizandra') {
+          const sp = lizSpec(id, def.label, 'part');
+          if (sp) base.push(sp);
+        }
+        if (cfg.example === 'lizandra' && (id === 'eyeL' || id === 'eyeR')) {
+          const sp = lizSpec(id === 'eyeL' ? 'eyeClosedL' : 'eyeClosedR',
+                             def.label + ' fechado', 'eyeClosed');
+          if (sp) { sp.btmask.id = id; base.push(sp); }
+        }
+      });
+      if (cfg.example === 'lizandra')
+        warning = 'Lizandra padrão: as PNGs embutidas foram materializadas em camadas para editar.';
+      if (!base.length) {
+        warning = 'Este .btmask não guarda PNGs das partes (personagem desenhado por código); nada para editar em camadas.';
+        base.push({ name: 'Sem PNGs no .btmask (desenhado por código)', dataUrl: '',
+                    visible: true, btmask: { role: 'placeholder', id: cfg.example, export: false } });
+      }
+    }
+    const pages = [{ title: 'Base / Neutra', btmask: { kind: 'base' }, layers: base }];
+    function expressionPage(exprId, label, compSpecs, hideIds) {
+      const layers = base.map(sp => {
+        const copy = JSON.parse(JSON.stringify(sp));
+        copy.name = 'Base — ' + sp.name;
+        copy.btmask = Object.assign({}, copy.btmask, { role: 'base-copy', export: false });
+        if (hideIds.includes(sp.btmask.id) && sp.btmask.role === 'part') copy.visible = false;
+        return copy;
+      });
+      let at = layers.findIndex(isFront);
+      if (at < 0) at = layers.length;
+      layers.splice(at, 0, ...compSpecs);
+      pages.push({ title: 'Expressão — ' + label,
+                   btmask: { kind: 'expression', expression: exprId }, layers });
+    }
+    if (isCustom) {
+      M.EXPRESSION_DEFS.forEach(expr => {
+        const e = model.expressions[expr.id];
+        if (!e) return;
+        const comps = [];
+        const hide = [];
+        if (e.legacy) comps.push(legacySpec(expr.id, e.legacy));
+        M.EXPRESSION_COMPONENTS.forEach(comp => {
+          const part = e.components && e.components[comp.id];
+          if (!part) return;
+          comps.push(componentSpec(expr.id, comp.id, part));
+          if (comp.id === 'brows') hide.push('browL', 'browR');
+          else hide.push(comp.part);
+        });
+        expressionPage(expr.id, expr.label, comps, hide);
+      });
+    } else if (cfg.example === 'lizandra') {
+      const lizExpr = [['happy', 'Alegre', 'exprHappy'], ['angry', 'Brava', 'exprAngry'],
+        ['sad', 'Triste / preocupada', 'exprSad'], ['surprised', 'Surpresa', 'exprSurprised'],
+        ['bored', 'Entediada', 'exprBored'], ['embarrassed', 'Envergonhada', 'exprEmbarrassed'],
+        ['pout', 'Beicinho', 'exprPout'], ['wink', 'Piscadinha / língua', 'exprWink']];
+      lizExpr.forEach(([id, label, asset]) => {
+        const sp = lizSpec(asset, 'Patch de expressão — ' + label, 'liz-expression', id);
+        if (sp) expressionPage(id, label, [sp], ['eyeL', 'eyeR', 'browL', 'browR', 'mouth']);
+      });
+      const mo = lizSpec('mouthOpen', 'Boca aberta', 'liz-mouth-open', 'mouthOpen');
+      if (mo) expressionPage('mouthOpen', 'Boca aberta', [mo], ['mouth']);
+    }
+    return { cfg, pages, warning };
+  }
+  function btmaskLoadImage(dataUrl) {
+    return new Promise((res, rej) => {
+      if (!dataUrl) { res(null); return; }
+      const im = new Image();
+      im.onload = () => res(im);
+      im.onerror = () => rej(new Error('Imagem de parte inválida no .btmask.'));
+      im.src = dataUrl;
+    });
+  }
+  async function btmaskSpecsToBtpic(specs, title) {
+    const pages = [];
+    for (const page of specs.pages) {
+      const layers = [];
+      for (const spec of page.layers) {
+        const c = document.createElement('canvas');
+        c.width = 640; c.height = 640;
+        const g = c.getContext('2d');
+        const img = await btmaskLoadImage(spec.dataUrl);
+        const d = spec.btmask && spec.btmask.draw;
+        if (img && d) {
+          let sx = 0, sy = 0, sw = img.naturalWidth || img.width, sh = img.naturalHeight || img.height;
+          if (Array.isArray(d.sourceRect) && d.sourceRect.length === 4) {
+            sx = d.sourceRect[0] * sw; sy = d.sourceRect[1] * sh;
+            sw *= d.sourceRect[2]; sh *= d.sourceRect[3];
+          }
+          g.save();
+          g.globalAlpha = d.opacity == null ? 1 : d.opacity;
+          g.translate(d.cx, d.cy);
+          g.rotate((d.rot || 0) * Math.PI / 180);
+          g.scale(d.scale * (d.flipH ? -1 : 1), d.scale * (d.scaleY == null ? 1 : d.scaleY));
+          g.drawImage(img, sx, sy, sw, sh, -d.bw * d.anchorX, -d.bh * d.anchorY, d.bw, d.bh);
+          g.restore();
+        }
+        const dataUrl = c.toDataURL('image/png');
+        const meta = JSON.parse(JSON.stringify(spec.btmask || {}));
+        meta.importHash = btmaskHash(dataUrl);
+        layers.push({ name: spec.name, visible: spec.visible !== false, opacity: 1,
+                      blend: 'source-over', btmask: meta, data_url: dataUrl });
+      }
+      const thumbC = document.createElement('canvas');
+      thumbC.width = 128; thumbC.height = 128;
+      const tg = thumbC.getContext('2d');
+      for (const layer of layers) {
+        if (layer.visible === false) continue;
+        const im = await btmaskLoadImage(layer.data_url);
+        if (im) tg.drawImage(im, 0, 0, 128, 128);
+      }
+      pages.push({ title: page.title, w: 640, h: 640, paper: 'custom', dpi: null,
+                   thumb: thumbC.toDataURL('image/png'),
+                   bleed: { enabled: false, mm: 0 }, marks: { enabled: false, include_in_proof: false },
+                   btmask: page.btmask, activeLayer: Math.max(0, layers.length - 1), layers });
+    }
+    return { format: 'biazzitech-pic-v2', version: 2, title, activePage: 0,
+             reading_direction: 'ocidental', pages, btmask_source: specs.cfg };
+  }
+  async function edOpenBtmaskData(data, displayName) {
+    if (!data || data.format !== 'biazzitech-mask' || (data.version !== 1 && data.version !== 2))
+      throw new Error('Arquivo .btmask inválido ou incompatível.');
+    const specs = btmaskLayerSpecs(data);
+    const title = String(displayName || 'mascara').replace(/\.btmask$/i, '');
+    const doc = await btmaskSpecsToBtpic(specs, title);
+    await loadBtpicData(doc, displayName);
+    state.galleryFileName = ''; state.galleryOwnedFile = '';
+    if (window.setStatus) setStatus(`🎭 .btmask "${displayName}" aberto: ${specs.pages.length} página(s) (base + expressões), ` +
+      `${specs.pages[0].layers.length} camadas nomeadas na base. Edite e exporte de volta em 📦 Exportar / Salvar → BTMASK.` +
+      (specs.warning ? ' ' + specs.warning : ''));
+    return specs;
+  }
+  window.edOpenBtmaskFile = async function (input) {
+    const file = input.files && input.files[0];
+    if (!file) return;
+    try {
+      await edOpenBtmaskData(JSON.parse(await file.text()), file.name);
+    } catch (err) {
+      alert('Erro ao abrir .btmask: ' + err.message);
+    }
+    input.value = '';
+  };
+  // Recorta a camada editada de volta para a imagem da parte, pela
+  // transformada inversa da geometria neutra guardada na camada.
+  async function btmaskCropLayer(layer) {
+    const meta = layer.btmask;
+    const d = meta.draw, orig = meta.original || {};
+    const sr = d.sourceRect;
+    const ow = Math.max(1, Math.round((orig.w || d.bw) * (sr ? sr[2] : 1)));
+    const oh = Math.max(1, Math.round((orig.h || d.bh) * (sr ? sr[3] : 1)));
+    const img = await btmaskLoadImage(layer.data_url);
+    const out = document.createElement('canvas');
+    out.width = ow; out.height = oh;
+    const g = out.getContext('2d');
+    const rad = (d.rot || 0) * Math.PI / 180;
+    const cos = Math.cos(rad), sin = Math.sin(rad);
+    const sx = d.scale * (d.flipH ? -1 : 1);
+    const sy = d.scale * (d.scaleY == null ? 1 : d.scaleY);
+    // out = A * layer + t, com A = diag(ow/bw, oh/bh) * S^-1 * R^-1
+    const a = (ow / d.bw) * cos / sx, b = (oh / d.bh) * -sin / sy;
+    const c = (ow / d.bw) * sin / sx, dd = (oh / d.bh) * cos / sy;
+    const ex = ow * d.anchorX - (a * d.cx + c * d.cy);
+    const ey = oh * d.anchorY - (b * d.cx + dd * d.cy);
+    g.setTransform(a, b, c, dd, ex, ey);
+    g.drawImage(img, 0, 0);
+    const part = Object.assign({}, orig, { dataUrl: out.toDataURL('image/png'), w: ow, h: oh });
+    delete part.sourceRect;
+    return part;
+  }
+  // Componente reconhecido pelo nome da camada, mesma convenção dos
+  // auto-rigs (normPtStr + palavras-chave), para página de humor criada
+  // no editor sem metadado de componente.
+  function btmaskComponentFromLayerName(name) {
+    const norm = (window.VidRig2D && window.VidRig2D.normPtStr)
+      ? window.VidRig2D.normPtStr
+      : (v => String(v || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''));
+    const nm = norm(name);
+    if (/\b(olho esquerdo|eye ?l|eyel)\b/.test(nm)) return 'eyeL';
+    if (/\b(olho direito|eye ?r|eyer)\b/.test(nm)) return 'eyeR';
+    if (/sobrancelha|brow/.test(nm)) return 'brows';
+    if (/\b(boca|mouth)\b/.test(nm)) return 'mouth';
+    if (/rosto|face|expressao|humor|patch|legad/.test(nm)) return 'legacy';
+    return null;
+  }
+  // Camada solta da página de humor -> parte do componente: recorta o
+  // bbox alfa, completa com transparência até o aspecto da caixa do
+  // componente (sem distorcer) e guarda escala/offset pela posição.
+  async function btmaskPartFromCanvasLayer(layer, compId) {
+    const M = window.BtVtuberMask;
+    const img = await btmaskLoadImage(layer.data_url);
+    if (!img) return null;
+    const src = document.createElement('canvas');
+    src.width = img.naturalWidth || img.width || 640;
+    src.height = img.naturalHeight || img.height || 640;
+    const sg = src.getContext('2d');
+    sg.drawImage(img, 0, 0);
+    let data;
+    try { data = sg.getImageData(0, 0, src.width, src.height).data; }
+    catch (e) { return null; }
+    let minX = src.width, minY = src.height, maxX = -1, maxY = -1;
+    for (let y = 0; y < src.height; y++) for (let x = 0; x < src.width; x++) {
+      if (data[(y * src.width + x) * 4 + 3] > 8) {
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (y < minY) minY = y; if (y > maxY) maxY = y;
+      }
+    }
+    if (maxX < minX) return null;
+    const anchors = M.neutralAnchors();
+    let cx = 320, cy = 285, bw = 360, bh = 300;
+    if (compId && compId !== 'legacy') {
+      const comp = M.EXPRESSION_COMPONENTS.find(c => c.id === compId);
+      const def = M.PART_DEFS.find(d => d.id === comp.part);
+      bw = compId === 'brows' ? 230 : def.box[0];
+      bh = compId === 'brows' ? 44 : def.box[1];
+      cx = compId === 'brows' ? 320 : anchors[def.id].x + def.offset[0];
+      cy = anchors[def.id].y + def.offset[1];
+    }
+    const cropW = maxX - minX + 1, cropH = maxY - minY + 1;
+    const aspect = bw / bh;
+    const padW = Math.max(cropW, Math.round(cropH * aspect));
+    const padH = Math.max(cropH, Math.round(cropW / aspect));
+    const out = document.createElement('canvas');
+    out.width = padW; out.height = padH;
+    out.getContext('2d').drawImage(src, minX, minY, cropW, cropH,
+      Math.round((padW - cropW) / 2), Math.round((padH - cropH) / 2), cropW, cropH);
+    return { dataUrl: out.toDataURL('image/png'), w: padW, h: padH,
+             scale: Math.max(0.05, Math.min(4, padW / bw)),
+             offsetX: (minX + cropW / 2) - cx, offsetY: (minY + cropH / 2) - cy,
+             rotOffset: 0, flipH: false, visible: layer.visible !== false,
+             z: 0, anchorX: 0.5, anchorY: 0.5 };
+  }
+  async function buildBtmaskFromEditor() {
+    const M = window.BtVtuberMask;
+    if (!M || !state.btmaskSource)
+      throw new Error('Este documento não veio de um .btmask. Abra um .btmask no Editor de Imagens primeiro.');
+    stashActivePage();
+    const cfg = JSON.parse(JSON.stringify(state.btmaskSource));
+    const pages = state.pages.map(e => ({ meta: e.meta, payload: e.payload }));
+    // Nome com humor vincula também na exportação (página criada/renomeada
+    // fora do fluxo); duplicado/conflito para com erro claro, sem
+    // sobrescrever silenciosamente o slot já vinculado.
+    pages.forEach((p, i) => {
+      const plan = btmaskNameLinkPlan(pages.map(x => x.meta), i, M.EXPRESSION_DEFS);
+      if (plan.recognized && plan.conflictIdx >= 0)
+        throw new Error('Conflito de humor: "' + plan.recognized.label +
+          '" está no nome da página ' + (i + 1) + ' ("' + (p.meta.title || '') +
+          '"), mas já está vinculado à página ' + (plan.conflictIdx + 1) +
+          '. Renomeie uma delas ou apague a duplicada.');
+      if (plan.recognized) p.meta.btmask = plan.target;
+    });
+    const seenLinks = {};
+    pages.forEach((p, i) => {
+      const link = p.meta.btmask;
+      if (!link) return;
+      const key = link.kind === 'base' ? 'base' : 'expression:' + link.expression;
+      if (seenLinks[key] != null)
+        throw new Error('Conflito de humor: duas páginas vinculadas ao mesmo slot (' +
+          btmaskPageLinkLabel(p.meta) + '): páginas ' + (seenLinks[key] + 1) +
+          ' e ' + (i + 1) + '. Renomeie ou apague a duplicada.');
+      seenLinks[key] = i;
+    });
+    const basePage = pages.find(p => p.meta.btmask && p.meta.btmask.kind === 'base') || pages[0];
+    const exprPages = {};
+    pages.forEach(p => {
+      if (p.meta.btmask && p.meta.btmask.kind === 'expression')
+        exprPages[p.meta.btmask.expression] = p;
+    });
+    const edited = [];
+    const isEdited = layer => layer.btmask && layer.btmask.importHash &&
+      btmaskHash(layer.data_url) !== layer.btmask.importHash;
+    pages.forEach(p => (p.payload.layers || []).forEach(l => {
+      if (l.btmask && l.btmask.export !== false && isEdited(l)) edited.push(l);
+      else if (!l.btmask && p.meta.btmask && p.meta.btmask.kind === 'expression' &&
+               btmaskComponentFromLayerName(l.name)) edited.push(l);
+    }));
+    const ignored = pages.reduce((n, p) => n + (p.payload.layers || [])
+      .filter(l => !l.btmask && !(p.meta.btmask && p.meta.btmask.kind === 'expression' &&
+        btmaskComponentFromLayerName(l.name))).length, 0);
+    // Lizandra padrão editada vira modelo próprio: o arquivo dela não
+    // guarda PNGs, então as camadas materializadas passam a ser as
+    // partes/expressões do modelo (sem edição, sai o arquivo original).
+    if (cfg.example === 'lizandra' && edited.length) {
+      const model = M.createCustomModel('Lizandra (editada)');
+      const out = Object.assign({}, cfg, { example: 'custom', version: 2,
+        template: 'vtuber-mask-v2', parts: {}, model });
+      const anchors = M.neutralAnchors();
+      for (const layer of basePage.payload.layers || []) {
+        const meta = layer.btmask;
+        if (!meta || meta.export === false) continue;
+        const part = isEdited(layer) ? await btmaskCropLayer(layer)
+                                     : Object.assign({}, meta.original);
+        if (meta.role === 'part') {
+          const def = M.PART_DEFS.find(x => x.id === meta.id);
+          const d = meta.draw;
+          part.scale = Math.max(0.05, Math.min(4, d.bw / def.box[0]));
+          part.anchorX = 0.5; part.anchorY = 0.5;
+          part.offsetX = d.cx - (anchors[meta.id].x + def.offset[0]);
+          part.offsetY = d.cy - (anchors[meta.id].y + def.offset[1]);
+          part.rotOffset = d.rot || 0;
+          part.visible = layer.visible !== false;
+          out.parts[meta.id] = part;
+        } else if (meta.role === 'eyeClosed') {
+          model.eyeClosed[meta.id] = part;
+        }
+      }
+      model.views.front = out.parts.torso || null;
+      model.baseVisible = false;
+      for (const [exprId, page] of Object.entries(exprPages)) {
+        for (const layer of page.payload.layers || []) {
+          const meta = layer.btmask;
+          if (meta && meta.export === false) continue;
+          if (!meta) {
+            const compId = btmaskComponentFromLayerName(layer.name);
+            if (!compId) continue;
+            const part = await btmaskPartFromCanvasLayer(layer, compId);
+            if (!part) continue;
+            model.expressions[exprId] = model.expressions[exprId] || { components: {} };
+            if (compId === 'legacy') model.expressions[exprId].legacy = part;
+            else model.expressions[exprId].components[compId] = part;
+            continue;
+          }
+          const part = isEdited(layer) ? await btmaskCropLayer(layer)
+                                       : Object.assign({}, meta.original);
+          if (meta.role === 'component') {
+            model.expressions[exprId] = model.expressions[exprId] || { components: {} };
+            model.expressions[exprId].components[meta.id] = part;
+          } else if (meta.role === 'legacy') {
+            model.expressions[exprId] = model.expressions[exprId] || { components: {} };
+            model.expressions[exprId].legacy = part;
+          } else if (meta.role === 'liz-expression') {
+            part.scale = meta.draw.bw / 360;
+            part.anchorX = 0.5; part.anchorY = 0.5;
+            part.offsetX = meta.draw.cx - 320;
+            part.offsetY = meta.draw.cy - 285;
+            model.expressions[exprId] = { components: {}, legacy: part };
+          } else if (meta.role === 'liz-mouth-open') {
+            model.expressions.mouthOpen = { components: { mouth: part } };
+          }
+        }
+      }
+      return { cfg: M.sanitizeConfig(out), edited: edited.length, ignored, converted: true };
+    }
+    const model = cfg.model;
+    const seen = { part: {}, view: {}, item: {}, eyeClosed: {} };
+    const layers = (basePage.payload.layers || []);
+    for (let i = 0; i < layers.length; i++) {
+      const layer = layers[i], meta = layer.btmask;
+      if (!meta || meta.export === false) continue;
+      if (seen[meta.role]) seen[meta.role][meta.id] = true;
+      const part = isEdited(layer) ? await btmaskCropLayer(layer) : null;
+      if (meta.role === 'part') {
+        if (part) cfg.parts[meta.id] = part;
+        if (model) {
+          model.partSettings[meta.id] = Object.assign({}, model.partSettings[meta.id] || {},
+            { visible: layer.visible !== false, z: i });
+        } else if (cfg.parts[meta.id]) cfg.parts[meta.id].visible = layer.visible !== false;
+      } else if (meta.role === 'view' && model) {
+        if (part) model.views[meta.id] = part;
+        if (meta.id === 'front') model.baseVisible = layer.visible !== false;
+      } else if (meta.role === 'eyeClosed' && model) {
+        if (part) model.eyeClosed[meta.id] = part;
+      } else if (meta.role === 'item' && model) {
+        const item = model.items.find(x => x.id === meta.id);
+        if (item) {
+          if (part) Object.assign(item, part);
+          item.name = layer.name; item.visible = layer.visible !== false; item.z = i;
+        }
+      }
+    }
+    // Camada apagada no editor apaga o slot no .btmask.
+    Object.keys(cfg.parts || {}).forEach(id => { if (!seen.part[id]) delete cfg.parts[id]; });
+    if (model) {
+      M.VIEW_DEFS.forEach(v => { if (model.views[v.id] && !seen.view[v.id]) model.views[v.id] = null; });
+      ['eyeL', 'eyeR'].forEach(id => {
+        if (model.eyeClosed[id] && !seen.eyeClosed[id]) model.eyeClosed[id] = null;
+      });
+      model.items = model.items.filter(item => seen.item[item.id]);
+      const exprIds = [...new Set([...Object.keys(model.expressions || {}),
+                                    ...Object.keys(exprPages)])];
+      for (const exprId of exprIds) {
+        const page = exprPages[exprId];
+        if (!page) { delete model.expressions[exprId]; continue; }
+        const expr = model.expressions[exprId] || { components: {} };
+        model.expressions[exprId] = expr;
+        const seenComp = {};
+        for (const layer of page.payload.layers || []) {
+          const meta = layer.btmask;
+          if (meta && meta.export === false) continue;
+          if (!meta) {
+            const compId = btmaskComponentFromLayerName(layer.name);
+            if (!compId) continue;
+            const part = await btmaskPartFromCanvasLayer(layer, compId);
+            if (!part) continue;
+            seenComp[compId] = true;
+            if (compId === 'legacy') expr.legacy = part;
+            else expr.components[compId] = part;
+          } else if (meta.role === 'component') {
+            seenComp[meta.id] = true;
+            if (isEdited(layer)) expr.components[meta.id] = await btmaskCropLayer(layer);
+            else expr.components[meta.id] = Object.assign({}, meta.original,
+              { visible: layer.visible !== false });
+          } else if (meta.role === 'legacy') {
+            seenComp.legacy = true;
+            if (isEdited(layer)) expr.legacy = await btmaskCropLayer(layer);
+            else expr.legacy = Object.assign({}, meta.original,
+              { visible: layer.visible !== false });
+          }
+        }
+        M.EXPRESSION_COMPONENTS.forEach(comp => {
+          if (expr.components[comp.id] && !seenComp[comp.id])
+            delete expr.components[comp.id];
+        });
+        if (expr.legacy && !seenComp.legacy) delete expr.legacy;
+        if (!expr.legacy && !Object.keys(expr.components || {}).length)
+          delete model.expressions[exprId];
+      }
+    }
+    return { cfg: M.sanitizeConfig(cfg), edited: edited.length, ignored, converted: false };
+  }
+  window.edSaveBtmask = async function (baseName, dest) {
+    try {
+      const built = await buildBtmaskFromEditor();
+      const blob = new Blob([JSON.stringify(built.cfg, null, 2)], { type: 'application/json' });
+      const name = `${baseName || state.sourceName || 'mascara'}.btmask`;
+      await saveBlobWithDest(blob, name, 'btmask', dest === 'gallery' ? 'browser' : (dest || 'browser'),
+        `🎭 ${name} salvo (${built.edited} camada(s) editada(s) recortada(s) de volta` +
+        (built.converted ? '; Lizandra editada virou modelo próprio' : '') +
+        (built.ignored ? `; ${built.ignored} camada(s) sem vínculo .btmask ignorada(s)` : '') + ')!');
+    } catch (err) {
+      alert('Erro ao exportar .btmask: ' + err.message);
+    }
+  };
+  window.edOpenBtmaskData = edOpenBtmaskData;
+  window.edBtmaskLayerSpecs = btmaskLayerSpecs;
+  window.edBuildBtmaskFromEditor = buildBtmaskFromEditor;
+
   window.edOpenBtpicFile = async function (input) {
     const file = input.files && input.files[0];
     if (!file) return;
     try {
       const data = JSON.parse(await file.text());
+      if (data && data.format === 'biazzitech-mask') {
+        await edOpenBtmaskData(data, file.name);
+        input.value = '';
+        return;
+      }
       await loadBtpicData(data, file.name);
       state.galleryFileName = ''; state.galleryOwnedFile = '';
       state.galleryOwnedFile = '';
@@ -7385,6 +8168,7 @@
     if ($('ed-export-modal')) $('ed-export-modal').style.display = 'none';
     if (fmt === 'png' || fmt === 'jpg') exportFlatRaster(fmt, baseName, dest);
     else if (fmt === 'btpic') window.edSaveBtpic(baseName, dest);
+    else if (fmt === 'btmask') window.edSaveBtmask(baseName, dest);
     else if (fmt === 'psd') window.edExportPsd(baseName, dest);
     else if (fmt === 'svg') window.edOpenVectorizeModal();
     else if (fmt === 'pdf') window.edExportPdf(baseName, dest);

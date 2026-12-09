@@ -10,7 +10,7 @@ Guia rápido das novas ferramentas integradas entre o **Modelador 3D**, o **Edit
 
 - **Ribbon separada por categorias:**
   - **📄 Arquivo:** `📄 Novo (Limpar Palco)`, `📂 Abrir .bt3d`, `📥 Importar .OBJ/.STL`, `💾 Salvar .bt3d`, `⬇ .OBJ` e `⬇ .STL`.
-  - **🧱 Objetos & Formas:** primitivas (Esfera, Cubo, Cilindro, Pirâmide e Trapézio, cada botão com o ícone da sua forma em vez do “+” genérico — patch v1.10.23; `+Dorso`, `+Mão`, `+Boneco`), opção **`Adicionar ao palco`** (empilha novas peças sem apagar as existentes), seletor de objetos, **`🔗 Agrupar`**, **`🔓 Desagrupar`** e **`🗑️`** (excluir selecionado).
+  - **🧱 Objetos & Formas:** primitivas (Esfera, Cubo, Cilindro, Pirâmide e Trapézio, cada botão com o ícone da sua forma em vez do “+” genérico — patch v1.10.23; `+Dorso`, `+Mão`, `+Boneco`), inserir primitiva constrói a forma direto, sem executar código (`eval`), patch v1.10.36; opção **`Adicionar ao palco`** (empilha novas peças sem apagar as existentes), seletor de objetos, **`🔗 Agrupar`**, **`🔓 Desagrupar`** e **`🗑️`** (excluir selecionado).
   - **🔨 Malha & Simetria:** `▦ Subdividir`, `Simetria X` e `Arame`.
   - **👁️ Vistas & Motor:** `⊞ 5 Vistas`, `↺ Restaurar 5` e alternância entre **Canvas 2D** e **WebGL2 (MatCap GPU)**.
 - **Ferramenta `📦 Sel./Mover`:**
@@ -90,19 +90,97 @@ Guia rápido das novas ferramentas integradas entre o **Modelador 3D**, o **Edit
 
 ## 8. Máscara VTuber pré-definida (mockup, patch v1.10.32)
 
-> **É um mockup/protótipo**, não um editor VTuber completo: a máscara é
-> pré-definida (âncoras fixas), o yaw/pitch é aproximação 2D, não há
-> câmera virtual e gravar para a timeline ainda é caminho futuro.
+> Os exemplos Lizandra/Lagartixa usam âncoras pré-definidas. **➕ Novo**
+> e **🧭 Wizard** criam modelo próprio em etapas, com pseudo-3D
+> simplificado — não é 3D real. Não há câmera virtual e gravar para a
+> timeline ainda é caminho futuro.
 
 - **Abrir:** editor de **Vídeo → Animação & Rig → 🎭 Máscara VTuber
   (mockup)**. A prévia tem fundo transparente; o quadriculado é só
-  referência visual. O personagem de exemplo é uma lagartixa/gecko laranja de olhos grandes, sorrisão e crista (patch v1.10.35), desenhada por código,
-  sem asset externo e sem usar foto como textura; tronco e patas ficam fora da máscara transparente. As sobrancelhas do controle viram crista/cílios discretos sobre os olhos no exemplo.
+  referência visual. O exemplo padrão é a **Lizandra** (arte/personagem
+  do Fausto), recortada em partes PNG transparentes das folhas dele:
+  cabelo branco com pontas laranja, crista laranja/preta, escamas, olhos
+  âmbar de pupila vertical, roupa preta/laranja e cauda. As expressões
+  da folha (alegre/piscando, brava, triste/preocupada, surpresa,
+  entediada, envergonhada, beicinho e piscadinha/língua) entram como
+  sprites ligados aos sliders/parâmetros, por peso suave sobre o rosto
+  base neutro. No seletor
+  **Exemplo**, a lagartixa/gecko anterior (patch v1.10.35) continua
+  selecionável, junto de **Modelo próprio**.
+- **Novo/Wizard — modelo próprio:** **➕ Novo (editor livre)** começa
+  em branco com todas as seções abertas, em qualquer ordem e sem
+  checklist; **🧭 Wizard (guiado)** mostra uma etapa por vez, com
+  orientação, checklist, etapas futuras bloqueadas até desbloquear e
+  resumo final. Dá para alternar Livre/Guiado sem perder o rascunho.
+  Ambos abrem o criador em **janela separada** com preview persistente
+  (fechar mantém o rascunho; concluir salva na biblioteca). No topo do
+  criador, em qualquer etapa/modo, **📂 Importar .btmask** carrega um
+  arquivo (v2 modelo próprio ou v1 antigo) atualizando rascunho,
+  preview e biblioteca **sem fechar a janela** — se o rascunho atual
+  ainda não está salvo na biblioteca local, ele pede confirmação antes
+  de substituir, e arquivo inválido não altera nada — e **💾 Exportar
+  .btmask** salva o estado atual do rascunho/modelo. O mesmo par fica
+  na etapa **Testar/Salvar**. Cada
+  expressão controla **olho esquerdo, olho direito, sobrancelhas e
+  boca** juntos. A etapa Corpo e acessórios tem seções **Cauda,
+  Orelhas, Busto, Mãos/antebraços, Asas/acessório de costas, Brincos,
+  Colares e Itens customizados**. Na
+  **Biblioteca de VTubers** dá para excluir modelos seus com
+  confirmação; Lizandra/Lagartixa são padrão protegidas e excluir não
+  apaga `.btmask` exportado. **✨ Gerar via IA** nos itens/partes monta
+  prompt do tipo de asset e devolve rascunho para
+  aceitar/regenerar/descartar; com IA desabilitada nas Configurações o
+  botão não aparece e o servidor bloqueia a geração.
+  Etapas:
+  **Imagens** (frontal de busto obrigatória; esquerda/direita/cima/
+  baixo opcionais, preview/remover/trocar), **Rosto** (olhos separados,
+  sobrancelhas, boca, orelhas, cabelo, rosto/base; upload ou recorte da
+  frontal, posição/escala/rotação/ordem/visibilidade/âncora),
+  **Expressões** (neutra, alegre, brava, triste/preocupada, surpresa,
+  entediada, envergonhada, beicinho, piscadinha/língua, boca
+  fechada/aberta; upload/recorte ou folha 3×3), **Corpo e acessórios**
+  (pescoço/torso, busto, cauda opcional atrás ou à frente, mãos/
+  antebraços à frente do corpo, asas/acessório de costas atrás do
+  corpo — asas, tentáculos, pernas de aranha etc. —, acessório e itens
+  customizados como brincos/colares, com rig cabeça/corpo/física/idle/
+  twitch/olhar/boca), **Física** (orelhas acima/laterais/abaixo com idle
+  cachorro/gato/cavalo desligável; física secundária selecionável por
+  item — busto, cauda, acessório, asas/costas e mãos, cada um com
+  preset Desligado/Discreto/Cartoon/Exagerado e intensidade, salvos no
+  `.btmask`) e
+  **Testar/Salvar**. Yaw/pitch/inclinação fazem crossfade/parallax/
+  deformação leve entre frontal e vistas opcionais; sem vista, só a
+  frontal se move.
+- **Keyframes na timeline:** abaixo do preview, em **Live**, ajuste
+  **Manter pose por (frames)** e **Interpolar até o próximo em
+  (frames)** e clique **⏺ Adicionar para keyframe**. A janela não
+  fecha; a pose atual entra na camada própria da personagem
+  (`🎭 VTuber — <nome>`, criada ou reutilizada e selecionada, nunca a
+  camada ativa qualquer). Hold mantém a pose exata e a transição
+  interpola cabeça, olhos, sobrancelhas, boca e sorriso até o próximo
+  keyframe. A lista na janela edita hold/transição, remove e reordena;
+  salvar/abrir `.btvideo` preserva tudo.
 - **O que foi reaproveitado:** o modelo é um rig compatível com o
   **Rig 2D** existente (bones, pai/filho, comprimento, ângulo,
   `bone.part`, pose e âncoras calculadas pela mesma estrutura), com
-  partes em ordem de camada: cabelo de trás, rosto/base, olhos,
-  sobrancelhas, boca, cabelo da frente e acessório. O render usa o
+  partes em ordem de camada: asas/acessório de costas, cauda, crista,
+  cabelo de trás, pescoço/ombros/busto, rosto/base, olhos,
+  sobrancelhas, boca, cabelo da frente/franja, acessório e mãos/
+  antebraços. **Franja sempre à frente** (ligada por padrão, no modal e
+  no criador) desenha a franja por último, à frente de rosto, expressão,
+  acessório e itens — corrige a quebra em que o patch de expressão
+  cobria o centro da franja; **Cauda à frente** joga a cauda para a
+  frente do corpo/mãos. As opções ficam no `.btmask`
+  (`layerOptions`); arquivo antigo sem o campo abre com franja à frente
+  e cauda atrás. Os itens são combináveis para animação em geral, não
+  só VTuber/narradora: preview, OBS, keyframes da timeline e
+  spritesheet/export usam o mesmo render, sem sistema paralelo. A
+  etapa Expressões traz a **pré-lista pronta** (neutra, alegre, brava,
+  triste/preocupada, surpresa, entediada, envergonhada, beicinho,
+  piscadinha/língua, boca fechada/aberta): clique para preencher ou
+  remover cada uma. **Rotação**: parte/item e personagem inteiro giram
+  até 360° (slider -360° a 360°), salvo no `.btmask`, com encaixe do
+  quadro sem distorcer nem cortar. O render usa o
   canvas transparente do palco de Vídeo. O código novo é o modelo
   facial pré-definido, a deformação das partes e o adaptador de face
   mesh para parâmetros.
@@ -114,11 +192,106 @@ Guia rápido das novas ferramentas integradas entre o **Modelador 3D**, o **Edit
 - **Desenho próprio:** escolha a parte e use **📂 Imagem da parte**
   (PNG/JPG/WebP, de preferência transparente), ou **🖼 Imagem única**
   para recortar uma imagem pelas regiões pré-definidas.
-  **Restaurar exemplo** volta à lagartixa de código.
+  **Restaurar exemplo** volta ao exemplo selecionado (Lizandra ou
+  lagartixa) sem as imagens importadas. Cabelo, crista, cauda,
+  busto/roupa e acessório têm balanço de física secundária com presets
+  discretos, determinístico por parâmetros + tempo de simulação.
+  A Lizandra tem **torso estático** (pescoço/ombros/alças) e **busto**
+  em camada separada: o bounce translada só o busto. No modelo
+  próprio, separe igual — torso parado, parte **Busto** com a física —
+  e envie **olho esquerdo/direito fechado** na etapa Expressões para
+  piscar trocando a imagem, sem esmaecer nem achatar; expressão
+  dominante entra inteira, sem crossfade com a base.
   **💾 Exportar .btmask** / **📂 Importar .btmask** salvam e carregam
-  a configuração e as partes no formato versionado `.btmask` v1; uma
+  a configuração e as partes no formato versionado `.btmask` v2
+  (modelo próprio) ou v1 (exemplos antigos, que continuam abrindo); uma
   cópia leve também fica no navegador quando cabe. Isso não altera
   `.btvideo` nem `.btpic`.
+- **Editar .btmask no Editor de Imagens (v1.11.7):** **🎭 Abrir
+  .btmask** (Arquivo) abre a máscara sem zip: página **Base / Neutra**
+  com cada parte como camada nomeada na ordem de render (vistas,
+  asas/costas, cauda, crista, cabelo de trás, orelhas, torso, busto,
+  rosto, olhos abertos/fechados, sobrancelhas, boca, franja,
+  acessório, mãos/antebraços, itens customizados) e **uma página
+  nomeada por humor/expressão**, com olhos/sobrancelhas/boca (ou patch
+  legado) como camadas sobre cópias `Base — …`. Edite as camadas e
+  devolva com **Exportar/Salvar → BTMASK**: o round-trip preserva
+  partes, humores/componentes, nomes/ordem, transparência,
+  posição/escala/rotação e metadados não editados; camada editada é
+  recortada ao tamanho original da parte, apagar camada/página remove
+  o slot/humor, e camada nova sem vínculo é ignorada com aviso.
+  Salvar `.btpic` no meio guarda a origem para continuar. A Lizandra
+  padrão (sem PNGs no arquivo) materializa as PNGs embutidas com
+  aviso; editada, exporta como modelo próprio “Lizandra (editada)”.
+  Checklist manual: abrir um `.btmask` próprio, conferir ordem/nomes,
+  pintar numa página de humor, exportar BTMASK e reimportar na
+  Máscara VTuber conferindo o humor editado.
+  **Programa padrão:** com a associação ligada em Sobre/Atualizações,
+  duplo clique num `.btmask` abre o Studio já no Editor de Imagens
+  (inclusive se ele já estiver aberto); conferir ícone/descrição
+  “Máscara VTuber do BiazziTech Studio”. Se o Windows já tiver outro
+  padrão escolhido, ele não é substituído à força: use botão direito →
+  **Abrir com → BiazziTech Studio → Sempre** (ou Configurações →
+  Aplicativos → Aplicativos padrão). Desligar a associação no Studio
+  remove o registro dele sem apagar o de outros programas.
+- **Renomear página:** botão direito na miniatura → **Renomear…**,
+  duplo clique na miniatura/rótulo do palco ou **F2** com a miniatura
+  focada (**Shift+F10** abre o menu de contexto). O nome é referência
+  do autor: aparece na faixa e no rótulo, persiste no `.btpic` v2 e
+  não muda numeração, capa/contracapa/lombada/alerta, duplas,
+  PDF/booklet nem texto alternativo. Num documento `.btmask`, se o
+  nome da página trouxer um humor da pré-lista (ex.: “Alegre”,
+  “Expressão — Brava”, “boca aberta”; caixa/acento não importam, mesma
+  normalização dos auto-rigs), a página vincula automaticamente àquele
+  slot e ganha o selo **🎭** na faixa. Renomear para um nome sem humor
+  mantém o vínculo interno; duplicar uma página de humor não herda o
+  slot — o conflito aparece com **⚠** e exportar com duas páginas no
+  mesmo humor para com erro claro, sem sobrescrever silenciosamente.
+- **Tutorial — monte sua própria personagem VTuber:** a Lizandra é só
+  o exemplo do processo; o objetivo é cada usuário montar e subir a
+  própria personagem, com arte própria ou imagens geradas.
+  1. **Gere a folha do personagem** (IA gratuita/local ou desenho
+     próprio; nada exige IA paga): frente, busto, fundo simples e a
+     mesma personagem em expressões. Prompt de exemplo: *"folha de
+     personagem anime, vista frontal de busto, fundo branco simples,
+     mesma personagem em grade de expressões: neutra, alegre piscando,
+     brava, triste, surpresa, entediada, envergonhada, beicinho,
+     piscadinha com língua; cabelo e roupa consistentes, sem texto"*.
+     Gere também vista com cauda/acessórios se o modelo tiver — foi
+     assim com as folhas da Lizandra (busto + expressões e corpo
+     inteiro com cauda).
+  2. **Recorte por parte em PNG transparente**, na ordem de desenho:
+     asas/acessório de costas, cauda, crista, cabelo de trás,
+     pescoço/ombros/busto, rosto/base, olhos/pálpebras, sobrancelhas,
+     boca/expressões, cabelo da frente/franja, acessório,
+     mãos/antebraços. Remova o fundo e confira sobre fundo escuro:
+     sem halo branco.
+  3. **Reconstrua o escondido**: pele sob olhos/boca no rosto base e o
+     que fica atrás de cabelo/roupa, para não abrir buraco ao mover.
+     Expressões da folha viram sprites alinhados a olhos/sobrancelhas/
+     boca do rosto base.
+  4. **Importe na Máscara VTuber**: escolha a parte e use **📂 Imagem
+     da parte** para cada PNG (ou **🖼 Imagem única** para recorte
+     automático); ligue **Mostrar âncoras/partes** e alinhe cada parte
+     à sua âncora, na ordem acima.
+  5. **Teste a simulação**: cabeça, piscar, olhar, sobrancelhas, boca e
+     sorriso; balanço de física secundária selecionável em cabelo/
+     crista/busto/cauda/acessório/asas/mãos; **Franja sempre à frente**
+     se a franja quebrar sobre o rosto e **Cauda à frente** se ela for
+     na frente do corpo; **Calibrar neutro**, sensibilidade, suavização
+     e espelho.
+  6. **Salve e use ao vivo**: **💾 Exportar .btmask** / **📂 Importar
+     .btmask**; OBS Browser Source em `/vtuber-obs.html` e
+     rastreamento por webcam local após clique.
+  7. **Áudio/voz da narradora**: o Studio ainda não gera áudio/voz da
+     personagem — não há TTS nem lip-sync automático. Grave/forneça o
+     áudio externamente e sincronize na timeline do vídeo ou no OBS; a
+     boca segue os parâmetros/keyframes animados.
+  8. **Erros comuns**: partes juntas numa imagem só, fundo branco
+     virando retângulo, expressão desalinhada, buraco ao mover
+     (faltou reconstruir o escondido) e PNG pesado (reduza para
+     ~512–1024 px por parte). O mesmo tutorial está dentro do modal,
+     em **Tutorial: seu próprio modelo VTuber**.
 - **Webcam opcional:** **📷 Rastreamento por webcam** abre uma janela
   isolada. Nada é baixado e a webcam não liga até clicar em
   **Baixar módulo e ligar webcam** nela. Esse clique baixa o módulo
@@ -137,9 +310,36 @@ Guia rápido das novas ferramentas integradas entre o **Modelador 3D**, o **Edit
   ajustando a porta do Studio). O fundo é transparente; a máscara e os
   parâmetros sincronizam pelo estado local em memória. Não é uma
   câmera virtual.
-- **Limites atuais:** máscara editável livre, física secundária,
-  gravação de keyframes para a timeline e câmera virtual não fazem
-  parte deste mockup. O botão **Gravar p/ timeline (futuro)** está
+- **Limites atuais:** pseudo-3D é crossfade/parallax/deformação, não
+  reconstrução 3D; recorte é por região retangular, sem remoção
+  automática de fundo; gravação de keyframes para a timeline e câmera
+  virtual não fazem parte deste mockup. O botão **Gravar p/ timeline (futuro)** está
   desabilitado de propósito.
   - [PRINT: 64-mascara-vtuber-mockup.png — modal da Máscara VTuber (mockup) com a prévia transparente, sliders de simulação e botões de webcam/OBS; se der, a página OBS transparente ao lado]
+  - [PRINT: 68-vtuber-novo-wizard.png — Wizard VTuber na etapa Imagens/Rosto e modelo próprio de teste na prévia]
+  - [PRINT: 67-vtuber-lizandra.png — Lizandra neutra e alegre/piscando na prévia transparente, com crista/cabelo/cauda visíveis e seletor de exemplo]
 
+
+## 9. Física secundária genérica no Rig 2D (pós-1.11.0)
+
+- **Onde ligar:** Vídeo → **Animação & Rig** → **🦴 Rig 2D**. Na lista de
+  ossos do wizard, cada osso (exceto a raiz) tem **Física secundária**:
+  checkbox, preset **Discreto**, **Cartoon** ou **Exagerado** e sliders de
+  **rigidez**, **amortecimento**, **gravidade** e **amplitude** (limite do
+  desvio em graus). Mexer num slider vira **Personalizado**. O modelo
+  **Física secundária — orelha e cauda (exemplo)** já vem ligado, sem
+  precisar de imagem externa.
+- **Para que serve:** qualquer parte mole ou pendente que deva atrasar e
+  balançar em relação ao corpo — cabelo, roupa, orelha, cauda, mochila e
+  afins. Anime a pose base com keyframes e **Tween**; a física reage ao
+  movimento da âncora e do ângulo base. Handles de edição continuam na
+  pose base, então IK e arraste de juntas não mudam.
+- **Determinística:** o resultado de cada quadro é função pura das poses
+  base dos quadros anteriores, do fps e dos parâmetros. Preview, scrub,
+  loop e exportação (WebM/MP4/GIF e **🎞️ → Spritesheet**, que recorta a
+  animação pelo mesmo render) mostram exatamente o mesmo balanço, sem
+  depender do relógio nem da ordem em que você viu os quadros.
+- **Arquivo:** os parâmetros ficam em `bone.physics`, campo opcional do
+  rig dentro do `.btvideo`, desligado por padrão. Projeto antigo sem o
+  campo abre e anima como antes; valores fora da faixa são clampados.
+  - [PRINT: 66-fisica-secundaria-rig.png — wizard do Rig 2D com o modelo orelha/cauda, painel de Física secundária aberto e a cauda deslocada num quadro do meio da animação]

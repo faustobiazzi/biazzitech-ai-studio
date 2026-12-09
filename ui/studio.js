@@ -2963,6 +2963,10 @@ async function loadMe() {
       const cb = document.getElementById('cfg-net-log');
       if (cb && d && d.ok) cb.checked = !!d.monitor_network;
     }).catch(() => {});
+    fetch('/api/config/app-window').then(r => r.json()).then(d => {
+      const cb = document.getElementById('cfg-app-window');
+      if (cb && d && d.ok) cb.checked = !!d.app_window;
+    }).catch(() => {});
     setInterval(() => {
       if (document.hidden) return;
       const aiActive = ['view-chat', 'view-image', 'view-config'].some(id => document.getElementById(id)?.classList.contains('active'));
@@ -3318,6 +3322,7 @@ window.btApplyAiMode = function () {
   document.body.classList.toggle('no-ai-mode', off);
   // Autogeração de texto alternativo segue o mesmo interruptor.
   if (window.edRefreshAltAiButton) window.edRefreshAltAiButton();
+  if (window.btVtuberRefreshAiButtons) window.btVtuberRefreshAiButtons();
   if (off) {
     const activeChat = document.querySelector('#view-chat.active');
     if (activeChat) {
@@ -4121,6 +4126,18 @@ window.toggleConsoleNetLog = async function (enabled) {
   } catch (e) { /* ignore */ }
 };
 
+window.toggleAppWindowMode = async function (enabled) {
+  try {
+    const r = await fetch('/api/config/app-window', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ app_window: !!enabled }),
+    });
+    const d = await r.json();
+    if (window.setStatus) setStatus(d && d.app_window ? 'Modo janela dedicada ativado (vale na próxima abertura do Studio).' : 'Abertura no navegador padrão restaurada.');
+  } catch (e) { /* ignore */ }
+};
+
 let _galImportState = null;
 
 // Mescla um .btpic como o Editor faz ao exportar: usa a prévia gravada ('preview') quando existe;
@@ -4339,10 +4356,11 @@ window.btToggleBar = function (id, btn, force) {
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', go); else setTimeout(go, 0);
 })();
 
-// ================= ABRIR COM DUPLO CLIQUE (.btpic / .bt3d / .btvideo) =================
+// ============ ABRIR COM DUPLO CLIQUE (.btpic / .btmask / .bt3d / .btvideo) ============
 // O lançador abre /?abrir=CÓDIGO; aqui buscamos o arquivo e abrimos no editor certo.
 (function btOpenLaunchFile() {
-  const HANDLERS = { image: 'edOpenBtpicFile', video: 'vidLoadProject', model3d: 'm3dLoadProject' };
+  const HANDLERS = { image: 'edOpenBtpicFile', btmask: 'edOpenBtmaskFile', video: 'vidLoadProject', model3d: 'm3dLoadProject' };
+  const EDITOR_TABS = { btmask: 'image' };
   const go = async () => {
     const params = new URLSearchParams(location.search);
     const tok = params.get('abrir');
@@ -4373,7 +4391,7 @@ window.btToggleBar = function (id, btn, force) {
     const fn = HANDLERS[d.kind];
     if (!fn) return;
     if (typeof switchTab === 'function') switchTab('editors', edBtn);
-    if (typeof switchEditorTab === 'function') switchEditorTab(d.kind);
+    if (typeof switchEditorTab === 'function') switchEditorTab(EDITOR_TABS[d.kind] || d.kind);
     for (let i = 0; i < 100 && typeof window[fn] !== 'function'; i++) await new Promise(res => setTimeout(res, 100));
     await new Promise(res => setTimeout(res, 250));   // deixa o editor terminar de montar
     if (typeof window[fn] !== 'function') { alert('O editor deste arquivo não carregou.'); return; }

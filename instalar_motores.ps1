@@ -179,8 +179,8 @@ Write-Host "[2/6] Instalando o BiazziTech Studio em $appDir..." -ForegroundColor
 New-Item -ItemType Directory -Path $appDir -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $appHome "imagens") -Force | Out-Null
 
-$tools = @("biazzitech_studio.py", "studio_server.py", "provider_router.py", "image_providers.py", "access_control.py", "doc_extract.py", "prompt_assist.py", "characters.py", "comic_layouts.py", "conversations.py", "web_search.py", "godot_export.py", "sff_importer.py", "sprite_export.py", "psd_export.py", "vectorize_svg.py", "swf_importer.py", "blend_importer.py", "video_assets.py", "lore_universe.py", "doc_editor.py", "sd_local.py", "studio_ui.html",
-           "studio_mcp.py", "studio_cli.py", "free_image_gen.py", "pixai_gen.py", "model_health.py", "auto_update.py", "file_assoc.py", "VERSION")
+$tools = @("biazzitech_studio.py", "studio_server.py", "provider_router.py", "image_providers.py", "access_control.py", "rate_limit.py", "doc_extract.py", "prompt_assist.py", "characters.py", "comic_layouts.py", "conversations.py", "web_search.py", "godot_export.py", "sff_importer.py", "sprite_export.py", "psd_export.py", "vectorize_svg.py", "swf_importer.py", "blend_importer.py", "video_assets.py", "lore_universe.py", "project_store.py", "project_export.py", "doc_editor.py", "sd_local.py", "studio_ui.html",
+           "studio_mcp.py", "mcp_paths.py", "studio_cli.py", "free_image_gen.py", "pixai_gen.py", "model_health.py", "auto_update.py", "file_assoc.py", "VERSION")
 foreach ($t in $tools) {
     $src = Join-Path $sourceDir $t
     if (Test-Path $src) {

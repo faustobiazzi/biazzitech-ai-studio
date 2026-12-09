@@ -312,7 +312,7 @@ class TestRibbonStyleStatic(unittest.TestCase):
 
     def test_compact_still_icon_only_elsewhere(self):
         css = _load_css()
-        self.assertIn("body.rib-compact .rib-cap, body.rib-compact .rib-txt { display: none; }", css)
+        self.assertIn("body.rib-compact .rib-cap, body.rib-compact .rib-txt:not(.rib-txt-only) { display: none; }", css)
         self.assertIn("body.rib-compact .rib-ico { font-size: var(--fs-ico-sm); }", css)
 
     def test_manual_documents_new_style(self):
