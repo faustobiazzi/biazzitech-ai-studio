@@ -990,8 +990,12 @@ def _discover_models(pid):
         ranked = []
         for pattern in cfg.get("prefer", []):
             ranked += [i for i in ids if pattern in i and i not in ranked]
+        if cfg.get("local"):
+            # Modelo local de visão não pode ficar fora da lista só
+            # porque os preferidos de código ocuparam as vagas.
+            ranked += [i for i in ids if VISION_HINT.search(i) and i not in ranked]
         ranked += [i for i in ids if i not in ranked]
-        ranked = ranked[:6]
+        ranked = ranked[:12] if cfg.get("local") else ranked[:6]
         if ranked:
             _update(pid, lambda s: s.__setitem__("discovered", {"models": ranked, "model": ranked[0], "at": time.time()}))
             return ranked
@@ -1027,7 +1031,7 @@ def resolve_models(pid, requested):
     return fresh
 
 
-VISION_HINT = re.compile(r"(vl|vision|llama-4|gemma-3|gemma3|pixtral|qwen2\.5-vl|qwen3-vl|gpt-4o|gemini|claude|grok)", re.I)
+VISION_HINT = re.compile(r"(vl|vision|llava|moondream|minicpm-v|bakllava|llama-4|llama3\.2-vision|gemma-3|gemma3|pixtral|qwen2\.5-vl|qwen3-vl|gpt-4o|gemini|claude|grok)", re.I)
 
 
 def payload_has_images(payload):
@@ -1042,6 +1046,11 @@ def accepts_images(pid):
     cfg = PROVIDERS[pid]
     if cfg.get("custom"):
         return bool(cfg.get("vision"))
+    if base_id(pid) == "ollama":
+        # Ollama local: depende do modelo instalado — open_chat só
+        # deixa passar modelo com dica de visão (VISION_HINT); modelo
+        # só-texto nunca recebe imagem.
+        return True
     return not cfg.get("no_images")
 
 
@@ -1540,6 +1549,13 @@ def open_chat(payload, explicit_deepseek_key=None, only=None, timeout=90):
             attempts.append({"provider": pid, "skipped": "não aceita imagens"})
             continue
         models = resolve_models(pid, requested)
+        if with_images and base_id(pid) == "ollama":
+            # Local só com modelo de visão conhecido: sem um, pula o
+            # provedor em vez de mandar imagem para modelo só-texto.
+            models = [m for m in models if VISION_HINT.search(m)]
+            if not models:
+                attempts.append({"provider": pid, "skipped": "sem modelo local de visão"})
+                continue
         if with_images and len(models) > 1:
             # com imagens, modelos que enxergam vêm primeiro (ex.: os ':free' com 'vl' no OpenRouter)
             models = sorted(models, key=lambda m: 0 if VISION_HINT.search(m) else 1)

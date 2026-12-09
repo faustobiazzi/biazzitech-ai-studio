@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 340 380" width="340" height="380" font-family="sans-serif">
+  <!-- Diagrama da geometria de sangria e marcações — Editor de Imagens, .btpic v2.
+       Valores reais do código (ui/pixel_editor.js, marksGeom):
+       A4 retrato @ 150 dpi = 1240×1754 px; sangria 3 mm = 17,7 px;
+       Caixa de Desenho = recuo de 10 mm = 59,1 px; numeração 30×10 mm = 177×59 px,
+       5 mm acima da linha de corte; marcas de corte 5 mm, afastadas 3 mm do corte.
+       Escala do desenho: 0,16 (1240 px -> 198 px). -->
+  <rect x="0" y="0" width="340" height="380" fill="#ffffff"/>
+  <text x="170" y="16" text-anchor="middle" font-size="13" font-weight="bold" fill="#111111">A4 retrato @ 150 dpi — 1240×1754 px</text>
+
+  <!-- Régua superior: origem 0 na linha de corte, tiques a cada 10 mm -->
+  <g font-size="8" fill="#111111">
+    <text x="62" y="38" text-anchor="middle">0</text>
+    <text x="72" y="38" text-anchor="middle">10</text>
+    <text x="81" y="38" text-anchor="middle">20</text>
+    <text x="91" y="38" text-anchor="middle">30</text>
+    <text x="100" y="38" text-anchor="middle">40</text>
+    <text x="110" y="38" text-anchor="middle">50</text>
+    <text x="120" y="38" text-anchor="middle">60</text>
+    <text x="129" y="38" text-anchor="middle">70</text>
+    <text x="139" y="38" text-anchor="middle">80</text>
+    <text x="148" y="38" text-anchor="middle">90</text>
+    <text x="158" y="38" text-anchor="middle">100</text>
+    <text x="168" y="38" text-anchor="middle">110</text>
+    <text x="177" y="38" text-anchor="middle">120</text>
+    <text x="187" y="38" text-anchor="middle">130</text>
+    <text x="196" y="38" text-anchor="middle">140</text>
+    <text x="206" y="38" text-anchor="middle">150</text>
+    <text x="216" y="38" text-anchor="middle">160</text>
+    <text x="226" y="38" text-anchor="middle">170</text>
+    <text x="236" y="38" text-anchor="middle">180</text>
+    <text x="242" y="38" text-anchor="middle">190</text>
+    <text x="251" y="38" text-anchor="middle">200</text>
+  </g>
+  <g stroke="#111111" stroke-width="1">
+    <line x1="60" y1="42" x2="260" y2="42"/>
+    <line x1="62" y1="42" x2="62" y2="47"/><line x1="72" y1="42" x2="72" y2="45"/>
+    <line x1="81" y1="42" x2="81" y2="45"/><line x1="91" y1="42" x2="91" y2="45"/>
+    <line x1="100" y1="42" x2="100" y2="45"/><line x1="110" y1="42" x2="110" y2="45"/>
+    <line x1="120" y1="42" x2="120" y2="45"/><line x1="129" y1="42" x2="129" y2="45"/>
+    <line x1="139" y1="42" x2="139" y2="45"/><line x1="148" y1="42" x2="148" y2="45"/>
+    <line x1="158" y1="42" x2="158" y2="45"/><line x1="168" y1="42" x2="168" y2="45"/>
+    <line x1="177" y1="42" x2="177" y2="45"/><line x1="187" y1="42" x2="187" y2="45"/>
+    <line x1="196" y1="42" x2="196" y2="45"/><line x1="206" y1="42" x2="206" y2="45"/>
+    <line x1="216" y1="42" x2="216" y2="45"/><line x1="226" y1="42" x2="226" y2="45"/>
+    <line x1="236" y1="42" x2="236" y2="45"/><line x1="242" y1="42" x2="242" y2="45"/>
+    <line x1="251" y1="42" x2="251" y2="47"/>
+  </g>
+  <text x="60" y="34" font-size="8" fill="#111111">mm (0 = corte)</text>
+
+  <!-- Papel + sangria (faixa magenta fora do corte) -->
+  <rect x="60" y="50" width="198" height="281" fill="#ffffff" stroke="#999999" stroke-width="1"/>
+  <g fill="rgba(255,0,255,0.12)">
+    <rect x="60" y="50" width="198" height="2.8"/>
+    <rect x="60" y="328.2" width="198" height="2.8"/>
+    <rect x="60" y="52.8" width="2.8" height="275.4"/>
+    <rect x="255.2" y="52.8" width="2.8" height="275.4"/>
+  </g>
+  <!-- Linha de corte -->
+  <rect x="62.8" y="52.8" width="192.4" height="275.4" fill="none" stroke="#ff00ff" stroke-width="1.5" stroke-dasharray="5 3"/>
+  <!-- Marcas de corte nos 4 cantos: 5 mm de comprimento, 3 mm afastadas -->
+  <g stroke="#ff00ff" stroke-width="1.5">
+    <line x1="59.8" y1="52.8" x2="59" y2="52.8"/><line x1="62.8" y1="49.8" x2="62.8" y2="49"/>
+    <line x1="258.2" y1="52.8" x2="259" y2="52.8"/><line x1="255.2" y1="49.8" x2="255.2" y2="49"/>
+    <line x1="59.8" y1="328.2" x2="59" y2="328.2"/><line x1="62.8" y1="331.2" x2="62.8" y2="332"/>
+    <line x1="258.2" y1="328.2" x2="259" y2="328.2"/><line x1="255.2" y1="331.2" x2="255.2" y2="332"/>
+  </g>
+  <!-- Caixa de Desenho: recuo de 10 mm -->
+  <rect x="72.3" y="62.3" width="173.4" height="256.4" fill="none" stroke="#29adff" stroke-width="1" stroke-dasharray="4 3"/>
+  <text x="74" y="70" font-size="8" fill="#29adff">Caixa de Desenho</text>
+  <!-- Área de numeração: 30×10 mm, 5 mm acima do corte inferior -->
+  <rect x="144.8" y="313.8" width="28.4" height="9.4" fill="#ffffff" stroke="#ff00ff" stroke-width="1" stroke-dasharray="3 2"/>
+  <text x="159" y="320.5" text-anchor="middle" font-size="6.5" fill="#111111">Página 1 de 4</text>
+
+  <!-- Legenda -->
+  <g font-size="10" fill="#111111">
+    <line x1="262" y1="60" x2="278" y2="60" stroke="#ff00ff" stroke-width="1.5" stroke-dasharray="5 3"/>
+    <text x="282" y="63">Linha de corte</text>
+    <text x="282" y="64" font-size="8" fill="#555555">(210×297 mm)</text>
+    <rect x="262" y="74" width="14" height="8" fill="rgba(255,0,255,0.12)" stroke="#ff00ff" stroke-width="0.7"/>
+    <text x="282" y="81">Sangria 3 mm</text>
+    <text x="282" y="92" font-size="8" fill="#555555">(fora do corte)</text>
+    <line x1="262" y1="102" x2="278" y2="102" stroke="#29adff" stroke-width="1" stroke-dasharray="4 3"/>
+    <text x="282" y="105">Caixa de Desenho</text>
+    <text x="282" y="116" font-size="8" fill="#555555">(recuo 10 mm)</text>
+    <rect x="262" y="126" width="14" height="8" fill="#ffffff" stroke="#ff00ff" stroke-width="0.7" stroke-dasharray="3 2"/>
+    <text x="282" y="133">Numeração</text>
+    <text x="282" y="144" font-size="8" fill="#555555">(30×10 mm, só miolo)</text>
+    <text x="60" y="352" font-size="9">A régua marca 0 no corte; a sangria aparece em mm negativos.</text>
+    <text x="60" y="366" font-size="9">Nada disso sai na exportação final — só na prova (_prova).</text>
+  </g>
+</svg>

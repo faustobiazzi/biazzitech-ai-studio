@@ -2,6 +2,80 @@
 (function () {
   const DEG = Math.PI / 180;
 
+  // Tipos de câmera/projeção da Guia 3D (patch v1.10.31). Arquivos antigos
+  // não têm estes campos: o padrão é perspectiva + sem foco, exatamente como
+  // antes. Os campos novos são opcionais e viajam na cena (JSON) da Guia.
+  const CAMERA_PROJECTIONS = ['perspective', 'orthographic', 'fisheye', 'panoramic'];
+  const FOCUS_PRESETS = {
+    none: { amount: 0, tolerance: Infinity },
+    portrait: { amount: 55, tolerance: 0.55 },
+    macro: { amount: 85, tolerance: 0.22 },
+    landscape: { amount: 25, tolerance: 2.4 },
+    tiltshift: { amount: 70, tolerance: Infinity },
+  };
+
+  function clampNum(v, lo, hi, def) {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return def;
+    return Math.max(lo, Math.min(hi, n));
+  }
+
+  function normalizeCamera(cam) {
+    const c = cam || {};
+    const dist = clampNum(c.dist, 2.0, 14, 6.2);
+    const focusPreset = Object.prototype.hasOwnProperty.call(FOCUS_PRESETS, c.focusPreset)
+      ? c.focusPreset : 'none';
+    return {
+      ...c,
+      yaw: clampNum(c.yaw, -180, 180, 0),
+      pitch: clampNum(c.pitch, -45, 85, 0),
+      dist,
+      fov: clampNum(c.fov, 12, 110, 45),
+      panX: clampNum(c.panX, -10000, 10000, 0),
+      panY: clampNum(c.panY, -10000, 10000, 0),
+      projection: CAMERA_PROJECTIONS.includes(c.projection) ? c.projection : 'perspective',
+      distortion: clampNum(c.distortion, 0, 100, 65),
+      focusPreset,
+      focusDist: clampNum(c.focusDist, 1.5, 16, dist),
+      focusAmount: clampNum(c.focusAmount, 0, 100, FOCUS_PRESETS[focusPreset].amount),
+    };
+  }
+
+  // Aplica um preset de foco: define distância/intensidade iniciais coerentes
+  // com a distância atual da câmera. Depois o usuário pode ajustar os dois
+  // sliders manuais sem perder o perfil (tolerância) do preset.
+  function applyFocusPreset(cam, preset) {
+    const base = normalizeCamera({ ...(cam || {}), focusPreset: preset });
+    const p = base.focusPreset;
+    if (p === 'portrait') { base.focusDist = base.dist; base.focusAmount = 55; }
+    else if (p === 'macro') { base.focusDist = base.dist; base.focusAmount = 85; }
+    else if (p === 'landscape') { base.focusDist = Math.min(16, base.dist * 1.7); base.focusAmount = 25; }
+    else if (p === 'tiltshift') { base.focusDist = base.dist; base.focusAmount = 70; }
+    else { base.focusAmount = 0; }
+    return base;
+  }
+
+  // Setter único usado pelos dois editores: aceita string (seletores) e
+  // número (sliders), sempre devolvendo a câmera normalizada/clampada.
+  function setCameraValue(cam, key, value) {
+    const cur = cam || {};
+    if (key === 'focusPreset') return applyFocusPreset(cur, String(value || 'none'));
+    if (key === 'projection') {
+      return normalizeCamera({ ...cur, projection: String(value || 'perspective') });
+    }
+    return normalizeCamera({ ...cur, [key]: Number(value) });
+  }
+
+  // Desfoque (px, antes da escala de tela) pela profundidade real da cena.
+  // Tilt-shift é faixa em tela e não usa esta função.
+  function focusBlurForDepth(cam, z) {
+    const c = normalizeCamera(cam);
+    if (c.focusPreset === 'none' || c.focusPreset === 'tiltshift' || c.focusAmount <= 0) return 0;
+    const tol = FOCUS_PRESETS[c.focusPreset].tolerance;
+    const excess = Math.max(0, Math.abs((Number(z) || 0) - c.focusDist) - tol);
+    return Math.min(12, excess * (c.focusAmount / 100) * 6);
+  }
+
   function vAdd(a, b) { return [a[0] + b[0], a[1] + b[1], a[2] + b[2]]; }
   function vSub(a, b) { return [a[0] - b[0], a[1] - b[1], a[2] - b[2]]; }
   function vScale(a, s) { return [a[0] * s, a[1] * s, a[2] * s]; }
@@ -68,7 +142,11 @@
 
   function createDefaultScene() {
     return {
-      camera: { yaw: 32, pitch: 20, dist: 6.2, fov: 45, panX: 0, panY: 0 },
+      camera: {
+        yaw: 32, pitch: 20, dist: 6.2, fov: 45, panX: 0, panY: 0,
+        projection: 'perspective', distortion: 65,
+        focusPreset: 'none', focusDist: 6.2, focusAmount: 0,
+      },
       ambient: 0.24,
       lights: [makeLightObj(1)],
       selectedLightId: 'g3dl_1',
@@ -198,9 +276,10 @@
   }
 
   function getCameraBasis(cam) {
-    const yaw = (cam.yaw || 0) * DEG;
-    const pitch = (cam.pitch || 0) * DEG;
-    const dist = Math.max(2.0, cam.dist || 6.2);
+    const c = normalizeCamera(cam);
+    const yaw = c.yaw * DEG;
+    const pitch = c.pitch * DEG;
+    const dist = c.dist;
     // Camera position orbiting around (0, 0.9, 0)
     const target = [0, 0.85, 0];
     const dir = [
@@ -222,11 +301,119 @@
     if (cz <= 0.15) return null;
     const cx = vDot(rel, basis.right);
     const cy = vDot(rel, basis.up);
-    const fov = Math.max(12, Math.min(110, cam.fov || 45));
+    const fov = clampNum(cam && cam.fov, 12, 110, 45);
     const focal = (Math.min(w, h) * 0.52) / Math.tan((fov * 0.5) * DEG);
-    const sx = w * 0.5 + (cam.panX || 0) + (cx / cz) * focal;
-    const sy = h * 0.5 + (cam.panY || 0) - (cy / cz) * focal;
-    return { x: sx, y: sy, z: cz, scale: focal / cz };
+    const panX = clampNum(cam && cam.panX, -10000, 10000, 0);
+    const panY = clampNum(cam && cam.panY, -10000, 10000, 0);
+    const proj = (cam && CAMERA_PROJECTIONS.includes(cam.projection)) ? cam.projection : 'perspective';
+    let ox, oy, scale = focal / cz;
+    if (proj === 'orthographic') {
+      // Mesma escala da perspectiva no plano do alvo (cz == dist): trocar de
+      // tipo não faz o objeto explodir nem sumir. Dist/FOV seguem mandando
+      // no tamanho, só some a convergência das paralelas.
+      const dist = clampNum(cam && cam.dist, 2.0, 14, 6.2);
+      scale = focal / dist;
+      ox = cx * scale;
+      oy = cy * scale;
+    } else if (proj === 'fisheye' || proj === 'panoramic') {
+      const t = clampNum(cam && cam.distortion, 0, 100, 65) / 100;
+      const px = (cx / cz) * focal;
+      const py = (cy / cz) * focal;
+      if (t <= 0) {
+        ox = px; oy = py;
+      } else if (proj === 'fisheye') {
+        // Equidistante (r ∝ θ) misturada com a retilínea pela intensidade:
+        // 0% = perspectiva atual, 100% = fisheye forte (~170° no total).
+        const r = Math.hypot(cx, cy);
+        const theta = Math.atan2(r, cz);
+        const halfFov = fov * 0.5;
+        const thetaMax = (halfFov + t * Math.max(0, 85 - halfFov)) * DEG;
+        const rFish = (Math.min(w, h) * 0.52) * (theta / Math.max(0.05, thetaMax)) * (1 + 0.45 * t);
+        const rPersp = Math.hypot(px, py);
+        const rOut = (1 - t) * rPersp + t * rFish;
+        const k = rPersp > 1e-9 ? rOut / rPersp : 0;
+        ox = px * k; oy = py * k;
+        scale = focal / cz * Math.max(0.05, k);
+      } else {
+        // Cilíndrica: X ∝ ângulo horizontal, Y pela altura no cilindro.
+        const halfFov = fov * 0.5;
+        const alphaMax = (halfFov + t * Math.max(0, 85 - halfFov)) * DEG;
+        const focalCyl = (Math.min(w, h) * 0.52) / Math.max(0.05, alphaMax) * (1 + 0.45 * t);
+        const cylX = Math.atan2(cx, cz) * focalCyl;
+        const cylY = (cy / Math.max(0.15, Math.hypot(cx, cz))) * focalCyl;
+        ox = (1 - t) * px + t * cylX;
+        oy = (1 - t) * py + t * cylY;
+      }
+    } else {
+      ox = (cx / cz) * focal;
+      oy = (cy / cz) * focal;
+    }
+    return { x: w * 0.5 + panX + ox, y: h * 0.5 + panY - oy, z: cz, scale };
+  }
+
+  function cameraNeedsCurve(cam) {
+    const c = normalizeCamera(cam);
+    return (c.projection === 'fisheye' || c.projection === 'panoramic') && c.distortion > 1;
+  }
+
+  // Subdivisão com teto: só em fisheye/panorâmica e só em aresta longa.
+  // Devolve polígonos (listas de pontos 3D) a partir de um polígono.
+  function subdividePolygon(pts, n) {
+    if (!pts || pts.length < 3 || n <= 1) return [pts];
+    const lerpPt = (a, b, t) => [
+      a[0] + (b[0] - a[0]) * t,
+      a[1] + (b[1] - a[1]) * t,
+      a[2] + (b[2] - a[2]) * t,
+    ];
+    const out = [];
+    if (pts.length === 4) {
+      const [a, b, c, d] = pts;
+      const grid = [];
+      for (let j = 0; j <= n; j++) {
+        const row = [];
+        for (let i = 0; i <= n; i++) {
+          row.push(lerpPt(lerpPt(a, b, i / n), lerpPt(d, c, i / n), j / n));
+        }
+        grid.push(row);
+      }
+      for (let j = 0; j < n; j++) {
+        for (let i = 0; i < n; i++) {
+          out.push([grid[j][i], grid[j][i + 1], grid[j + 1][i + 1], grid[j + 1][i]]);
+        }
+      }
+      return out;
+    }
+    // Triângulo ou polígono maior: leque de triângulos subdivididos.
+    for (let k = 1; k + 1 < pts.length; k++) {
+      const a = pts[0], b = pts[k], c = pts[k + 1];
+      const P = (i, j) => [
+        a[0] + (b[0] - a[0]) * (i / n) + (c[0] - a[0]) * (j / n),
+        a[1] + (b[1] - a[1]) * (i / n) + (c[1] - a[1]) * (j / n),
+        a[2] + (b[2] - a[2]) * (i / n) + (c[2] - a[2]) * (j / n),
+      ];
+      for (let i = 0; i < n; i++) {
+        for (let j = 0; j < n - i; j++) {
+          out.push([P(i, j), P(i + 1, j), P(i, j + 1)]);
+          if (j < n - i - 1) out.push([P(i + 1, j), P(i + 1, j + 1), P(i, j + 1)]);
+        }
+      }
+    }
+    return out;
+  }
+
+  function subdivisionFor(pts, cam, basis, w, h) {
+    if (!cameraNeedsCurve(cam)) return 1;
+    let maxWorld = 0, maxProj = 0;
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i], b = pts[(i + 1) % pts.length];
+      maxWorld = Math.max(maxWorld, vLen(vSub(b, a)));
+      const pa = projectPt(a, cam, basis, w, h);
+      const pb = projectPt(b, cam, basis, w, h);
+      if (pa && pb) maxProj = Math.max(maxProj, Math.hypot(pb.x - pa.x, pb.y - pa.y));
+    }
+    if (maxWorld < 0.55 && maxProj < 90) return 1;
+    const n = Math.max(Math.ceil(maxWorld / 0.35), Math.ceil(maxProj / 70));
+    return Math.max(2, Math.min(10, n));
   }
 
   function getLightPos(light) {
@@ -649,21 +836,30 @@
 
   function render(ctx, scene, w, h, opts) {
     if (!ctx || !scene) return;
-    const cam = scene.camera || createDefaultScene().camera;
+    const cam = normalizeCamera(scene.camera || createDefaultScene().camera);
     const lights = ensureLights(scene);
     const basis = getCameraBasis(cam);
     const lightItems = lights.map(l => ({ light: l, pos: getLightPos(l) }));
     const drawHandles = !(opts && opts.hideHandles);
+    const curve = cameraNeedsCurve(cam);
+    // Teto de subdivisão por render (hardware modesto): faces/sombras além
+    // do orçamento voltam a ser desenhadas sem subdividir, sem travar.
+    let subdivBudget = 6000;
 
     ctx.save();
-    // 1. Floor perspective grid
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.28)';
-    ctx.lineWidth = 1;
+    // 1. Floor grid (segmentada em fisheye/panorâmica para a linha curvar)
+    const gridSegs = [];
+    const gridSteps = curve ? 24 : 1;
     for (let g = -4; g <= 4; g++) {
-      const a1 = projectPt([g, 0, -4], cam, basis, w, h), b1 = projectPt([g, 0, 4], cam, basis, w, h);
-      if (a1 && b1) { ctx.beginPath(); ctx.moveTo(a1.x, a1.y); ctx.lineTo(b1.x, b1.y); ctx.stroke(); }
-      const a2 = projectPt([-4, 0, g], cam, basis, w, h), b2 = projectPt([4, 0, g], cam, basis, w, h);
-      if (a2 && b2) { ctx.beginPath(); ctx.moveTo(a2.x, a2.y); ctx.lineTo(b2.x, b2.y); ctx.stroke(); }
+      [[g, 0, -4, g, 0, 4], [-4, 0, g, 4, 0, g]].forEach(([ax, ay, az, bx, by, bz]) => {
+        let prev = null;
+        for (let s = 0; s <= gridSteps; s++) {
+          const t = s / gridSteps;
+          const p = projectPt([ax + (bx - ax) * t, ay + (by - ay) * t, az + (bz - az) * t], cam, basis, w, h);
+          if (p && prev) gridSegs.push({ a: prev, b: p, z: (prev.z + p.z) * 0.5 });
+          prev = p;
+        }
+      });
     }
 
     const allFaces = [];
@@ -718,81 +914,253 @@
         const center = vScale(f.pts.reduce((acc, p) => vAdd(acc, p), [0, 0, 0]), 1 / f.pts.length);
         // Backface culling against camera
         if (vDot(normal, vSub(basis.pos, center)) <= 0) return;
-        const proj = f.pts.map(p => projectPt(p, cam, basis, w, h));
-        if (proj.some(p => !p)) return;
-        proj.forEach(p => {
-          if (p.x < minX) minX = p.x; if (p.y < minY) minY = p.y;
-          if (p.x > maxX) maxX = p.x; if (p.y > maxY) maxY = p.y;
-        });
-        const avgZ = proj.reduce((s, p) => s + p.z, 0) / proj.length;
-        allFaces.push({
-          proj,
-          avgZ,
-          objId: obj.id,
-          wPts: f.pts,
-          wNorm: vNorm(normal),
-          fill: shadeColor(f.rgb, normal, center, lightItems, scene.ambient),
-          selected: scene.selectedObjId === obj.id,
-          smooth: !!f.smooth,
+        const fill = shadeColor(f.rgb, normal, center, lightItems, scene.ambient);
+        let n = curve ? subdivisionFor(f.pts, cam, basis, w, h) : 1;
+        if (n > 1 && subdivBudget <= 0) n = 1;
+        const subPolys = subdividePolygon(f.pts, n);
+        if (n > 1) subdivBudget -= subPolys.length;
+        subPolys.forEach(pts => {
+          const proj = pts.map(p => projectPt(p, cam, basis, w, h));
+          if (proj.some(p => !p)) return;
+          proj.forEach(p => {
+            if (p.x < minX) minX = p.x; if (p.y < minY) minY = p.y;
+            if (p.x > maxX) maxX = p.x; if (p.y > maxY) maxY = p.y;
+          });
+          const avgZ = proj.reduce((s, p) => s + p.z, 0) / proj.length;
+          allFaces.push({
+            proj,
+            avgZ,
+            objId: obj.id,
+            wPts: pts,
+            wNorm: vNorm(normal),
+            fill,
+            selected: scene.selectedObjId === obj.id,
+            smooth: !!f.smooth,
+          });
         });
         lightItems.forEach(({ light, pos }) => {
           if (!light.castShadow) return;
-          const sp = f.pts.map(p => projectPt(shadowPoint(p, pos), cam, basis, w, h));
-          if (!sp.some(p => !p)) shadowPolys.push({ sp, alpha: Math.min(0.42, 0.14 + (light.intensity || 1) * 0.12) });
+          const shadowPts = f.pts.map(p => shadowPoint(p, pos));
+          let sn = curve ? subdivisionFor(shadowPts, cam, basis, w, h) : 1;
+          if (sn > 1 && subdivBudget <= 0) sn = 1;
+          const subShadows = subdividePolygon(shadowPts, sn);
+          if (sn > 1) subdivBudget -= subShadows.length;
+          subShadows.forEach(pts => {
+            const sp = pts.map(p => projectPt(p, cam, basis, w, h));
+            if (!sp.some(p => !p)) {
+              shadowPolys.push({
+                sp,
+                z: sp.reduce((s, p) => s + p.z, 0) / sp.length,
+                alpha: Math.min(0.42, 0.14 + (light.intensity || 1) * 0.12),
+              });
+            }
+          });
         });
       });
       if (maxX >= minX) objBoxes.push({ objId: obj.id, minX, minY, maxX, maxY });
     });
 
-    // 2. Projected floor shadows (per light)
-    shadowPolys.forEach(({ sp, alpha }) => {
-      ctx.fillStyle = `rgba(15, 23, 42, ${alpha})`;
-      ctx.beginPath();
-      sp.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
-      ctx.closePath();
-      ctx.fill();
-    });
-
-    // 3. Depth-sorted 3D faces
+    // 2-3. Itens desenháveis com profundidade (grade, sombras, faces e
+    // rascunhos). Sem foco, desenha direto na ordem de sempre; com foco,
+    // agrupa em buckets de desfoque. Handles/seleção ficam fora do efeito.
     allFaces.sort((a, b) => b.avgZ - a.avgZ);
-    allFaces.forEach(f => {
-      ctx.beginPath();
-      f.proj.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
-      ctx.closePath();
-      ctx.fillStyle = f.fill;
-      ctx.fill();
-      ctx.strokeStyle = f.smooth ? f.fill : (f.selected ? 'rgba(56, 189, 248, 0.45)' : 'rgba(15, 23, 42, 0.25)');
-      ctx.lineWidth = f.smooth ? 0.6 : 0.8;
-      ctx.stroke();
+    const drawItems = [];
+    gridSegs.forEach(seg => {
+      drawItems.push({
+        z: seg.z,
+        draw(c) {
+          c.strokeStyle = 'rgba(148, 163, 184, 0.28)';
+          c.lineWidth = 1;
+          c.beginPath(); c.moveTo(seg.a.x, seg.a.y); c.lineTo(seg.b.x, seg.b.y); c.stroke();
+        },
+      });
     });
-
-    // 3b. 3D Surface Sketch Strokes (rascunhos desenhados direto nos objetos 3D)
+    shadowPolys.forEach(({ sp, alpha, z }) => {
+      drawItems.push({
+        z,
+        draw(c) {
+          c.fillStyle = `rgba(15, 23, 42, ${alpha})`;
+          c.beginPath();
+          sp.forEach((pt, idx) => (idx === 0 ? c.moveTo(pt.x, pt.y) : c.lineTo(pt.x, pt.y)));
+          c.closePath();
+          c.fill();
+        },
+      });
+    });
+    allFaces.forEach(f => {
+      drawItems.push({
+        z: f.avgZ,
+        draw(c) {
+          c.beginPath();
+          f.proj.forEach((pt, idx) => (idx === 0 ? c.moveTo(pt.x, pt.y) : c.lineTo(pt.x, pt.y)));
+          c.closePath();
+          c.fillStyle = f.fill;
+          c.fill();
+          c.strokeStyle = f.smooth ? f.fill : 'rgba(15, 23, 42, 0.25)';
+          c.lineWidth = f.smooth ? 0.6 : 0.8;
+          c.stroke();
+        },
+      });
+    });
+    // Rascunhos na superfície 3D (segmentos longos interpolados na curva)
     (scene.objects || []).forEach(obj => {
       if (!Array.isArray(obj.strokes) || !obj.strokes.length) return;
       const rot = [obj.rotX || 0, obj.rotY || 0, obj.rotZ || 0];
       const off = [obj.x || 0, obj.y || 0, obj.z || 0];
-      ctx.save();
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
       obj.strokes.forEach(tr => {
         if (!tr.pts || tr.pts.length < 2) return;
-        ctx.strokeStyle = tr.color || '#111111';
-        ctx.lineWidth = tr.size || 2.5;
-        ctx.beginPath();
-        let started = false;
+        const runs = [];
+        let run = [];
+        let zSum = 0, zCount = 0;
+        const flush = () => { if (run.length > 1) runs.push(run); run = []; };
         for (let i = 0; i < tr.pts.length; i++) {
           const wp = vAdd(applyEuler(tr.pts[i], rot), off);
           const wn = tr.norms && tr.norms[i] ? applyEuler(tr.norms[i], rot) : null;
-          if (wn && vDot(wn, vNorm(vSub(basis.pos, wp))) <= -0.15) { started = false; continue; }
+          if (wn && vDot(wn, vNorm(vSub(basis.pos, wp))) <= -0.15) { flush(); continue; }
           const p2 = projectPt(wp, cam, basis, w, h);
-          if (!p2) { started = false; continue; }
-          if (!started) { ctx.moveTo(p2.x, p2.y); started = true; }
-          else ctx.lineTo(p2.x, p2.y);
+          if (!p2) { flush(); continue; }
+          if (curve && run.length) {
+            const prevLocal = tr.pts[i - 1];
+            const steps = Math.min(8, Math.max(1, Math.ceil(
+              Math.hypot(tr.pts[i][0] - prevLocal[0], tr.pts[i][1] - prevLocal[1], tr.pts[i][2] - prevLocal[2]) / 0.12)));
+            for (let sIdx = 1; sIdx < steps; sIdx++) {
+              const t = sIdx / steps;
+              const midLocal = [
+                prevLocal[0] + (tr.pts[i][0] - prevLocal[0]) * t,
+                prevLocal[1] + (tr.pts[i][1] - prevLocal[1]) * t,
+                prevLocal[2] + (tr.pts[i][2] - prevLocal[2]) * t,
+              ];
+              const mp = projectPt(vAdd(applyEuler(midLocal, rot), off), cam, basis, w, h);
+              if (mp) run.push(mp);
+            }
+          }
+          run.push(p2);
+          zSum += p2.z; zCount++;
         }
+        flush();
+        if (!runs.length) return;
+        drawItems.push({
+          z: zCount ? zSum / zCount : cam.dist,
+          draw(c) {
+            c.save();
+            c.lineCap = 'round';
+            c.lineJoin = 'round';
+            c.strokeStyle = tr.color || '#111111';
+            c.lineWidth = tr.size || 2.5;
+            runs.forEach(r => {
+              c.beginPath();
+              r.forEach((pt, idx) => (idx === 0 ? c.moveTo(pt.x, pt.y) : c.lineTo(pt.x, pt.y)));
+              c.stroke();
+            });
+            c.restore();
+          },
+        });
+      });
+    });
+
+    const focusActive = cam.focusPreset !== 'none' && cam.focusAmount > 0;
+    const makeOffscreen = () => {
+      if (typeof document === 'undefined' || !document.createElement) return null;
+      try {
+        const cv = document.createElement('canvas');
+        cv.width = Math.max(1, Math.round(w));
+        cv.height = Math.max(1, Math.round(h));
+        return cv.getContext ? cv : null;
+      } catch (e) { return null; }
+    };
+    const canFilter = (() => {
+      try {
+        if (typeof ctx.filter !== 'string') return false;
+        ctx.filter = 'blur(1px)';
+        const ok = String(ctx.filter).includes('blur');
+        ctx.filter = 'none';
+        return ok;
+      } catch (e) { return false; }
+    })();
+
+    if (!focusActive) {
+      drawItems.forEach(it => it.draw(ctx));
+    } else if (cam.focusPreset === 'tiltshift') {
+      const sharp = makeOffscreen();
+      if (!sharp || !canFilter) {
+        drawItems.forEach(it => it.draw(ctx));
+      } else {
+        const sctx = sharp.getContext('2d');
+        drawItems.forEach(it => it.draw(sctx));
+        const blurPx = (2 + (cam.focusAmount / 100) * 8)
+          * Math.max(0.6, Math.min(2.5, Math.min(w, h) / 800));
+        ctx.save();
+        ctx.filter = `blur(${blurPx.toFixed(1)}px)`;
+        ctx.drawImage(sharp, 0, 0, w, h);
+        ctx.restore();
+        const band = makeOffscreen();
+        if (band) {
+          const bctx = band.getContext('2d');
+          bctx.drawImage(sharp, 0, 0, w, h);
+          const half = h * Math.max(0.08, 0.42 - (cam.focusAmount / 100) * 0.27);
+          const feather = Math.max(8, h * 0.12);
+          const grad = bctx.createLinearGradient(0, h * 0.5 - half - feather, 0, h * 0.5 + half + feather);
+          grad.addColorStop(0, 'rgba(0,0,0,0)');
+          grad.addColorStop(feather / (2 * half + 2 * feather), 'rgba(0,0,0,1)');
+          grad.addColorStop(1 - feather / (2 * half + 2 * feather), 'rgba(0,0,0,1)');
+          grad.addColorStop(1, 'rgba(0,0,0,0)');
+          bctx.globalCompositeOperation = 'destination-in';
+          bctx.fillStyle = grad;
+          bctx.fillRect(0, 0, w, h);
+          ctx.drawImage(band, 0, 0, w, h);
+        }
+      }
+    } else {
+      // Profundidade de campo por buckets: fundo desfocado, plano nítido
+      // direto no canvas e frente desfocada por cima. Um único offscreen
+      // reutilizado, com teto de resolução para hardware modesto.
+      const blurScale = Math.max(0.6, Math.min(2.5, Math.min(w, h) / 800));
+      const buckets = new Map();
+      drawItems.forEach(it => {
+        const blur = focusBlurForDepth(cam, it.z);
+        const level = blur < 0.6 ? 0 : (blur < 2.5 ? 1 : (blur < 5.5 ? 2 : 3));
+        const region = level === 0 ? 0 : (it.z > cam.focusDist ? -1 : 1);
+        const key = region + ':' + level;
+        if (!buckets.has(key)) buckets.set(key, { region, level, items: [] });
+        buckets.get(key).items.push(it);
+      });
+      const ordered = [...buckets.values()].sort((a, b) => {
+        if (a.region !== b.region) return a.region - b.region;
+        return a.region < 0 ? b.level - a.level : a.level - b.level;
+      });
+      const off = canFilter ? makeOffscreen() : null;
+      const offScale = Math.min(1, 1280 / Math.max(1, Math.max(w, h)));
+      ordered.forEach(bucket => {
+        if (bucket.level === 0 || !off) {
+          bucket.items.forEach(it => it.draw(ctx));
+          return;
+        }
+        const octx = off.getContext('2d');
+        octx.save();
+        octx.clearRect(0, 0, off.width, off.height);
+        octx.scale(offScale, offScale);
+        bucket.items.forEach(it => it.draw(octx));
+        octx.restore();
+        const px = [0, 2, 4.5, 8][bucket.level] * blurScale;
+        ctx.save();
+        ctx.filter = `blur(${px.toFixed(1)}px)`;
+        ctx.drawImage(off, 0, 0, w, h);
+        ctx.restore();
+      });
+    }
+
+    // Contorno da seleção sempre nítido, fora do efeito de foco.
+    {
+      allFaces.forEach(f => {
+        if (!f.selected || f.smooth) return;
+        ctx.beginPath();
+        f.proj.forEach((pt, idx) => (idx === 0 ? ctx.moveTo(pt.x, pt.y) : ctx.lineTo(pt.x, pt.y)));
+        ctx.closePath();
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
+        ctx.lineWidth = 0.8;
         ctx.stroke();
       });
-      ctx.restore();
-    });
+    }
 
     // 4. Light direction gizmos & Mannequin joint handles
     if (drawHandles) {
@@ -926,14 +1294,23 @@
     if (!sc2 || t <= 0) return sc1;
     if (t >= 1) return sc2;
     const lerp = (a, b) => a + (b - a) * t;
-    const c1 = sc1.camera || {}, c2 = sc2.camera || {};
+    const c1 = normalizeCamera(sc1.camera || {});
+    const c2 = normalizeCamera(sc2.camera || {});
     const camera = {
-      yaw: lerp(c1.yaw || 0, c2.yaw || 0),
-      pitch: lerp(c1.pitch || 0, c2.pitch || 0),
-      dist: lerp(c1.dist || 6.2, c2.dist || 6.2),
-      fov: lerp(c1.fov || 45, c2.fov || 45),
-      panX: lerp(c1.panX || 0, c2.panX || 0),
-      panY: lerp(c1.panY || 0, c2.panY || 0),
+      yaw: lerp(c1.yaw, c2.yaw),
+      pitch: lerp(c1.pitch, c2.pitch),
+      dist: lerp(c1.dist, c2.dist),
+      fov: lerp(c1.fov, c2.fov),
+      panX: lerp(c1.panX, c2.panX),
+      panY: lerp(c1.panY, c2.panY),
+      // Tipo de projeção e preset de foco são discretos: trocam no ponto
+      // médio entre keyframes. Distorção/distância/intensidade de foco
+      // interpolam — mudar focusDist entre keyframes faz rack focus.
+      projection: t < 0.5 ? c1.projection : c2.projection,
+      distortion: lerp(c1.distortion, c2.distortion),
+      focusPreset: t < 0.5 ? c1.focusPreset : c2.focusPreset,
+      focusDist: lerp(c1.focusDist, c2.focusDist),
+      focusAmount: lerp(c1.focusAmount, c2.focusAmount),
     };
     const l1 = ensureLights(JSON.parse(JSON.stringify(sc1)));
     const l2 = ensureLights(JSON.parse(JSON.stringify(sc2)));
@@ -1310,7 +1687,7 @@
 
   function projectMannequin2D(scene, obj, w, h) {
     if (!obj || obj.type !== 'mannequin') return null;
-    const cam = (scene && scene.camera) || { yaw: 0, pitch: 20, dist: 6.2, fov: 45 };
+    const cam = normalizeCamera((scene && scene.camera) || { yaw: 0, pitch: 20, dist: 6.2, fov: 45 });
     const basis = getCameraBasis(cam);
     const { joints } = computeMannequinJoints(obj);
     const joints2d = {};
@@ -1352,6 +1729,15 @@
   window.EdGuide3D = {
     POSE_PRESETS,
     HAND_PRESETS,
+    CAMERA_PROJECTIONS,
+    FOCUS_PRESETS,
+    normalizeCamera,
+    applyFocusPreset,
+    setCameraValue,
+    focusBlurForDepth,
+    projectPt,
+    getCameraBasis,
+    subdividePolygon,
     createDefaultScene,
     ensureLights,
     makeLightObj,

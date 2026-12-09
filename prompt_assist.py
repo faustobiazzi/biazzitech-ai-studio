@@ -442,3 +442,145 @@ def fix(prompt, problem, image=None, model=None, generator="pollinations", negat
     data["model"] = info.get("model")
     data["provider"] = info.get("provider")
     return data
+
+
+# ---------------------------------------------------------------- alt text
+ALT_TEXT_SYSTEM = """Você escreve texto alternativo acessível, em português brasileiro, para uma página de quadrinhos ou ilustração, para quem usa leitor de tela.
+Descreva só o que está visível na(s) imagem(ns): quem aparece, o que acontece, cenário importante e expressões/ações relevantes.
+Transcreva falas e textos visíveis entre aspas, sem inventar diálogo. Não faça spoiler além do que está nesta página e não interprete intenções que não estejam claras na arte.
+Seja conciso e concreto; não comece com "a imagem mostra".
+Responda SOMENTE com um objeto JSON, sem markdown:
+{"alt_text": "descrição da página inteira", "panels": ["descrição do quadro 1", "descrição do quadro 2"]}
+No modo por quadro, "panels" tem exatamente uma descrição por imagem recebida, na mesma ordem (ordem de leitura), e "alt_text" pode vir vazio.
+No modo página inteira, "panels" vem vazio e "alt_text" traz a descrição completa, mencionando os quadros em ordem de leitura quando houver vários.
+"""
+
+
+def _alt_candidates():
+    """(modelo, provedor) com visão, local/grátis primeiro, pagos por último.
+
+    Só motores já configurados no Studio. Groq/DeepSeek/Ollama Cloud/
+    Pollinations não aceitam imagem no roteador e ficam fora. Ollama
+    local só entra com modelo de visão conhecido instalado; OpenRouter
+    só com modelo ':free' de visão descoberto. Personalizado só se
+    marcado com visão (local primeiro).
+    """
+    router.load_env()
+    out = []
+
+    def add(model, provider):
+        if _available(provider) and (model, provider) not in out:
+            out.append((model, provider))
+
+    if _available("ollama"):
+        for model in router.resolve_models("ollama", "ollama/auto"):
+            if router.VISION_HINT.search(model):
+                add(f"ollama/{model}", "ollama")
+                break
+    customs = [c for c in router.custom_ids()
+               if router.PROVIDERS[c].get("vision")]
+
+    def is_local_custom(cid):
+        base = str(router.PROVIDERS[cid].get("base") or "")
+        return "127.0.0.1" in base or "localhost" in base
+
+    for cid in customs:
+        if is_local_custom(cid):
+            add(f"{cid}/auto", cid)
+    add("gemini-flash-latest", "gemini")
+    if _available("openrouter"):
+        for model in router.resolve_models("openrouter", "openrouter/auto-free"):
+            if model.endswith(":free") and router.VISION_HINT.search(model):
+                add(f"openrouter/{model}", "openrouter")
+                break
+    for cid in customs:
+        if not is_local_custom(cid):
+            add(f"{cid}/auto", cid)
+    # Pagos por último (só com chave configurada pelo usuário).
+    add("claude/auto", "anthropic")
+    add("chatgpt/auto", "openai")
+    add("xai/auto", "xai")
+    add("meta/auto", "meta")
+    return out
+
+
+def describe_alt_text(images, mode="page", direction="ocidental", panel_count=0):
+    """Rascunho de texto alternativo a partir da imagem da página/quadros.
+
+    images: data URLs — 1 no modo página; uma por quadro, já em ordem
+    de leitura, no modo quadros. Nunca cai para modelo só-texto: sem
+    modelo de visão disponível, levanta AssistError com o motivo. O
+    resultado é rascunho; quem salva é o usuário, depois de revisar.
+    """
+    images = [u for u in (images or []) if isinstance(u, str)
+              and u.startswith("data:image/")]
+    mode = "panels" if str(mode or "").strip().lower() == "panels" else "page"
+    direction = "manga" if str(direction or "").strip().lower() == "manga" else "ocidental"
+    if mode == "panels":
+        panel_count = int(panel_count or 0)
+        if panel_count < 1 or panel_count > 16 or len(images) != panel_count:
+            raise AssistError("Para descrever por quadro, envie uma imagem por quadro (1 a 16 quadros).")
+        user = (f"Modo: por quadro. {panel_count} imagem(ns), uma por quadro, "
+                f"já na ordem de leitura ({'Mangá, direita para a esquerda' if direction == 'manga' else 'Ocidental, esquerda para a direita'}). "
+                f"Devolva exatamente {panel_count} descrição(ões) em \"panels\", na mesma ordem.")
+    else:
+        if len(images) != 1:
+            raise AssistError("Para descrever a página inteira, envie uma imagem da página.")
+        user = (f"Modo: página inteira. Direção de leitura: "
+                f"{'Mangá (direita para a esquerda)' if direction == 'manga' else 'Ocidental (esquerda para a direita)'}. "
+                "Descreva a página em \"alt_text\".")
+    candidates = _alt_candidates()
+    if not candidates:
+        raise AssistError(
+            "Nenhum modelo que enxerga imagens está disponível (sem chave do Gemini/OpenRouter, "
+            "sem modelo local de visão no Ollama e sem provedor personalizado com visão). "
+            "A descrição manual continua funcionando.")
+    errors = []
+    for model, provider in candidates[:8]:
+        payload = {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": ALT_TEXT_SYSTEM},
+                {"role": "user", "content": (
+                    [{"type": "text", "text": user}]
+                    + [{"type": "image_url", "image_url": {"url": u}} for u in images]
+                )},
+            ],
+            "max_tokens": 4000,
+        }
+        try:
+            # only=provider: sem cair para outro provedor fora da ordem
+            # local/grátis primeiro definida acima.
+            data, info = router.chat_completion(payload, only=provider, timeout=180)
+        except router.RouterError as e:
+            errors.append(f"{provider}: {e}")
+            continue
+        msg = (data.get("choices") or [{}])[0].get("message", {}) or {}
+        raw = msg.get("content") or msg.get("reasoning_content") or msg.get("reasoning") or ""
+        try:
+            parsed = _parse_json(raw)
+        except AssistError as e:
+            errors.append(f"{provider}: {e}")
+            continue
+        if mode == "panels":
+            panels = parsed.get("panels")
+            if (not isinstance(panels, list) or len(panels) != panel_count
+                    or not any(str(x or "").strip() for x in panels)):
+                errors.append(f"{provider}: resposta sem {panel_count} descrição(ões) de quadro")
+                continue
+            return {
+                "alt_text": "",
+                "panels": [str(x or "").strip()[:5000] for x in panels],
+                "model": info.get("model"), "provider": info.get("provider"),
+            }
+        alt = str(parsed.get("alt_text") or "").strip()
+        if not alt:
+            errors.append(f"{provider}: resposta sem descrição")
+            continue
+        return {
+            "alt_text": alt[:20000], "panels": [],
+            "model": info.get("model"), "provider": info.get("provider"),
+        }
+    raise AssistError(
+        "Nenhum modelo que enxerga imagens respondeu (" + "; ".join(errors)[:400]
+        + "). Confira a chave/cota do provedor ou escreva a descrição manualmente.")

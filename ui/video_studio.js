@@ -85,6 +85,88 @@
     window.vidSetTimelineZoom((vidState.framePx || 18) + delta);
   };
 
+  // ── Timeline redimensionável (arrastar a borda superior) ──
+  // Altura mínima útil: 30 px; arrastar abaixo disso COLAPSA o painel
+  // (Fausto, 2026-12-05). Altura máxima: 70% da altura da janela.
+  // A altura escolhida é lembrada em localStorage ('vid_tl_height_px').
+  const VID_TL_MIN_H = 30;
+  const VID_TL_DEFAULT_H = 236;
+  const VID_TL_MAX_FRAC = 0.7;
+  // Pura e testável em node (constantes inline de propósito, sem
+  // depender do escopo do IIFE): startH = altura no início do arraste,
+  // deltaY = quanto o ponteiro moveu na vertical (para baixo = positivo),
+  // maxH = teto em px. Devolve {height, collapsed}.
+  function vidTimelineResizeHeight(startH, deltaY, maxH) {
+    const MIN_H = 30;      // abaixo disso colapsa
+    const DEFAULT_H = 236; // altura padrão da timeline (CSS)
+    const start = Number(startH);
+    const dy = Number(deltaY);
+    const max = Number(maxH);
+    const s = Number.isFinite(start) && start > 0 ? start : DEFAULT_H;
+    const m = Number.isFinite(max) && max > MIN_H ? max : DEFAULT_H * 3;
+    const d = Number.isFinite(dy) ? dy : 0;
+    const h = s - d; // arrastar a borda para cima (dy negativo) aumenta a altura
+    if (h < MIN_H) return { height: null, collapsed: true };
+    return { height: Math.round(Math.min(h, m)), collapsed: false };
+  }
+  window.vidTimelineResizeHeight = vidTimelineResizeHeight;
+
+  (function vidInitTimelineResize() {
+    const handle = document.getElementById('vid-tl-resize');
+    const wrap = document.getElementById('vid-timeline-wrap');
+    if (!handle || !wrap) return;
+    // Restaura a altura lembrada (o recolhido continua valendo por cima:
+    // o CSS de .bar-collapsed tem !important).
+    try {
+      const saved = Number(localStorage.getItem('vid_tl_height_px'));
+      if (Number.isFinite(saved) && saved >= VID_TL_MIN_H) {
+        wrap.style.height = Math.min(saved, Math.floor(window.innerHeight * VID_TL_MAX_FRAC)) + 'px';
+      }
+    } catch (e) { /* ok */ }
+    handle.addEventListener('pointerdown', e => {
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      if (wrap.classList.contains('bar-collapsed')) return; // recolhida: expandir pelo ▾
+      e.preventDefault();
+      const startY = e.clientY;
+      const startH = wrap.getBoundingClientRect().height;
+      const maxH = Math.floor(window.innerHeight * VID_TL_MAX_FRAC);
+      handle.classList.add('dragging');
+      try { handle.setPointerCapture(e.pointerId); } catch (err) { /* ok */ }
+      const mv = ev => {
+        const r = vidTimelineResizeHeight(startH, ev.clientY - startY, maxH);
+        if (r.collapsed) {
+          if (!wrap.classList.contains('bar-collapsed')) {
+            window.btToggleBar('vid-timeline-wrap', null, true);
+            if (window.setStatus) setStatus('Timeline recolhida — arrastada abaixo de 30 px. Use ▾ para expandir.');
+          }
+        } else {
+          if (wrap.classList.contains('bar-collapsed')) window.btToggleBar('vid-timeline-wrap', null, false);
+          wrap.style.height = r.height + 'px';
+        }
+      };
+      const up = () => {
+        handle.classList.remove('dragging');
+        handle.removeEventListener('pointermove', mv);
+        handle.removeEventListener('pointerup', up);
+        handle.removeEventListener('pointercancel', up);
+        if (!wrap.classList.contains('bar-collapsed')) {
+          try { localStorage.setItem('vid_tl_height_px', String(Math.round(wrap.getBoundingClientRect().height))); } catch (err) { /* ok */ }
+          window.dispatchEvent(new Event('resize'));
+        }
+      };
+      handle.addEventListener('pointermove', mv);
+      handle.addEventListener('pointerup', up);
+      handle.addEventListener('pointercancel', up);
+    });
+    // Duplo clique na alça volta à altura padrão (236 px).
+    handle.addEventListener('dblclick', () => {
+      if (wrap.classList.contains('bar-collapsed')) window.btToggleBar('vid-timeline-wrap', null, false);
+      wrap.style.height = VID_TL_DEFAULT_H + 'px';
+      try { localStorage.setItem('vid_tl_height_px', String(VID_TL_DEFAULT_H)); } catch (err) { /* ok */ }
+      window.dispatchEvent(new Event('resize'));
+    });
+  })();
+
   async function reapplyLayerMorphs(layer) {
     if (!layer || !window.VidMorph) return;
     const keys = Object.keys(layer.keyframes).map(Number).sort((a, b) => a - b);
@@ -809,10 +891,25 @@
       const b = $('vg3d-tab-' + k);
       if (b) b.classList.toggle('on', k === focus);
     });
-    if ($('vg3d-cam-yaw')) $('vg3d-cam-yaw').value = sc.camera.yaw;
-    if ($('vg3d-cam-pitch')) $('vg3d-cam-pitch').value = sc.camera.pitch;
-    if ($('vg3d-cam-dist')) $('vg3d-cam-dist').value = sc.camera.dist;
-    if ($('vg3d-cam-fov')) $('vg3d-cam-fov').value = sc.camera.fov;
+    const camN = window.EdGuide3D.normalizeCamera(sc.camera);
+    if ($('vg3d-cam-yaw')) $('vg3d-cam-yaw').value = camN.yaw;
+    if ($('vg3d-cam-pitch')) $('vg3d-cam-pitch').value = camN.pitch;
+    if ($('vg3d-cam-dist')) $('vg3d-cam-dist').value = camN.dist;
+    if ($('vg3d-cam-fov')) $('vg3d-cam-fov').value = camN.fov;
+    if ($('vg3d-cam-projection')) $('vg3d-cam-projection').value = camN.projection;
+    if ($('vg3d-cam-distortion')) {
+      $('vg3d-cam-distortion').value = camN.distortion;
+      $('vg3d-cam-distortion').disabled = !(camN.projection === 'fisheye' || camN.projection === 'panoramic');
+    }
+    if ($('vg3d-cam-focus-preset')) $('vg3d-cam-focus-preset').value = camN.focusPreset;
+    if ($('vg3d-cam-focus-dist')) {
+      $('vg3d-cam-focus-dist').value = camN.focusDist;
+      $('vg3d-cam-focus-dist').disabled = camN.focusPreset === 'none' || camN.focusPreset === 'tiltshift';
+    }
+    if ($('vg3d-cam-focus-amount')) {
+      $('vg3d-cam-focus-amount').value = camN.focusAmount;
+      $('vg3d-cam-focus-amount').disabled = camN.focusPreset === 'none';
+    }
     const lights = window.EdGuide3D.ensureLights(sc);
     const lSel = $('vg3d-light-sel');
     if (lSel) {
@@ -1097,7 +1194,7 @@
     renderStage();
   };
   window.vidG3dSetAmbient = function (v) { const kf = getVidGuide3DKf(); if (kf && kf.guide3d) { kf.guide3d.ambient = Number(v) || 0.24; renderStage(); } };
-  window.vidG3dSetCam = function (k, v) { const kf = getVidGuide3DKf(); if (kf && kf.guide3d) { kf.guide3d.camera[k] = Number(v) || 0; renderStage(); } };
+  window.vidG3dSetCam = function (k, v) { const kf = getVidGuide3DKf(); if (kf && kf.guide3d && window.EdGuide3D) { kf.guide3d.camera = window.EdGuide3D.setCameraValue(kf.guide3d.camera, k, v); renderStage(); } };
   window.vidG3dSetObjProp = function (k, v) {
     const kf = getVidGuide3DKf(); if (!kf || !kf.guide3d) return;
     const obj = (kf.guide3d.objects || []).find(o => o.id === kf.guide3d.selectedObjId);

@@ -14,6 +14,7 @@
 <meta name="apple-mobile-web-app-title" content="Studio">
 </head>
 <body>
+<a class="skip-link" href="#view-projects">Pular para o conteúdo</a>
 
 <header>
   <div class="brand">
@@ -23,7 +24,7 @@
     <button class="mini-btn" onclick="openGuideModal()" title="Manual rápido ilustrado do BiazziTech Studio">📖 Guia</button>
     <span id="user-chip" class="user-chip" style="display:none"></span>
     <button class="coffee-btn" onclick="openCoffee()" title="Apoie o desenvolvimento">☕ Pague um cafézinho</button>
-    <button id="mob-nav-btn" class="mini-btn mob-only-btn" onclick="btToggleMobNav()" title="Abrir/fechar menu de navegação">☰ Menu</button>
+    <button id="mob-nav-btn" class="mini-btn mob-only-btn" aria-expanded="false" onclick="btToggleMobNav()" title="Abrir/fechar menu de navegação">☰ Menu</button>
   </div>
   <div class="tabs">
     <button class="tab-btn active" data-tab="projects" onclick="switchTab('projects', this)">📁 Projetos</button>
@@ -455,46 +456,91 @@
         <div class="doc-ribbon-tabs">
           <button class="doc-rib-tab ed-rib-tab" onclick="edSwitchRibbon('file', this)">📄 Arquivo</button>
           <button class="doc-rib-tab ed-rib-tab active" onclick="edSwitchRibbon('canvas', this)">🖼 Tela &amp; Visão</button>
-          <button class="doc-rib-tab ed-rib-tab" onclick="edSwitchRibbon('edit', this)">🎨 Edição &amp; Cores</button>
+          <button class="doc-rib-tab ed-rib-tab" onclick="edSwitchRibbon('colors', this)">🎨 Cores</button>
+          <button class="doc-rib-tab ed-rib-tab" onclick="edSwitchRibbon('transform', this)">🔀 Transformar</button>
           <button class="doc-rib-tab ed-rib-tab" onclick="edSwitchRibbon('comics', this)">📰 Quadrinhos</button>
           <button class="doc-rib-tab ed-rib-tab" onclick="edSwitchRibbon('sprites', this)">🎬 Sprites / Jogos</button>
           <div class="doc-ribbon-quick">
             <button class="mini-btn" id="ed-undo" onclick="edUndo()" title="Desfazer (Ctrl+Z)">↶</button>
             <button class="mini-btn" id="ed-redo" onclick="edRedo()" title="Refazer (Ctrl+Y)">↷</button>
             <button class="mini-btn key-save" onclick="edSaveToGallery()" title="Salva a imagem achatada na Galeria do Studio">💾 Salvar na Galeria</button>
-            <button class="mini-btn" onclick="edOpenExportModal()" title="Salvar/Exportar em PNG, JPG, BTPIC (sem crop), PSD, Vetor (SVG/CorelDRAW) ou PDF">📦 Exportar / Salvar...</button>
+            <button class="mini-btn" onclick="edOpenExportModal()" title="Salvar/Exportar em PNG, JPG, BTPIC (sem crop), PSD, Vetor (SVG/CorelDRAW), PDF ou texto alternativo acompanhante (.TXT/.JSON)">📦 Exportar / Salvar...</button>
+            <button class="mini-btn" onclick="edOpenPaperManual()" title="Manual do Editor de Imagens: papel, DPI, sangria, marcações, multipágina, .btpic v2 e PDF com brochura (docs/MANUAL_EDITOR_IMAGENS_PAPEL.md)">📖 Manual Papel &amp; Impressão</button>
           </div>
         </div>
         <div class="doc-ribbon-body">
           <div id="ed-rib-file" class="toolbar ed-toolbar doc-ribbon-pane ed-ribbon-pane" style="display:none">
             <label class="mini-btn" style="cursor:pointer" title="Abrir imagem do computador">📂 Abrir<input id="ed-file" type="file" accept="image/*" style="display:none" onchange="edOpenFile(this)"></label>
             <label class="mini-btn" style="cursor:pointer" title="Abrir projeto editável completo (.btpic)">📂 Abrir .btpic<input type="file" accept=".btpic,.json" style="display:none" onchange="edOpenBtpicFile(this)"></label>
-            <button class="mini-btn" onclick="edNewCanvas()" title="Cria uma nova tela em branco com as dimensões atuais">📄 Novo</button>
+            <button class="mini-btn" onclick="edNewCanvas(undefined, undefined, true)" title="Cria uma nova tela em branco com as dimensões atuais">📄 Novo</button>
             <button class="mini-btn" onclick="edCloseImage()" title="Fecha a imagem atual e volta para uma tela limpa">✖ Fechar</button>
             <span class="ed-sep"></span>
             <button class="mini-btn key-save" onclick="edSaveToGallery()" title="Salva a imagem achatada na Galeria do Studio">💾 Salvar na Galeria</button>
-            <button class="mini-btn" onclick="edOpenExportModal()" title="Salvar/Exportar em PNG, JPG, BTPIC (sem crop), PSD, Vetor (SVG/CorelDRAW) ou PDF">📦 Exportar / Salvar...</button>
+            <button class="mini-btn" onclick="edOpenExportModal()" title="Salvar/Exportar em PNG, JPG, BTPIC (sem crop), PSD, Vetor (SVG/CorelDRAW), PDF ou texto alternativo acompanhante (.TXT/.JSON)">📦 Exportar / Salvar...</button>
             <button class="mini-btn key-save" id="ed-return-kf-btn" style="display:none" onclick="edReturnToKeyframe()" title="Devolver este desenho para o Keyframe do Estúdio 2D">↩ Aplicar no Keyframe</button>
           </div>
           <div id="ed-rib-canvas" class="toolbar ed-toolbar doc-ribbon-pane ed-ribbon-pane">
-            <label>Tela:
-              <select id="ed-preset" onchange="edApplyPreset(this.value)">
-                <option value="16x16">16×16</option>
-                <option value="32x32" selected>32×32</option>
-                <option value="64x64">64×64</option>
-                <option value="128x128">128×128</option>
-                <option value="256x256">256×256</option>
-                <option value="512x512">512×512</option>
-                <option value="custom">Livre</option>
+            <details id="ed-sec-paper" class="ed-sec" open style="border:1px solid var(--border);border-radius:6px;padding:2px 8px">
+              <summary style="cursor:pointer;font-weight:600;font-size:var(--fs-md);white-space:nowrap" title="Recolher/expandir: papel e DPI da página ativa">📄 Papel &amp; DPI ▾</summary>
+              <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;padding:4px 0">
+            <label>Papel:
+              <select id="ed-paper" onchange="edApplyPaperPreset(this.value)" title="Papel em mm — o mm é o mestre (px = mm/25,4 × DPI). Trocar o papel redimensiona a página ativa: A3 297×420, A4 210×297, A5 148×210, Ofício 216×330 mm">
+                <option value="A4" selected>A4</option>
+                <option value="A3">A3</option>
+                <option value="A5">A5</option>
+                <option value="Oficio">Ofício</option>
+                <option value="custom">Livre (px)</option>
               </select>
             </label>
-            <input id="ed-w" type="number" min="1" max="4096" value="32" style="width:62px" title="Largura livre (px)" oninput="edMarkCustomPreset()">
-            <span>×</span>
-            <input id="ed-h" type="number" min="1" max="4096" value="32" style="width:62px" title="Altura livre (px)" oninput="edMarkCustomPreset()">
-            <button class="mini-btn" onclick="edNewCanvas()" title="Cria uma nova tela em branco com as dimensões ao lado">Novo</button>
-            <button class="mini-btn" onclick="edResizeCanvas()" title="Redimensiona a tela atual sem apagar o desenho">Redim.</button>
+            <select id="ed-orient" onchange="edSetOrientation(this.value)" title="Orientação do papel: Retrato (altura maior) ou Paisagem (largura e altura trocam de lugar)">
+              <option value="portrait" selected>Retrato</option>
+              <option value="landscape">Paisagem</option>
+            </select>
+            <label>DPI:
+              <select id="ed-dpi" onchange="edSetDpi(this.value)" title="DPI de trabalho (padrão 150): quantos px vale cada mm. 72 = rascunho, 150 = padrão, 300 = arte-final para impressão">
+                <option value="72">72</option>
+                <option value="150" selected>150</option>
+                <option value="300">300</option>
+                <option value="custom">Personalizado</option>
+              </select>
+            </label>
+            <input id="ed-dpi-custom" type="number" min="36" max="600" value="150" style="width:56px;display:none" title="DPI personalizado (36–600). Vale para a página ativa" onchange="edSetDpi('custom')">
+            <span id="ed-paper-info" class="ref-name" style="font-size:var(--fs-sm)"></span>
+              </div>
+            </details>
+            <span class="ed-tela-box">
+              <span class="ed-tela-row">
+                <label>Tela:
+                  <select id="ed-preset" onchange="edApplyPreset(this.value)">
+                    <option value="16x16">16×16</option>
+                    <option value="32x32" selected>32×32</option>
+                    <option value="64x64">64×64</option>
+                    <option value="128x128">128×128</option>
+                    <option value="256x256">256×256</option>
+                    <option value="512x512">512×512</option>
+                    <option value="custom">Livre</option>
+                  </select>
+                </label>
+                <input id="ed-w" type="number" min="1" max="4096" value="32" style="width:62px" title="Largura livre (px)" oninput="edMarkCustomPreset()">
+                <span>×</span>
+                <input id="ed-h" type="number" min="1" max="4096" value="32" style="width:62px" title="Altura livre (px)" oninput="edMarkCustomPreset()">
+              </span>
+              <span class="ed-tela-row">
+                <button class="mini-btn" onclick="edNewCanvas(undefined, undefined, true)" title="Cria uma nova tela em branco com as dimensões acima">Novo</button>
+                <button class="mini-btn" onclick="edResizeCanvas()" title="Redimensiona a tela atual sem apagar o desenho">Redim.</button>
+              </span>
+            </span>
             <span class="ed-sep"></span>
-            <button class="mini-btn" id="ed-btn-grid" onclick="edToggleOpt('grid')" title="Alternar grade (visão limpa ou com grade)">▦ Grade</button>
+            <details id="ed-sec-bleed" class="ed-sec" open style="border:1px solid var(--border);border-radius:6px;padding:2px 8px">
+              <summary style="cursor:pointer;font-weight:600;font-size:var(--fs-md);white-space:nowrap" title="Recolher/expandir: sangria e marcações de impressão da página ativa">✂️ Sangria &amp; Marcações ▾</summary>
+              <div class="ed-bleed-rows">
+            <label class="ed-chk" title="Sangria: faixa fora da linha de corte para a arte vazar (a tela vira papel + 2× sangria). Padrão 3 mm. Não sai na exportação final — só na prova"><input id="ed-bleed" type="checkbox" onchange="edSetBleedEnabled(this.checked)"> Sangria</label>
+            <input id="ed-bleed-mm" type="number" min="0" max="10" step="0.5" value="3" style="width:52px" title="Sangria em mm (0–10, passo 0,5). Padrão 3 mm; 5 mm para acabamento com mais refilo" onchange="edSetBleedMm(this.value)"> mm
+            <label class="ed-chk" title="Marcações de impressão: régua milimetrada (0 no corte), linha de corte, Caixa de Desenho (recuo 10 mm) e numeração 'Página X de Y'. É só referência na tela — não sai na exportação final"><input id="ed-marks" type="checkbox" onchange="edSetMarksEnabled(this.checked)"> Marcações</label>
+              </div>
+            </details>
+            <span class="ed-sep"></span>
+            <button class="mini-btn" data-rib-always-compact="1" id="ed-btn-grid" onclick="edToggleOpt('grid')" title="Alternar grade (visão limpa ou com grade)">▦ Grade</button>
             <select id="ed-grid-step" onchange="edSetGridStep(this.value)" title="Tamanho da grade (px)">
               <option value="1" selected>1px</option>
               <option value="4">4px</option>
@@ -502,17 +548,19 @@
               <option value="16">16px</option>
               <option value="32">32px</option>
             </select>
-            <button class="mini-btn" id="ed-btn-ruler" onclick="edToggleOpt('ruler')" title="Mostrar/ocultar réguas de pixels">📏 Régua</button>
-            <button class="mini-btn" id="ed-btn-reticle" onclick="edToggleOpt('reticle')" title="Mostrar/ocultar retícula no cursor e centro">⌖ Retícula</button>
-            <button class="mini-btn" id="ed-btn-checker" onclick="edToggleOpt('checker')" title="Fundo xadrez de transparência vs visão limpa">◫ Fundo</button>
+            <button class="mini-btn" data-rib-always-compact="1" id="ed-btn-ruler" onclick="edToggleOpt('ruler')" title="Mostrar/ocultar réguas de pixels">📏 Régua</button>
+            <button class="mini-btn" data-rib-always-compact="1" id="ed-btn-reticle" onclick="edToggleOpt('reticle')" title="Mostrar/ocultar retícula no cursor e centro">⌖ Retícula</button>
+            <button class="mini-btn" data-rib-always-compact="1" id="ed-btn-checker" onclick="edToggleOpt('checker')" title="Fundo xadrez de transparência vs visão limpa">◫ Fundo</button>
             <span class="ed-sep"></span>
-            <button class="mini-btn" onclick="edZoomBy(0.8)" title="Diminuir zoom">−</button>
-            <input id="ed-zoom-lbl" class="ed-zoom-lbl" value="100%" inputmode="decimal" title="Zoom: digite um valor (ex.: 350 ou 12,5) e Enter" onfocus="this.select()" onkeydown="if(event.key==='Enter')this.blur();if(event.key==='Escape'){this.dataset.cancel=1;this.blur();}" onchange="edSetZoomPct(this.value, this)">
-            <button class="mini-btn" onclick="edZoomBy(1.25)" title="Aumentar zoom">+</button>
-            <button class="mini-btn" onclick="edFitView()" title="Ajustar tela ao espaço disponível">Ajustar</button>
-            <button class="mini-btn key-save" id="ed-return-kf-btn2" style="display:none" onclick="edReturnToKeyframe()" title="Devolver este desenho para o Keyframe do Estúdio 2D">↩ Aplicar no Keyframe</button>
+            <span class="ed-zoom-wrap">
+              <button class="mini-btn" onclick="edZoomBy(0.8)" title="Diminuir zoom">−</button>
+              <input id="ed-zoom-lbl" class="ed-zoom-lbl" value="100%" inputmode="decimal" title="Zoom: digite um valor (ex.: 350 ou 12,5) e Enter" onfocus="this.select()" onkeydown="if(event.key==='Enter')this.blur();if(event.key==='Escape'){this.dataset.cancel=1;this.blur();}" onchange="edSetZoomPct(this.value, this)">
+              <button class="mini-btn" onclick="edZoomBy(1.25)" title="Aumentar zoom">+</button>
+              <button class="mini-btn" onclick="edFitView()" title="Ajustar tela ao espaço disponível">Ajustar</button>
+              <button class="mini-btn key-save" id="ed-return-kf-btn2" style="display:none" onclick="edReturnToKeyframe()" title="Devolver este desenho para o Keyframe do Estúdio 2D">↩ Aplicar no Keyframe</button>
+            </span>
           </div>
-          <div id="ed-rib-edit" class="toolbar ed-toolbar doc-ribbon-pane ed-ribbon-pane" style="display:none">
+          <div id="ed-rib-colors" class="toolbar ed-toolbar doc-ribbon-pane ed-ribbon-pane" style="display:none">
             <button class="mini-btn" onclick="edRemoveBgCorners()" title="Remove o fundo conectado aos cantos usando a tolerância abaixo">✂ Remover fundo</button>
             <button class="mini-btn" onclick="edCleanSelectionBg()" title="Remove o fundo apenas dentro da seleção/laço atual usando a tolerância">🧹 Limpar Fundo (Seleção)</button>
             <button class="mini-btn ai-only" onclick="edAiCleanSelection()" title="Assistente inteligente/IA para limpar o fundo apenas do trecho selecionado">✨ Limpar Trecho (IA)</button>
@@ -520,7 +568,8 @@
             <button class="mini-btn" onclick="edInvertColors()" title="Inverter as cores da seleção ou da imagem (Ctrl+I)">◐ Inverter Cores (Ctrl+I)</button>
             <button class="mini-btn" onclick="edInvertSelection()" title="Inverter a área selecionada (Ctrl+Shift+I)">⇄ Inverter Seleção</button>
             <button class="mini-btn" onclick="edOpenFiltersModal()" title="Ajustes de Brilho, Contraste, Matiz/Saturação, Desfoque e Nitidez">🎨 Filtros &amp; Cores</button>
-            <span class="ed-sep"></span>
+          </div>
+          <div id="ed-rib-transform" class="toolbar ed-toolbar doc-ribbon-pane ed-ribbon-pane" style="display:none">
             <button class="mini-btn" onclick="edFlip('h')" title="Espelhar camada ativa na horizontal">⇄ Espelhar Horizontal</button>
             <button class="mini-btn" onclick="edFlip('v')" title="Espelhar camada ativa na vertical">⇅ Espelhar Vertical</button>
             <button class="mini-btn" onclick="edRotate90(1)" title="Girar imagem 90° no sentido horário">↻ Girar 90°</button>
@@ -536,11 +585,11 @@
             <button class="mini-btn" onclick="edOpenImportLayoutModal()" title="Importar Modelo de Página de Quadrinho criando uma layer por quadrinho">📰 Importar Quadrinhos</button>
             <button class="mini-btn key-save" onclick="edOpenWordArt()" title="Editor de Onomatopeias / Letreiros estilo WordArt: contorno, 3D, degradê e distorções. Gera uma camada de texto editável">💥 Onomatopeias / Letreiros</button>
             <button class="mini-btn" onclick="edSaveAsComicLayout()" title="Importar desenho atual (linhas pretas no fundo branco) como Modelo de Página de Quadrinho">📐 Salvar Modelo P&amp;B</button>
-            <span class="ref-name" style="font-size:11.5px">Cada quadrinho importado vira uma camada própria com opções Vazar, Ocultar moldura, Galeria e IA.</span>
+            <span class="ref-name" style="font-size:var(--fs-md)">Cada quadrinho importado vira uma camada própria com opções Vazar, Ocultar moldura, Galeria e IA.</span>
           </div>
           <div id="ed-rib-sprites" class="toolbar ed-toolbar doc-ribbon-pane ed-ribbon-pane" style="display:none">
             <button class="mini-btn" onclick="ssOpen()" title="Importar .sff do MUGEN, demarcar frames, animar e exportar para Godot / MUGEN .air / RPG Maker">🎬 Spritesheet / SFF</button>
-            <span class="ref-name" style="font-size:11.5px">Importe arquivos .SFF ou .ZIP de spritesheets e exporte animações para Godot, RPG Maker e MUGEN.</span>
+            <span class="ref-name" style="font-size:var(--fs-md)">Importe arquivos .SFF ou .ZIP de spritesheets e exporte animações para Godot, RPG Maker e MUGEN.</span>
           </div>
         </div>
       </div>
@@ -620,14 +669,17 @@
         </label>
         <label data-tool-opt="mirror" class="ed-chk"><input id="ed-sym-x" type="checkbox"> Espelho X</label>
         <label data-tool-opt="mirror" class="ed-chk"><input id="ed-sym-y" type="checkbox"> Espelho Y</label>
-        <label data-tool-opt="mirror" title="Barra de simetria deslocável no canvas (arraste o ponto central azul)">Eixo Simetria:
+        <label data-tool-opt="mirror" title="Simetria: 1 traço é espelhado em tempo real nos outros setores, mesma cor e espessura. Arraste o ponto central azul para mover o centro do espelhamento.">Eixo Simetria:
           <select id="ed-sym-axis" onchange="edSetSymAxis(this.value)" style="width:100%;margin-top:2px">
             <option value="off">Desligado</option>
-            <option value="vertical">Vertical (|)</option>
-            <option value="horizontal">Horizontal (—)</option>
-            <option value="angle">Ângulo livre (╱)</option>
+            <option value="vertical" title="1 eixo vertical: 1 traço gera 2 cópias (espelho |)">1 eixo · Vertical (|)</option>
+            <option value="horizontal" title="1 eixo horizontal: 1 traço gera 2 cópias (espelho —)">1 eixo · Horizontal (—)</option>
+            <option value="2" title="2 eixos cruzados (vertical + horizontal): 1 traço gera 4 cópias">2 eixos cruzados (+)</option>
+            <option value="radial" title="4 eixos a 45° (vertical, horizontal e 2 diagonais): 1 traço gera 8 cópias, 8 setores de 45°">Radial · 8 segmentos (✳)</option>
+            <option value="angle" title="1 eixo livre no ângulo escolhido: 1 traço gera 2 cópias">Ângulo livre (╱)</option>
           </select>
         </label>
+        <label data-tool-opt="mirror" class="ed-chk" title="Mostra as linhas-guia dos eixos no palco (finas e tracejadas). As guias nunca são exportadas (PNG/PDF/PSD)."><input id="ed-sym-guides" type="checkbox" checked onchange="edSetSymGuides(this.checked)"> Mostrar guias</label>
         <div id="ed-sym-angle-wrap" data-tool-opt="mirror" style="display:none;flex-direction:column;gap:3px">
           <label>Ângulo: <strong id="ed-sym-angle-lbl">45°</strong>
             <input id="ed-sym-angle" type="range" min="-90" max="90" value="45" oninput="edSetSymAngle(this.value)">
@@ -664,7 +716,7 @@
               <span class="bw-b"></span><span class="bw-w"></span>
             </button>
           </div>
-          <input id="ed-hex" type="text" value="#ffffff" maxlength="7" style="width:60px;font-family:monospace;font-size:11px" title="Hex da Cor 1" onchange="edSetHexColor(this.value)">
+          <input id="ed-hex" type="text" value="#ffffff" maxlength="7" style="width:60px;font-family:monospace;font-size:var(--fs-sm)" title="Hex da Cor 1" onchange="edSetHexColor(this.value)">
           <button class="mini-btn" onclick="edAddCustomColor()" title="Salvar Cor 1 na paleta">+</button>
         </div>
         <div id="ed-palette" class="ed-palette"></div>
@@ -672,7 +724,7 @@
           <span title="Cor tratada como fundo transparente (alteração instantânea)">Cor transparente:</span>
           <div class="ed-color-row">
             <input id="ed-transp-color" type="color" value="#ff00ff" title="Cor chave de transparência (aplica ao alterar)" oninput="edOnTranspDialChange(this.value)">
-            <input id="ed-transp-hex" type="text" value="#ff00ff" maxlength="7" style="width:58px;font-family:monospace;font-size:11px" title="Hex da cor transparente" oninput="edOnTranspHexInput(this.value)">
+            <input id="ed-transp-hex" type="text" value="#ff00ff" maxlength="7" style="width:58px;font-family:monospace;font-size:var(--fs-sm)" title="Hex da cor transparente" oninput="edOnTranspHexInput(this.value)">
             <button class="mini-btn" id="ed-btn-transp-use" onclick="edToggleTranspPaint()" title="Quando ativo, todas as ferramentas pintam com transparência">Usar</button>
           </div>
         </div>
@@ -681,13 +733,18 @@
 
     <!-- Área central com réguas + canvas -->
     <div class="ed-stage-wrap" id="ed-stage-wrap">
+      <!-- Rótulo da página exibida no palco (cabeçalho da visualização, não cobre o palco):
+           "Página 2", "Páginas 2 e 3" em dupla, "Capa"/"Contracapa" — atualiza ao trocar de página -->
+      <div id="ed-current-page-label" aria-live="polite" title="Página exibida no palco">Página 1</div>
       <div class="ed-ruler-corner" id="ed-ruler-corner"></div>
       <canvas class="ed-ruler-top" id="ed-ruler-top"></canvas>
       <canvas class="ed-ruler-left" id="ed-ruler-left"></canvas>
+      <canvas class="ed-ruler-bottom" id="ed-ruler-bottom" style="grid-column:2;grid-row:4;width:100%;height:22px;background:var(--panel);border-top:1px solid var(--border);display:block"></canvas>
+      <canvas class="ed-ruler-right" id="ed-ruler-right" style="grid-column:3;grid-row:3;width:22px;height:100%;background:var(--panel);border-left:1px solid var(--border);display:block"></canvas>
       <div class="ed-canvas-viewport" id="ed-viewport">
         <canvas id="ed-display"></canvas>
       </div>
-      <div class="ed-hud" id="ed-hud">X: 0, Y: 0 | 32×32</div>
+      <div class="ed-hud" id="ed-hud" style="top:56px;bottom:auto">X: 0, Y: 0 | 32×32</div>
       <div class="ed-anchor-bar" id="ed-anchor-bar" style="display:none">
         <span>Forma:</span>
         <label>Ângulo <input id="ed-shape-angle" type="number" min="-360" max="360" value="0" style="width:52px" oninput="edSetPendingAngle(this.value)">°</label>
@@ -704,7 +761,7 @@
         <button class="mini-btn key-save" onclick="edCommitFreeTransform()">✔ Aplicar (Enter)</button>
         <button class="mini-btn danger" onclick="edCancelFreeTransform()">✕ Cancelar</button>
       </div>
-      <div class="ed-anchor-bar" id="ed-guide3d-bar" style="display:none;top:auto;bottom:8px;left:28px;right:8px;flex-direction:column;gap:5px;padding:6px 10px;font-size:11px;z-index:25">
+      <div class="ed-anchor-bar" id="ed-guide3d-bar" style="display:none;top:auto;bottom:8px;left:28px;right:8px;flex-direction:column;gap:5px;padding:6px 10px;font-size:var(--fs-sm);z-index:25">
         <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
           <strong style="color:#38bdf8">💡 Guia 3D</strong>
           <button type="button" class="mini-btn" id="g3d-tab-object" onclick="edG3dSetFocus('object')">📦 Objeto</button>
@@ -712,7 +769,7 @@
           <button type="button" class="mini-btn" id="g3d-tab-camera" onclick="edG3dSetFocus('camera')">📷 Câmera</button>
           <button type="button" class="mini-btn" id="g3d-sketch-btn" onclick="edG3dToggleSketch()" title="Rascunhar direto sobre o modelo 3D usando cor, tamanho e borracha da caixa de ferramentas">🖌️ Rascunhar no 3D</button>
           <button type="button" class="mini-btn" id="g3d-sketch-clr" style="display:none" onclick="edG3dClearSketch()" title="Limpar rascunhos 3D do objeto selecionado">🧹 Limpar</button>
-          <label class="ed-chk" style="font-size:11px" title="Por padrão a Guia 3D é só referência e NÃO sai na exportação. Marque para incluir o 3D na imagem exportada."><input id="g3d-exportable" type="checkbox" onchange="edG3dToggleExportable(this.checked)"> Exportar na cena</label>
+          <label class="ed-chk" style="font-size:var(--fs-sm)" title="Por padrão a Guia 3D é só referência e NÃO sai na exportação. Marque para incluir o 3D na imagem exportada."><input id="g3d-exportable" type="checkbox" onchange="edG3dToggleExportable(this.checked)"> Exportar na cena</label>
           <button type="button" class="mini-btn" onclick="edG3dBakeToLayer()" title="Converter o modelo 3D atual em uma camada de desenho 2D editável (parte da cena)">🖼️ → Camada</button>
           <button type="button" class="mini-btn key-save" style="margin-left:auto" onclick="edCloseGuide3D()" title="Fechar opções 3D e voltar para a última camada de desenho">✕ Fechar (Desenhar)</button>
         </div>
@@ -738,6 +795,11 @@
           <label title="Altura da câmera">Pitch: <input id="g3d-cam-pitch" type="range" min="-45" max="85" value="20" style="width:52px" oninput="edG3dSetCam('pitch', this.value)"></label>
           <label title="Distância da câmera">Dist: <input id="g3d-cam-dist" type="range" min="2.2" max="14" step="0.2" value="6.2" style="width:52px" oninput="edG3dSetCam('dist', this.value)"></label>
           <label title="Lente / Perspectiva">FOV: <input id="g3d-cam-fov" type="range" min="15" max="95" value="45" style="width:50px" oninput="edG3dSetCam('fov', this.value)"></label>
+          <label title="Tipo de câmera/projeção da Guia 3D">Lente: <select id="g3d-cam-projection" style="width:auto" onchange="edG3dSetCam('projection', this.value)"><option value="perspective">Perspectiva</option><option value="orthographic">Ortográfica</option><option value="fisheye">Fisheye</option><option value="panoramic">Panorâmica</option></select></label>
+          <label title="Intensidade da distorção (só Fisheye/Panorâmica; 0 = perspectiva)">Distorção: <input id="g3d-cam-distortion" type="range" min="0" max="100" step="1" value="65" style="width:46px" oninput="edG3dSetCam('distortion', this.value)"></label>
+          <label title="Efeito de foco pré-definido da Guia 3D">Foco: <select id="g3d-cam-focus-preset" style="width:auto" onchange="edG3dSetCam('focusPreset', this.value)"><option value="none">Sem foco</option><option value="portrait">Retrato</option><option value="macro">Macro</option><option value="landscape">Paisagem</option><option value="tiltshift">Tilt-shift</option></select></label>
+          <label title="Distância do plano de foco (profundidade nítida)">Dist. foco: <input id="g3d-cam-focus-dist" type="range" min="1.5" max="16" step="0.1" value="6.2" style="width:46px" oninput="edG3dSetCam('focusDist', this.value)"></label>
+          <label title="Intensidade do desfoque de foco">Intensidade: <input id="g3d-cam-focus-amount" type="range" min="0" max="100" step="1" value="0" style="width:46px" oninput="edG3dSetCam('focusAmount', this.value)"></label>
           <select id="g3d-cam-preset" style="width:auto" onchange="edG3dCamPreset(this.value); this.value=''">
             <option value="">📷 Ângulo...</option>
             <option value="34">3/4 Padrão</option>
@@ -745,6 +807,37 @@
             <option value="top">Topo</option>
             <option value="low">Contra-plongée</option>
           </select>
+        </div>
+      </div>
+      <!-- Faixa de páginas (.btpic v2): páginas e ferramentas em divs
+           SEPARADAS (patch v1.10.16) — as miniaturas ficam na div própria
+           #ed-pages-strip-pages, que é a única que rola (overflow-x), e
+           TODAS as ferramentas ficam na div própria #ed-pages-strip-tools,
+           que não rola com as miniaturas: com muitas páginas, + Página /
+           Duplicar / Apagar e os botões de ação continuam visíveis e
+           acessíveis, sem precisar rolar a faixa até o fim. Só somem quando
+           a faixa está colapsada (▸ Páginas) — aí só o botão ▾/▸ fica. -->
+      <div id="ed-pages-strip" style="grid-column:1 / -1;grid-row:5;display:flex;flex-direction:column;gap:0;background:var(--panel);border-top:1px solid var(--border)">
+        <div id="ed-pages-strip-tools">
+        <button class="mini-btn" id="ed-pages-strip-toggle" onclick="edTogglePagesStrip()" aria-expanded="true" title="Recolher/expandir a faixa de páginas — recolhida, as ferramentas e as miniaturas somem e o palco ganha o espaço; só este botão fica visível">▾ Páginas</button>
+        <button class="mini-btn" id="ed-spread-toggle" onclick="edToggleSpread()" aria-pressed="false" title="Página dupla: mostra a página ativa e a seguinte lado a lado, com a dobra no centro. É só visualização — cada página continua separada no .btpic v2; exportar continua por página (o PDF brochura já faz a imposição). Com número ímpar de páginas, a última fica sozinha">⧉ Dupla</button>
+        <button class="mini-btn" id="ed-mark-spread-btn" style="display:none" onclick="edToggleMarkedSpread()" title="Marca as duas páginas selecionadas como um spread fixo (fica gravado no .btpic v2). Para selecionar: Ctrl+clique na primeira e depois na segunda, ou clique na primeira e depois na segunda sem trocar a página ativa">⧉ Marcar como página dupla</button>
+        <button class="mini-btn" id="ed-print-preview-btn" onclick="edOpenPrintPreview()" title="Visualizar impressão: abre o documento inteiro em tela cheia dentro do Studio, na ordem do livro (capa, miolo em duplas, contracapa), com modo Digital (duplas emendadas) e Impresso (dobra e vão no meio). Só leitura — não exporta nada. Não abre nova guia nem nova janela">🖨 Visualizar impressão</button>
+        <button class="mini-btn" id="ed-join-spread-btn" style="display:none" onclick="edToggleJoinedSpread()" aria-pressed="false" title="Une as duas páginas do spread como uma só tela, pela sangria central: dá para desenhar atravessando a dobra, e ao desunir cada lado volta para a sua página (o arquivo continua com as páginas separadas).">⧉ Unir pela sangria central</button>
+        <label style="display:inline-flex;align-items:center;gap:4px;font-size:var(--fs-md)" title="Direção de leitura do documento (não da página): Ocidental lê da esquerda para a direita; Mangá lê da direita para a esquerda, a partir do canto superior direito — os spreads passam a ser (2,3), (4,5)... e a brochura espelha cada lado da folha. A ordem das páginas não muda; só como elas se encontram na impressão">Direção: <select id="ed-reading-direction" onchange="edSetReadingDirection(this.value)" style="font-size:var(--fs-md)"><option value="ocidental">Ocidental ←</option><option value="manga">Mangá →</option></select></label>
+        <button class="mini-btn" id="ed-alert-page-btn" onclick="edToggleAlertPage()" aria-pressed="false" title="Inclui a página de alerta do mangá (modelo editável &quot;STOP! VOCÊ ESTÁ LENDO DO LADO ERRADO!&quot;): primeira página na leitura ocidental, última na leitura mangá, fora da numeração do miolo.">⚠ Página de alerta</button>
+        <button class="mini-btn" id="ed-cover-front-btn" onclick="edToggleCoverFront()" aria-pressed="false" title="Inclui a capa do livro (primeira página, fora da numeração do miolo, editável como uma página normal).">📕 Capa</button>
+        <button class="mini-btn" id="ed-cover-back-btn" onclick="edToggleCoverBack()" aria-pressed="false" title="Inclui a contracapa do livro (última página, fora da numeração do miolo, editável como uma página normal).">📗 Contracapa</button>
+        <button class="mini-btn" id="ed-spine-page-btn" onclick="edToggleSpinePage()" aria-pressed="false" title="Inclui a lombada do livro (tira estreita depois da contracapa, fora da numeração do miolo, editável como uma página normal). A largura vem do miolo (folhas × 0,10 mm, mínimo 3 mm).">📏 Lombada</button>
+        <span id="ed-pages-page-tools" style="display:inline-flex;gap:4px;flex-shrink:0">
+          <button class="mini-btn" onclick="edAddPage()" title="Nova página (herda papel, DPI e sangria da atual)">+ Página</button>
+          <button class="mini-btn" onclick="edDuplicatePage()" title="Duplicar página atual">⧉ Duplicar</button>
+          <button class="mini-btn" onclick="edDeletePage()" title="Apagar página atual">🗑 Apagar</button>
+        </span>
+        <span id="ed-pages-count" class="ref-name" style="font-size:var(--fs-sm);flex-shrink:0"></span>
+        </div>
+        <div id="ed-pages-strip-pages">
+        <div id="ed-pages-tabs" style="display:flex;gap:6px;align-items:flex-start"></div>
         </div>
       </div>
     </div>
@@ -784,15 +877,15 @@
       </div>
       <div class="ed-g3d-foot">
           <div class="ed-layers-title-row" style="padding-top:5px">
-            <strong style="font-size:12px">Referência 3D</strong>
+            <strong style="font-size:var(--fs-md)">Referência 3D</strong>
             <button class="mini-btn" id="ed-g3d-sec-btn" onclick="edToggleG3dSection()" title="Recolher/expandir Referência 3D">▾</button>
           </div>
           <div id="ed-g3d-sec-body" class="ed-layers-btns" style="margin-top:4px" title="Adiciona camada auxiliar 3D no fundo (NUNCA exportada por padrão) para estudar perspectiva, pose e luz/sombra">
-            <button class="mini-btn" onclick="edAddGuide3D('cube')" title="Adicionar Cubo 3D">+Cubo 3D</button>
-            <button class="mini-btn" onclick="edAddGuide3D('sphere')" title="Adicionar Esfera 3D">+Esfera</button>
-            <button class="mini-btn" onclick="edAddGuide3D('cylinder')" title="Adicionar Cilindro 3D">+Cilindro</button>
-            <button class="mini-btn" onclick="edAddGuide3D('pyramid')" title="Adicionar Pirâmide 3D">+Pirâmide</button>
-            <button class="mini-btn" onclick="edAddGuide3D('trapezoid')" title="Adicionar Trapézio 3D">+Trapézio</button>
+            <button class="mini-btn" onclick="edAddGuide3D('cube')" title="Adicionar Cubo 3D"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5 14 4.8v6.4L8 14.5 2 11.2V4.8Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M2 4.8 8 8l6-3.2M8 8v6.5" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>Cubo 3D</button>
+            <button class="mini-btn" onclick="edAddGuide3D('sphere')" title="Adicionar Esfera 3D"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M4.5 5.5a3.5 3.5 0 0 1 3-1.5" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>Esfera</button>
+            <button class="mini-btn" onclick="edAddGuide3D('cylinder')" title="Adicionar Cilindro 3D"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5v7c0 1.4 2.2 2.5 5 2.5s5-1.1 5-2.5v-7" fill="none" stroke="currentColor" stroke-width="1.4"/><ellipse cx="8" cy="4.5" rx="5" ry="2.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M3 11.5c0 1.4 2.2 2.5 5 2.5s5-1.1 5-2.5" fill="none" stroke="currentColor" stroke-width="1.1"/></svg>Cilindro</button>
+            <button class="mini-btn" onclick="edAddGuide3D('pyramid')" title="Adicionar Pirâmide 3D"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5 14.5 13.5h-13Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M8 1.5 5.5 13.5M8 1.5l2.5 12" fill="none" stroke="currentColor" stroke-width="1.1"/></svg>Pirâmide</button>
+            <button class="mini-btn" onclick="edAddGuide3D('trapezoid')" title="Adicionar Trapézio 3D"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 2.5h7L14.5 13.5h-13Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M6 7.5h4" fill="none" stroke="currentColor" stroke-width="1.1"/></svg>Trapézio</button>
             <button class="mini-btn key-save" onclick="edOpenGuide3DModels()" title="Abrir catálogo de modelos 3D complexos e personalizados (Boneco, Mão, Dorso e pasta)">📚 Modelos 3D</button>
             <label class="mini-btn" style="cursor:pointer" title="Importar modelo 3D externo (.OBJ, .STL ou .bt3d)">📥 .OBJ/.STL/.bt3d<input type="file" accept=".obj,.stl,.bt3d,.json" style="display:none" onchange="edG3dImportMesh(this)"></label>
           </div>
@@ -815,12 +908,12 @@
           <option value="Courier New">Courier New</option>
           <option value="Segoe UI">Segoe UI</option>
         </select>
-        <label style="font-size:11.5px">Tam(px): <input id="ed-txt-size" type="number" min="6" max="300" value="18" style="width:58px"></label>
+        <label style="font-size:var(--fs-md)">Tam(px): <input id="ed-txt-size" type="number" min="6" max="300" value="18" style="width:58px"></label>
       </div>
       <div class="row" style="gap:8px;align-items:center">
-        <label style="font-size:11.5px;display:inline-flex;align-items:center;gap:4px"><input id="ed-txt-bold" type="checkbox"> Negrito</label>
-        <label style="font-size:11.5px;display:inline-flex;align-items:center;gap:4px"><input id="ed-txt-italic" type="checkbox"> Itálico</label>
-        <label style="font-size:11.5px;display:inline-flex;align-items:center;gap:4px">Cor: <input id="ed-txt-color" type="color" value="#ffffff" style="width:28px;height:22px;padding:0;border:none"></label>
+        <label style="font-size:var(--fs-md);display:inline-flex;align-items:center;gap:4px"><input id="ed-txt-bold" type="checkbox"> Negrito</label>
+        <label style="font-size:var(--fs-md);display:inline-flex;align-items:center;gap:4px"><input id="ed-txt-italic" type="checkbox"> Itálico</label>
+        <label style="font-size:var(--fs-md);display:inline-flex;align-items:center;gap:4px">Cor: <input id="ed-txt-color" type="color" value="#ffffff" style="width:28px;height:22px;padding:0;border:none"></label>
       </div>
       <div class="row" style="justify-content:flex-end;gap:6px">
         <button class="mini-btn" onclick="document.getElementById('ed-text-overlay').style.display='none'">Cancelar</button>
@@ -835,12 +928,12 @@
         <strong>🎨 Filtros e Ajustes da Camada</strong>
         <button class="mini-btn" onclick="document.getElementById('ed-filters-overlay').style.display='none'">✕</button>
       </div>
-      <label class="row" style="justify-content:space-between;font-size:12px"><span>Brilho: <strong id="ed-flt-br-lbl">100</strong>%</span><input id="ed-flt-br" type="range" min="20" max="200" value="100" oninput="document.getElementById('ed-flt-br-lbl').textContent=this.value"></label>
-      <label class="row" style="justify-content:space-between;font-size:12px"><span>Contraste: <strong id="ed-flt-ct-lbl">100</strong>%</span><input id="ed-flt-ct" type="range" min="20" max="200" value="100" oninput="document.getElementById('ed-flt-ct-lbl').textContent=this.value"></label>
-      <label class="row" style="justify-content:space-between;font-size:12px"><span>Saturação: <strong id="ed-flt-sat-lbl">100</strong>%</span><input id="ed-flt-sat" type="range" min="0" max="200" value="100" oninput="document.getElementById('ed-flt-sat-lbl').textContent=this.value"></label>
-      <label class="row" style="justify-content:space-between;font-size:12px"><span>Matiz (Hue): <strong id="ed-flt-hue-lbl">0</strong>°</span><input id="ed-flt-hue" type="range" min="-180" max="180" value="0" oninput="document.getElementById('ed-flt-hue-lbl').textContent=this.value"></label>
-      <label class="row" style="justify-content:space-between;font-size:12px"><span>Desfoque (Blur): <strong id="ed-flt-blur-lbl">0</strong>px</span><input id="ed-flt-blur" type="range" min="0" max="12" step="0.5" value="0" oninput="document.getElementById('ed-flt-blur-lbl').textContent=this.value"></label>
-      <label class="row" style="justify-content:space-between;font-size:12px"><span>Nitidez (Sharpen): <strong id="ed-flt-shp-lbl">0</strong>%</span><input id="ed-flt-shp" type="range" min="0" max="100" value="0" oninput="document.getElementById('ed-flt-shp-lbl').textContent=this.value"></label>
+      <label class="row" style="justify-content:space-between;font-size:var(--fs-md)"><span>Brilho: <strong id="ed-flt-br-lbl">100</strong>%</span><input id="ed-flt-br" type="range" min="20" max="200" value="100" oninput="document.getElementById('ed-flt-br-lbl').textContent=this.value"></label>
+      <label class="row" style="justify-content:space-between;font-size:var(--fs-md)"><span>Contraste: <strong id="ed-flt-ct-lbl">100</strong>%</span><input id="ed-flt-ct" type="range" min="20" max="200" value="100" oninput="document.getElementById('ed-flt-ct-lbl').textContent=this.value"></label>
+      <label class="row" style="justify-content:space-between;font-size:var(--fs-md)"><span>Saturação: <strong id="ed-flt-sat-lbl">100</strong>%</span><input id="ed-flt-sat" type="range" min="0" max="200" value="100" oninput="document.getElementById('ed-flt-sat-lbl').textContent=this.value"></label>
+      <label class="row" style="justify-content:space-between;font-size:var(--fs-md)"><span>Matiz (Hue): <strong id="ed-flt-hue-lbl">0</strong>°</span><input id="ed-flt-hue" type="range" min="-180" max="180" value="0" oninput="document.getElementById('ed-flt-hue-lbl').textContent=this.value"></label>
+      <label class="row" style="justify-content:space-between;font-size:var(--fs-md)"><span>Desfoque (Blur): <strong id="ed-flt-blur-lbl">0</strong>px</span><input id="ed-flt-blur" type="range" min="0" max="12" step="0.5" value="0" oninput="document.getElementById('ed-flt-blur-lbl').textContent=this.value"></label>
+      <label class="row" style="justify-content:space-between;font-size:var(--fs-md)"><span>Nitidez (Sharpen): <strong id="ed-flt-shp-lbl">0</strong>%</span><input id="ed-flt-shp" type="range" min="0" max="100" value="0" oninput="document.getElementById('ed-flt-shp-lbl').textContent=this.value"></label>
       <div class="row" style="justify-content:flex-end;gap:6px;margin-top:4px">
         <button class="mini-btn" onclick="edResetFiltersModal()">Resetar</button>
         <button class="mini-btn" onclick="document.getElementById('ed-filters-overlay').style.display='none'">Cancelar</button>
@@ -857,6 +950,7 @@
       <button class="doc-rib-tab" data-rib="file" onclick="docSwitchRibbon('file', this)">📄 Arquivo</button>
       <button class="doc-rib-tab" data-rib="edit" onclick="docSwitchRibbon('edit', this)">✂️ Editar</button>
       <button class="doc-rib-tab active" data-rib="format" onclick="docSwitchRibbon('format', this)">✏️ Formatação</button>
+      <button class="doc-rib-tab" data-rib="page" onclick="docSwitchRibbon('page', this)">📄 Página</button>
       <button class="doc-rib-tab" data-rib="insert" onclick="docSwitchRibbon('insert', this)">➕ Inserir</button>
       <button class="doc-rib-tab" data-rib="cover" onclick="docSwitchRibbon('cover', this)" title="Capa e contracapa do documento (editadas no Editor de Imagens)">📕 Capa</button>
       <button class="doc-rib-tab" data-rib="refs" onclick="docSwitchRibbon('refs', this)">🔖 Referências</button>
@@ -866,8 +960,8 @@
         <button class="mini-btn" onclick="docRedo()" title="Refazer (Ctrl+Y)">↪</button>
         <button class="mini-btn" onclick="docOpenFindReplace()" title="Localizar e Substituir (Ctrl+F / Ctrl+H)">🔍 Localizar</button>
         <button class="mini-btn key-save" onclick="docSaveDocx(true)" title="Salvar .docx no disco + .studio.json de referências">💾 Salvar</button>
-        <span id="doc-autosave-lbl" class="ref-name" style="font-size:11px">Auto: off</span>
-        <span id="doc-stats-lbl" class="ref-name" style="font-size:11px">0 palavras · 0 pág.</span>
+        <span id="doc-autosave-lbl" class="ref-name" style="font-size:var(--fs-sm)">Auto: off</span>
+        <span id="doc-stats-lbl" class="ref-name" style="font-size:var(--fs-sm)">0 palavras · 0 pág.</span>
         <button class="mini-btn on" id="doc-btn-sidebar" onclick="docToggleSidebar()" title="Mostrar/ocultar barra lateral do documento">◧ Painel</button>
         <span id="doc-path-lbl" class="ref-name"></span>
       </div>
@@ -908,21 +1002,6 @@
         <button class="mini-btn" onclick="docOpenFindReplace()" title="Localizar e Substituir (Ctrl+F / Ctrl+H)">🔍 Localizar / Substituir (Ctrl+F)</button>
       </div>
       <div id="doc-rib-format" class="toolbar ed-toolbar doc-ribbon-pane">
-        <select id="doc-page-size" onchange="docSetPageSize(this.value)" title="Tamanho da página">
-          <option value="A4" selected>A4</option>
-          <option value="A5">A5</option>
-          <option value="Letter">Carta</option>
-        </select>
-        <select id="doc-orient" onchange="docSetOrientation(this.value)" title="Orientação da página atual (Retrato ou Paisagem)">
-          <option value="portrait" selected>Retrato</option>
-          <option value="landscape">Paisagem</option>
-        </select>
-        <select id="doc-theme" onchange="docSetTheme(this.value)" title="Folha de estilo do documento">
-          <option value="classic" selected>Estilo: Livro Clássico</option>
-          <option value="modern">Estilo: Moderno</option>
-          <option value="script">Estilo: Roteiro</option>
-          <option value="dark">Estilo: Noturno</option>
-        </select>
         <select id="doc-font" onchange="docSetFont(this.value)" title="Fonte padrão">
           <option value="Georgia" selected>Georgia</option>
           <option value="Arial">Arial</option>
@@ -957,7 +1036,6 @@
         <span class="ed-sep"></span>
         <button class="mini-btn" onclick="docInsertEmDash()" title="Inserir travessão (—) no cursor (atalho: Alt+- ou digite -- + espaço)">— Travessão</button>
         <button class="mini-btn" id="doc-btn-marks" onclick="docToggleMarks()" title="Mostrar/ocultar marcas de formatação (¶ parágrafos, quebras de página e seção)">¶</button>
-        <button class="mini-btn" onclick="docRepaginate()" title="Recalcular quebras de página automáticas conforme tamanho e fonte">↻ Repaginar</button>
         <span class="ed-sep"></span>
         <button class="mini-btn" onclick="docSetAlign('left')" title="Alinhar à esquerda">
           <svg viewBox="0 0 16 14" width="14" height="12" style="vertical-align:middle"><path d="M1 2h14M1 5.5h9M1 9h14M1 12.5h9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
@@ -973,6 +1051,24 @@
         </button>
         <span class="ed-sep"></span>
         <button class="mini-btn" id="doc-btn-pick-obj" onclick="docToggleSelectObjMode()" title="Modo Selecionar Objeto: clique em imagens (mesmo atrás do texto) ou tabelas para abrir opções">🖱️ Selecionar</button>
+      </div>
+      <div id="doc-rib-page" class="toolbar ed-toolbar doc-ribbon-pane" style="display:none">
+        <select id="doc-page-size" onchange="docSetPageSize(this.value)" title="Tamanho da página">
+          <option value="A4" selected>A4</option>
+          <option value="A5">A5</option>
+          <option value="Letter">Carta</option>
+        </select>
+        <select id="doc-orient" onchange="docSetOrientation(this.value)" title="Orientação da página atual (Retrato ou Paisagem)">
+          <option value="portrait" selected>Retrato</option>
+          <option value="landscape">Paisagem</option>
+        </select>
+        <select id="doc-theme" onchange="docSetTheme(this.value)" title="Folha de estilo do documento">
+          <option value="classic" selected>Estilo: Livro Clássico</option>
+          <option value="modern">Estilo: Moderno</option>
+          <option value="script">Estilo: Roteiro</option>
+          <option value="dark">Estilo: Noturno</option>
+        </select>
+        <button class="mini-btn" onclick="docRepaginate()" title="Recalcular quebras de página automáticas conforme tamanho e fonte">↻ Repaginar</button>
       </div>
       <div id="doc-rib-insert" class="toolbar ed-toolbar doc-ribbon-pane" style="display:none">
         <button class="mini-btn" onclick="docAddPage()" title="Adicionar nova página">+ Página</button>
@@ -1006,12 +1102,12 @@
         <label class="doc-cover-chk" title="Como nos livros: o verso da capa e o da contracapa ficam em branco"><input type="checkbox" id="doc-cover-blank" onchange="docSetCoverOpt('blank_inside', this.checked)"> Verso em branco</label>
         <span class="ed-sep"></span>
         <button class="mini-btn" onclick="docExportCoverSpread()" title="PDF com contracapa + lombada + capa numa folha só, com sangria (para gráfica, KDP, Clube de Autores…)">📐 Capa para gráfica…</button>
-        <span id="doc-cover-state" class="ref-name" style="font-size:11px"></span>
+        <span id="doc-cover-state" class="ref-name" style="font-size:var(--fs-sm)"></span>
       </div>
       <div id="doc-rib-refs" class="toolbar ed-toolbar doc-ribbon-pane" style="display:none">
         <button class="mini-btn key-save" onclick="docAddRefAnnotation(false)" title="Marcar referência do projeto (invisível na exportação, salva no .studio.json)">🔖 Marcar Ref.</button>
         <button class="mini-btn key-save" onclick="docAddRefAnnotation(true)" title="Marcar texto de referência prioritário (consultado PRIMEIRO pelo auxílio de Lore)">⭐ Ref. Prioritária</button>
-        <span class="ref-name" style="font-size:11.5px">Marcações ficam no .studio.json anexo e não aparecem na exportação final (.docx/.pdf).</span>
+        <span class="ref-name" style="font-size:var(--fs-md)">Marcações ficam no .studio.json anexo e não aparecem na exportação final (.docx/.pdf).</span>
       </div>
       <div id="doc-rib-view" class="toolbar ed-toolbar doc-ribbon-pane doc-view-pane" style="display:none">
         <div class="doc-view-group">
@@ -1060,8 +1156,8 @@
     <div id="doc-find-bar" class="doc-find-bar" style="display:none">
       <div class="doc-find-row">
         <input id="doc-find-input" type="text" placeholder="Localizar texto..." oninput="docFindRefresh()" onkeydown="if(event.key==='Enter'){event.preventDefault();docFindStep(event.shiftKey?-1:1);}else if(event.key==='Escape'){docCloseFindReplace();}">
-        <span id="doc-find-count" class="ref-name" style="min-width:44px;text-align:center;font-size:11px">0/0</span>
-        <label class="ed-chk" style="font-size:11px" title="Diferenciar maiúsculas/minúsculas"><input id="doc-find-case" type="checkbox" onchange="docFindRefresh()"> Aa</label>
+        <span id="doc-find-count" class="ref-name" style="min-width:44px;text-align:center;font-size:var(--fs-sm)">0/0</span>
+        <label class="ed-chk" style="font-size:var(--fs-sm)" title="Diferenciar maiúsculas/minúsculas"><input id="doc-find-case" type="checkbox" onchange="docFindRefresh()"> Aa</label>
         <button class="mini-btn" onclick="docFindStep(-1)" title="Anterior (Shift+Enter)">▲</button>
         <button class="mini-btn" onclick="docFindStep(1)" title="Próximo (Enter)">▼</button>
         <button class="mini-btn danger" onclick="docCloseFindReplace()" title="Fechar (Esc)">✕</button>
@@ -1074,8 +1170,8 @@
     </div>
     <div id="doc-pdf-pane" class="doc-pdf-pane" style="display:none">
       <div class="toolbar" style="padding:4px 8px;gap:6px">
-        <strong style="font-size:11.5px">📕 PDF Original</strong>
-        <label class="ed-chk" style="font-size:11.5px"><input id="doc-pdf-sync" type="checkbox" checked> Rolagem/Página síncrona</label>
+        <strong style="font-size:var(--fs-md)">📕 PDF Original</strong>
+        <label class="ed-chk" style="font-size:var(--fs-md)"><input id="doc-pdf-sync" type="checkbox" checked> Rolagem/Página síncrona</label>
         <span id="doc-pdf-pg-lbl" class="ref-name">p.1</span>
         <button class="mini-btn" onclick="docTogglePdfPane()">Ocultar</button>
         <button class="mini-btn danger" onclick="docClearPdfRef()" title="Remover PDF de referência do editor">✖ Fechar PDF</button>
@@ -1089,13 +1185,13 @@
     </div>
     <div id="doc-table-overlay" class="overlay" style="display:none;z-index:110" onclick="if (event.target === this) this.style.display='none'">
       <div class="login-box" style="width:min(360px,92vw);gap:10px">
-        <h3 style="margin:0;font-size:14px">📊 Inserir Tabela</h3>
+        <h3 style="margin:0;font-size:var(--fs-xl)">📊 Inserir Tabela</h3>
         <div style="display:flex;gap:10px">
-          <label style="font-size:12px;flex:1">Linhas:<input id="doc-tbl-rows" type="number" min="1" max="120" value="4" style="width:100%" oninput="docCheckTableFit()"></label>
-          <label style="font-size:12px;flex:1">Colunas:<input id="doc-tbl-cols" type="number" min="1" max="20" value="3" style="width:100%" oninput="docCheckTableFit()"></label>
+          <label style="font-size:var(--fs-md);flex:1">Linhas:<input id="doc-tbl-rows" type="number" min="1" max="120" value="4" style="width:100%" oninput="docCheckTableFit()"></label>
+          <label style="font-size:var(--fs-md);flex:1">Colunas:<input id="doc-tbl-cols" type="number" min="1" max="20" value="3" style="width:100%" oninput="docCheckTableFit()"></label>
         </div>
         <label class="ed-chk"><input id="doc-tbl-hdr" type="checkbox" checked> Primeira linha como cabeçalho (repete ao quebrar página)</label>
-        <div id="doc-tbl-fit-msg" class="ref-name" style="font-size:11px"></div>
+        <div id="doc-tbl-fit-msg" class="ref-name" style="font-size:var(--fs-sm)"></div>
         <div style="display:flex;gap:8px;justify-content:flex-end">
           <button class="mini-btn" onclick="document.getElementById('doc-table-overlay').style.display='none'">Cancelar</button>
           <button class="primary-btn" onclick="docInsertTable()">Inserir Tabela</button>
@@ -1108,7 +1204,7 @@
           <strong>✨ Colar Especial</strong>
           <button class="mini-btn" onclick="document.getElementById('doc-paste-special-overlay').style.display='none'">✕</button>
         </div>
-        <div class="ref-name" style="font-size:11.5px">Escolha como deseja colar o conteúdo da área de transferência:</div>
+        <div class="ref-name" style="font-size:var(--fs-md)">Escolha como deseja colar o conteúdo da área de transferência:</div>
         <div style="display:flex;flex-direction:column;gap:6px">
           <button class="mini-btn key-save" style="text-align:left;padding:7px 10px" onclick="docConfirmPasteSpecial('normal')">📥 Manter formatação original / imagem</button>
           <button class="mini-btn" style="text-align:left;padding:7px 10px" onclick="docConfirmPasteSpecial('merge')">🔀 Mesclar com a formatação do parágrafo atual</button>
@@ -1118,9 +1214,9 @@
     </div>
     <div id="doc-autosave-overlay" class="overlay" style="display:none;z-index:110" onclick="if (event.target === this) this.style.display='none'">
       <div class="login-box" style="width:min(360px,92vw);gap:10px">
-        <h3 style="margin:0;font-size:14px">⏱ Salvamento Automático (.DOCX)</h3>
+        <h3 style="margin:0;font-size:var(--fs-xl)">⏱ Salvamento Automático (.DOCX)</h3>
         <label class="ed-chk"><input id="doc-as-enabled" type="checkbox"> Ativar salvamento automático</label>
-        <label style="font-size:12px">Gatilho:
+        <label style="font-size:var(--fs-md)">Gatilho:
           <select id="doc-as-mode" style="width:100%;margin-top:4px">
             <option value="time">Por tempo (segundos)</option>
             <option value="actions">Por número de ações/edições</option>
@@ -1128,10 +1224,10 @@
           </select>
         </label>
         <div style="display:flex;gap:10px">
-          <label style="font-size:12px;flex:1">Segundos:<input id="doc-as-secs" type="number" min="5" max="600" value="45" style="width:100%"></label>
-          <label style="font-size:12px;flex:1">Ações:<input id="doc-as-acts" type="number" min="1" max="200" value="12" style="width:100%"></label>
+          <label style="font-size:var(--fs-md);flex:1">Segundos:<input id="doc-as-secs" type="number" min="5" max="600" value="45" style="width:100%"></label>
+          <label style="font-size:var(--fs-md);flex:1">Ações:<input id="doc-as-acts" type="number" min="1" max="200" value="12" style="width:100%"></label>
         </div>
-        <div class="ref-name" style="font-size:11px">Quando o arquivo já está vinculado no PC (.docx), salva direto no disco. Sem caminho no disco, guarda rascunho local no navegador.</div>
+        <div class="ref-name" style="font-size:var(--fs-sm)">Quando o arquivo já está vinculado no PC (.docx), salva direto no disco. Sem caminho no disco, guarda rascunho local no navegador.</div>
         <div style="display:flex;gap:8px;justify-content:flex-end">
           <button class="mini-btn" onclick="document.getElementById('doc-autosave-overlay').style.display='none'">Cancelar</button>
           <button class="primary-btn" onclick="docSaveAutosaveCfg()">Salvar configuração</button>
@@ -1207,8 +1303,8 @@
         <label class="mini-btn" style="cursor:pointer" title="Abrir projeto salvo (.btvideo / .json)">📂 Abrir .btvideo<input type="file" accept=".btvideo,.json" style="display:none" onchange="vidLoadProject(this)"></label>
         <button class="mini-btn" onclick="vidSaveProject()" title="Salvar projeto completo de animação (.btvideo com camadas, keyframes e áudios)">💾 Salvar .btvideo</button>
         <span class="ed-sep"></span>
-        <label style="font-size:11.5px">FPS: <input id="vid-fps" type="number" min="1" max="60" value="12" style="width:46px" onchange="vidSetFps(this.value)"></label>
-        <label style="font-size:11.5px">Total: <input id="vid-total-frames" type="number" min="5" max="1200" value="60" style="width:54px" onchange="vidSetTotalFrames(this.value)"></label>
+        <label style="font-size:var(--fs-md)">FPS: <input id="vid-fps" type="number" min="1" max="60" value="12" style="width:46px" onchange="vidSetFps(this.value)"></label>
+        <label style="font-size:var(--fs-md)">Total: <input id="vid-total-frames" type="number" min="5" max="1200" value="60" style="width:54px" onchange="vidSetTotalFrames(this.value)"></label>
         <select id="vid-size" onchange="vidSetStageSize(this.value)" title="Resolução do palco">
           <option value="800x600" selected>800×600 (Flash)</option>
           <option value="1280x720">1280×720 (HD)</option>
@@ -1226,7 +1322,7 @@
         <button class="mini-btn" onclick="vidDeleteKeyframe()" title="Remover Keyframe do frame atual">◇ -Keyframe</button>
         <button class="mini-btn" id="vid-tween-btn" onclick="vidToggleTween()" title="Interpolar posição, escala, rotação, opacidade e juntas do Rig até o próximo keyframe">✨ Tween</button>
         <button class="mini-btn" id="vid-morph-btn" onclick="vidToggleMorph()" title="Morph entre este keyframe e o próximo (vetoriza via /api/editor/vectorize-svg com fallback simples)">🦋 Morph</button>
-        <select id="vid-morph-mode" onchange="vidSetMorphMode(this.value)" title="Tipo de Morph" style="font-size:11px">
+        <select id="vid-morph-mode" onchange="vidSetMorphMode(this.value)" title="Tipo de Morph" style="font-size:var(--fs-sm)">
           <option value="vector">Morph: Vetorial</option>
           <option value="textured">Morph: Textura + Silhueta</option>
           <option value="simple">Morph: Simples (Fade)</option>
@@ -1241,6 +1337,7 @@
           </div>
         </span>
         <button class="mini-btn" id="vid-rig-btn" onclick="vidOpenRigWizard()" title="Wizard de Rig 2D: esqueleto, juntas (homem-palito ou por partes) e detecção de asset">🦴 Rig 2D</button>
+        <button class="mini-btn" id="vid-vtuber-btn" onclick="BtVtuberMask.open()" title="Mockup de máscara VTuber pré-definida sobre o Rig 2D: simulação, desenho por partes, webcam opcional e saída transparente para OBS">🎭 Máscara VTuber (mockup)</button>
         <button class="mini-btn" id="vid-cam-btn" onclick="vidOpenCamModal()" title="Câmera 2D animável (Pan X/Y, Zoom e Rotação por keyframe)">📷 Câmera 2D</button>
         <button class="mini-btn" onclick="vidRigToSpritesheet()" title="Renderizar animação da timeline para o Editor de Spritesheets">🎞️ → Spritesheet</button>
         <span class="ed-sep"></span>
@@ -1264,11 +1361,11 @@
         <button class="mini-btn" onclick="vidDeleteSelectedClip()" title="Remover clipe selecionado (e camada irmã se vinculada)">🗑️ Clipe</button>
       </div>
       <div id="vid-rib-guide3d" class="toolbar ed-toolbar doc-ribbon-pane vid-rib-pane" style="display:none;gap:6px;flex-wrap:wrap">
-        <button class="mini-btn" onclick="vidAddGuide3D('cube')" title="Adicionar Cubo 3D na camada auxiliar">+Cubo 3D</button>
-        <button class="mini-btn" onclick="vidAddGuide3D('sphere')" title="Adicionar Esfera 3D na camada auxiliar">+Esfera</button>
-        <button class="mini-btn" onclick="vidAddGuide3D('cylinder')" title="Adicionar Cilindro 3D na camada auxiliar">+Cilindro</button>
-        <button class="mini-btn" onclick="vidAddGuide3D('pyramid')" title="Adicionar Pirâmide 3D na camada auxiliar">+Pirâmide</button>
-        <button class="mini-btn" onclick="vidAddGuide3D('trapezoid')" title="Adicionar Trapézio 3D na camada auxiliar">+Trapézio</button>
+        <button class="mini-btn" onclick="vidAddGuide3D('cube')" title="Adicionar Cubo 3D na camada auxiliar"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5 14 4.8v6.4L8 14.5 2 11.2V4.8Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M2 4.8 8 8l6-3.2M8 8v6.5" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>Cubo 3D</button>
+        <button class="mini-btn" onclick="vidAddGuide3D('sphere')" title="Adicionar Esfera 3D na camada auxiliar"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M4.5 5.5a3.5 3.5 0 0 1 3-1.5" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>Esfera</button>
+        <button class="mini-btn" onclick="vidAddGuide3D('cylinder')" title="Adicionar Cilindro 3D na camada auxiliar"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5v7c0 1.4 2.2 2.5 5 2.5s5-1.1 5-2.5v-7" fill="none" stroke="currentColor" stroke-width="1.4"/><ellipse cx="8" cy="4.5" rx="5" ry="2.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M3 11.5c0 1.4 2.2 2.5 5 2.5s5-1.1 5-2.5" fill="none" stroke="currentColor" stroke-width="1.1"/></svg>Cilindro</button>
+        <button class="mini-btn" onclick="vidAddGuide3D('pyramid')" title="Adicionar Pirâmide 3D na camada auxiliar"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5 14.5 13.5h-13Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M8 1.5 5.5 13.5M8 1.5l2.5 12" fill="none" stroke="currentColor" stroke-width="1.1"/></svg>Pirâmide</button>
+        <button class="mini-btn" onclick="vidAddGuide3D('trapezoid')" title="Adicionar Trapézio 3D na camada auxiliar"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 2.5h7L14.5 13.5h-13Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M6 7.5h4" fill="none" stroke="currentColor" stroke-width="1.1"/></svg>Trapézio</button>
         <button class="mini-btn key-save" onclick="vidOpenGuide3DModels()" title="Abrir catálogo de modelos 3D complexos e personalizados (Boneco, Mão, Dorso e pasta)">📚 Modelos 3D</button>
         <label class="mini-btn" style="cursor:pointer" title="Importar modelo 3D externo (.OBJ, .STL ou .bt3d) para a Guia 3D">📥 .OBJ/.STL/.bt3d<input type="file" accept=".obj,.stl,.bt3d,.json" style="display:none" onchange="vidG3dImportMesh(this)"></label>
       </div>
@@ -1371,7 +1468,7 @@
               <span class="bw-b"></span><span class="bw-w"></span>
             </button>
           </div>
-          <input id="vid-hex" type="text" value="#000000" maxlength="7" style="width:60px;font-family:monospace;font-size:11px" title="Hex da Cor 1" onchange="vidSetHexColor(this.value)">
+          <input id="vid-hex" type="text" value="#000000" maxlength="7" style="width:60px;font-family:monospace;font-size:var(--fs-sm)" title="Hex da Cor 1" onchange="vidSetHexColor(this.value)">
         </div>
         <div id="vid-palette" class="ed-palette"></div>
         <div class="ed-transp-box">
@@ -1387,11 +1484,11 @@
         <button type="button" class="mini-btn bt-bar-toggle" onclick="btToggleBar('vid-play-bar', this)" title="Recolher/expandir os controles de reprodução e zoom">▾ Controles</button>
         <button class="mini-btn key-save" id="vid-play-btn" onclick="vidTogglePlay()" title="Reproduzir / Pausar (Espaço)">▶ Play</button>
         <button class="mini-btn" onclick="vidStop()" title="Voltar ao frame 1">⏹</button>
-        <span id="vid-frame-lbl" class="ref-name" style="font-size:11.5px;min-width:80px">Frame 1 / 60</span>
+        <span id="vid-frame-lbl" class="ref-name" style="font-size:var(--fs-md);min-width:80px">Frame 1 / 60</span>
         <button class="mini-btn" id="vid-loop-btn" onclick="vidToggleLoopArea()" title="Ativar/desativar loop em trecho (In → Out)">🔁 Trecho</button>
-        <input id="vid-loop-in" type="number" min="1" max="1200" value="1" style="width:42px;font-size:11px" title="Frame inicial do loop (In)" onchange="vidSetLoopBounds()">
-        <span style="font-size:11px">–</span>
-        <input id="vid-loop-out" type="number" min="1" max="1200" value="60" style="width:42px;font-size:11px" title="Frame final do loop (Out)" onchange="vidSetLoopBounds()">
+        <input id="vid-loop-in" type="number" min="1" max="1200" value="1" style="width:42px;font-size:var(--fs-sm)" title="Frame inicial do loop (In)" onchange="vidSetLoopBounds()">
+        <span style="font-size:var(--fs-sm)">–</span>
+        <input id="vid-loop-out" type="number" min="1" max="1200" value="60" style="width:42px;font-size:var(--fs-sm)" title="Frame final do loop (Out)" onchange="vidSetLoopBounds()">
         <button class="mini-btn" id="vid-undo-btn" onclick="vidUndo()" title="Desfazer ação no keyframe (Ctrl+Z)" disabled>↶</button>
         <button class="mini-btn" id="vid-redo-btn" onclick="vidRedo()" title="Refazer ação no keyframe (Ctrl+Y / Ctrl+Shift+Z)" disabled>↷</button>
         <span class="vid-zoom-ctl" title="Zoom da tela (roda do mouse sobre o palco; botão do meio arrasta)">
@@ -1412,7 +1509,7 @@
           <button type="button" class="mini-btn" id="vg3d-tab-camera" onclick="vidG3dSetFocus('camera')">📷 Câmera</button>
           <button type="button" class="mini-btn" id="vg3d-sketch-btn" onclick="vidG3dToggleSketch()" title="Rascunhar direto sobre o modelo 3D usando cor, tamanho e borracha da caixa de ferramentas">🖌️ Rascunhar no 3D</button>
           <button type="button" class="mini-btn" id="vg3d-sketch-clr" style="display:none" onclick="vidG3dClearSketch()" title="Limpar rascunhos 3D do objeto selecionado">🧹 Limpar</button>
-          <label class="ed-chk" style="font-size:11px" title="Por padrão a Guia 3D é só referência e NÃO sai na exportação. Marque para exportar o 3D junto com o vídeo/GIF."><input id="vg3d-exportable" type="checkbox" onchange="vidG3dToggleExportable(this.checked)"> Exportar na cena</label>
+          <label class="ed-chk" style="font-size:var(--fs-sm)" title="Por padrão a Guia 3D é só referência e NÃO sai na exportação. Marque para exportar o 3D junto com o vídeo/GIF."><input id="vg3d-exportable" type="checkbox" onchange="vidG3dToggleExportable(this.checked)"> Exportar na cena</label>
           <button type="button" class="mini-btn" onclick="vidG3dBakeToLayer()" title="Converter o modelo 3D do frame atual em uma camada de animação 2D editável">🎬 → Camada</button>
           <span id="vg3d-pane-object" style="display:inline-flex;flex-wrap:wrap;gap:5px;align-items:center">
             <select id="vg3d-obj-sel" style="width:auto;max-width:110px" onchange="vidG3dSelectObj(this.value)"></select>
@@ -1436,6 +1533,11 @@
             <label>Pitch:<input id="vg3d-cam-pitch" type="range" min="-45" max="85" value="20" style="width:48px" oninput="vidG3dSetCam('pitch', this.value)"></label>
             <label>Dist:<input id="vg3d-cam-dist" type="range" min="2.2" max="14" step="0.2" value="6.2" style="width:48px" oninput="vidG3dSetCam('dist', this.value)"></label>
             <label>FOV:<input id="vg3d-cam-fov" type="range" min="15" max="95" value="45" style="width:46px" oninput="vidG3dSetCam('fov', this.value)"></label>
+            <label title="Tipo de câmera/projeção da Guia 3D">Lente: <select id="vg3d-cam-projection" style="width:auto" onchange="vidG3dSetCam('projection', this.value)"><option value="perspective">Perspectiva</option><option value="orthographic">Ortográfica</option><option value="fisheye">Fisheye</option><option value="panoramic">Panorâmica</option></select></label>
+            <label title="Intensidade da distorção (só Fisheye/Panorâmica; 0 = perspectiva)">Distorção:<input id="vg3d-cam-distortion" type="range" min="0" max="100" step="1" value="65" style="width:42px" oninput="vidG3dSetCam('distortion', this.value)"></label>
+            <label title="Efeito de foco pré-definido da Guia 3D (interpola entre keyframes)">Foco: <select id="vg3d-cam-focus-preset" style="width:auto" onchange="vidG3dSetCam('focusPreset', this.value)"><option value="none">Sem foco</option><option value="portrait">Retrato</option><option value="macro">Macro</option><option value="landscape">Paisagem</option><option value="tiltshift">Tilt-shift</option></select></label>
+            <label title="Distância do plano de foco (mudar entre keyframes faz rack focus)">Dist. foco:<input id="vg3d-cam-focus-dist" type="range" min="1.5" max="16" step="0.1" value="6.2" style="width:42px" oninput="vidG3dSetCam('focusDist', this.value)"></label>
+            <label title="Intensidade do desfoque de foco">Intensidade:<input id="vg3d-cam-focus-amount" type="range" min="0" max="100" step="1" value="0" style="width:42px" oninput="vidG3dSetCam('focusAmount', this.value)"></label>
           </span>
           <button type="button" class="mini-btn key-save" style="margin-left:auto" onclick="vidCloseGuide3D()" title="Voltar para a última camada de desenho">✕ Fechar (Desenhar)</button>
         </div>
@@ -1446,9 +1548,9 @@
               <option value="">Camada inteira (Keyframe)</option>
             </select>
           </label>
-          <button type="button" class="btn-sec" style="padding:3px 7px;font-size:11px" onclick="vidConvertDrawingToObj()" title="Isola o desenho livre da camada em um objeto independente com pivô próprio">Desenho→Obj</button>
-          <button type="button" id="vid-obj-flatten-btn" class="btn-sec" style="padding:3px 7px;font-size:11px;display:none" onclick="vidFlattenSelectedObj()" title="Achata o objeto selecionado de volta para os pixels da camada">Achatar</button>
-          <button type="button" id="vid-obj-del-btn" class="btn-sec" style="padding:3px 7px;font-size:11px;display:none" onclick="vidDeleteSelectedObj()" title="Remove o objeto selecionado">Excluir Obj</button>
+          <button type="button" class="btn-sec" style="padding:3px 7px;font-size:var(--fs-sm)" onclick="vidConvertDrawingToObj()" title="Isola o desenho livre da camada em um objeto independente com pivô próprio">Desenho→Obj</button>
+          <button type="button" id="vid-obj-flatten-btn" class="btn-sec" style="padding:3px 7px;font-size:var(--fs-sm);display:none" onclick="vidFlattenSelectedObj()" title="Achata o objeto selecionado de volta para os pixels da camada">Achatar</button>
+          <button type="button" id="vid-obj-del-btn" class="btn-sec" style="padding:3px 7px;font-size:var(--fs-sm);display:none" onclick="vidDeleteSelectedObj()" title="Remove o objeto selecionado">Excluir Obj</button>
           <span class="ed-sep"></span>
           <label>X: <input id="vid-kf-x" type="number" value="0" style="width:54px" oninput="vidUpdateKfProp('x', this.value)"></label>
           <label>Y: <input id="vid-kf-y" type="number" value="0" style="width:54px" oninput="vidUpdateKfProp('y', this.value)"></label>
@@ -1464,7 +1566,7 @@
               <option value="keyframe">Keyframe (Tween)</option>
             </select>
           </label>
-          <button type="button" class="btn-sec" style="padding:3px 7px;font-size:11px" onclick="vidBakeKfRotation()" title="Aplica a rotação do keyframe diretamente aos pixels e zera Rot(°)">Aplicar Rot.</button>
+          <button type="button" class="btn-sec" style="padding:3px 7px;font-size:var(--fs-sm)" onclick="vidBakeKfRotation()" title="Aplica a rotação do keyframe diretamente aos pixels e zera Rot(°)">Aplicar Rot.</button>
           <label>Opac(%): <input id="vid-kf-op" type="number" min="0" max="100" value="100" style="width:50px" oninput="vidUpdateKfProp('opacity', this.value)"></label>
           <label title="Curva de aceleração do Tween">Easing:
             <select id="vid-kf-easing" onchange="vidUpdateKfProp('easing', this.value)" style="width:auto">
@@ -1535,11 +1637,12 @@
         </div>
       </div>
       <div class="vid-timeline-wrap" id="vid-timeline-wrap">
+        <div class="vid-tl-resize" id="vid-tl-resize" title="Arrastar para redimensionar a Timeline — abaixo de 30 px ela colapsa (duplo clique volta a 236 px)" role="separator" aria-orientation="horizontal" aria-label="Redimensionar a Timeline"></div>
         <div class="vid-tl-toolbar">
           <button type="button" class="mini-btn bt-bar-toggle" onclick="btToggleBar('vid-timeline-wrap', this)" title="Recolher/expandir a timeline">▾</button>
           <span style="font-weight:600;color:var(--text)">Timeline</span>
           <span style="flex:1"></span>
-          <span class="vid-tl-zoomctl" style="display:flex;align-items:center;gap:5px;font-size:11px" title="Zoom horizontal da timeline (amplia frames, clipes de vídeo e waveform de áudio)">
+          <span class="vid-tl-zoomctl" style="display:flex;align-items:center;gap:5px;font-size:var(--fs-sm)" title="Zoom horizontal da timeline (amplia frames, clipes de vídeo e waveform de áudio)">
             🔍 Zoom:
             <button type="button" class="mini-btn" onclick="vidStepTimelineZoom(-6)" title="Diminuir zoom da timeline">−</button>
             <input id="vid-tl-zoom" type="range" min="10" max="64" value="18" style="width:92px" oninput="vidSetTimelineZoom(this.value)" aria-label="Zoom da timeline">
@@ -1565,12 +1668,12 @@
               <option value="Courier New">Courier New</option>
               <option value="Segoe UI">Segoe UI</option>
             </select>
-            <label style="font-size:11.5px">Tam(px): <input id="vid-txt-size" type="number" min="8" max="240" value="36" style="width:58px"></label>
+            <label style="font-size:var(--fs-md)">Tam(px): <input id="vid-txt-size" type="number" min="8" max="240" value="36" style="width:58px"></label>
           </div>
           <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
-            <label style="font-size:11.5px;display:inline-flex;align-items:center;gap:4px"><input id="vid-txt-bold" type="checkbox" checked> Negrito</label>
-            <label style="font-size:11.5px;display:inline-flex;align-items:center;gap:4px">Cor: <input id="vid-txt-color" type="color" value="#111111" style="width:26px;height:20px;padding:0;border:none"></label>
-            <label style="font-size:11.5px;display:inline-flex;align-items:center;gap:4px"><input id="vid-txt-bg-on" type="checkbox"> Fundo: <input id="vid-txt-bg" type="color" value="#ffffff" style="width:26px;height:20px;padding:0;border:none"></label>
+            <label style="font-size:var(--fs-md);display:inline-flex;align-items:center;gap:4px"><input id="vid-txt-bold" type="checkbox" checked> Negrito</label>
+            <label style="font-size:var(--fs-md);display:inline-flex;align-items:center;gap:4px">Cor: <input id="vid-txt-color" type="color" value="#111111" style="width:26px;height:20px;padding:0;border:none"></label>
+            <label style="font-size:var(--fs-md);display:inline-flex;align-items:center;gap:4px"><input id="vid-txt-bg-on" type="checkbox"> Fundo: <input id="vid-txt-bg" type="color" value="#ffffff" style="width:26px;height:20px;padding:0;border:none"></label>
           </div>
           <div class="row" style="justify-content:flex-end;gap:6px">
             <button class="mini-btn" onclick="document.getElementById('vid-text-overlay').style.display='none'">Cancelar</button>
@@ -1585,12 +1688,12 @@
             <button class="mini-btn" onclick="document.getElementById('vid-cam-overlay').style.display='none'">✕</button>
           </div>
           <div class="row" style="gap:8px;flex-wrap:wrap">
-            <label style="font-size:11.5px;flex:1">Pan X: <input id="vid-cam-x" type="number" value="0" style="width:100%" oninput="vidPreviewCamProp()"></label>
-            <label style="font-size:11.5px;flex:1">Pan Y: <input id="vid-cam-y" type="number" value="0" style="width:100%" oninput="vidPreviewCamProp()"></label>
+            <label style="font-size:var(--fs-md);flex:1">Pan X: <input id="vid-cam-x" type="number" value="0" style="width:100%" oninput="vidPreviewCamProp()"></label>
+            <label style="font-size:var(--fs-md);flex:1">Pan Y: <input id="vid-cam-y" type="number" value="0" style="width:100%" oninput="vidPreviewCamProp()"></label>
           </div>
           <div class="row" style="gap:8px;flex-wrap:wrap">
-            <label style="font-size:11.5px;flex:1">Zoom(%): <input id="vid-cam-zoom" type="number" min="20" max="400" value="100" style="width:100%" oninput="vidPreviewCamProp()"></label>
-            <label style="font-size:11.5px;flex:1">Rot(°): <input id="vid-cam-rot" type="number" min="-180" max="180" value="0" style="width:100%" oninput="vidPreviewCamProp()"></label>
+            <label style="font-size:var(--fs-md);flex:1">Zoom(%): <input id="vid-cam-zoom" type="number" min="20" max="400" value="100" style="width:100%" oninput="vidPreviewCamProp()"></label>
+            <label style="font-size:var(--fs-md);flex:1">Rot(°): <input id="vid-cam-rot" type="number" min="-180" max="180" value="0" style="width:100%" oninput="vidPreviewCamProp()"></label>
           </div>
           <div class="row" style="gap:6px;justify-content:space-between;flex-wrap:wrap;margin-top:4px">
             <button class="mini-btn" onclick="vidResetCamFrame()">↺ Resetar</button>
@@ -1633,10 +1736,10 @@
 <!-- MODAL: IMPORTAR COMPONENTES DE .SWF (FLASH 4 / MX) -->
 <div id="vid-swf-modal" class="overlay" style="display:none;z-index:120" onclick="if (event.target === this) this.style.display='none'">
   <div class="login-box" style="width:min(480px,94vw);gap:10px">
-    <h3 style="margin:0;font-size:15px">🎞️ Importador .SWF (Flash 4 / MX)</h3>
-    <div id="vid-swf-summary" class="ref-name" style="font-size:12px;line-height:1.5"></div>
-    <label class="ed-chk" style="font-size:12px"><input id="vid-swf-apply-cfg" type="checkbox" checked> Ajustar resolução e FPS do palco para os do .SWF</label>
-    <div id="vid-swf-saved-msg" class="ref-name" style="font-size:11.5px;color:#80cbc4"></div>
+    <h3 style="margin:0;font-size:var(--fs-xl)">🎞️ Importador .SWF (Flash 4 / MX)</h3>
+    <div id="vid-swf-summary" class="ref-name" style="font-size:var(--fs-md);line-height:1.5"></div>
+    <label class="ed-chk" style="font-size:var(--fs-md)"><input id="vid-swf-apply-cfg" type="checkbox" checked> Ajustar resolução e FPS do palco para os do .SWF</label>
+    <div id="vid-swf-saved-msg" class="ref-name" style="font-size:var(--fs-md);color:#80cbc4"></div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end">
       <button class="mini-btn" onclick="document.getElementById('vid-swf-modal').style.display='none'">Fechar</button>
       <button class="mini-btn" onclick="vidSwfSaveToFolder()" title="Salvar bitmaps, sons e formas extraídos em uma pasta do projeto/PC">💾 Salvar em pasta...</button>
@@ -1648,8 +1751,8 @@
 <!-- MODAL: AJUDA DOS MODOS DE MORPH -->
 <div id="vid-morph-help-modal" class="overlay" style="display:none;z-index:120" onclick="if (event.target === this) this.style.display='none'">
   <div class="login-box" style="width:min(540px,94vw);gap:10px">
-    <h3 style="margin:0;font-size:14px">🦋 Tipos de Morph — Como funciona e o que esperar</h3>
-    <div style="font-size:12px;line-height:1.5;display:flex;flex-direction:column;gap:8px">
+    <h3 style="margin:0;font-size:var(--fs-xl)">🦋 Tipos de Morph — Como funciona e o que esperar</h3>
+    <div style="font-size:var(--fs-md);line-height:1.5;display:flex;flex-direction:column;gap:8px">
       <div style="background:rgba(255,255,255,0.04);padding:8px;border-radius:6px">
         <strong>1. Vetorial (Formas Limpas)</strong><br>
         Vetoriza os dois keyframes em até 8 cores e interpola os pontos do contorno e a cor.<br>
@@ -1675,14 +1778,14 @@
 <!-- MODAL: SCRIPT MANUAL NA TIMELINE (SEM IA) -->
 <div id="vid-script-modal" class="overlay" style="display:none;z-index:120" onclick="if (event.target === this) this.style.display='none'">
   <div class="login-box" style="width:min(520px,94vw);gap:10px">
-    <h3 style="margin:0;font-size:14px">📜 Script Manual da Timeline (100% Offline, sem IA)</h3>
-    <div class="ref-name" style="font-size:11.5px;line-height:1.45">
+    <h3 style="margin:0;font-size:var(--fs-xl)">📜 Script Manual da Timeline (100% Offline, sem IA)</h3>
+    <div class="ref-name" style="font-size:var(--fs-md);line-height:1.45">
       Mini-linguagem de comandos por linha (não é JS; linhas com <code>#</code> são comentários):<br>
       <code>f1 x=-160 y=0 scale=100 rot=0 op=100 tween</code><br>
       <code>f24 x=160 y=-20 scale=110 rot=12 op=100</code>
       <details style="margin-top:6px;background:var(--panel-alt);border:1px solid var(--border);border-radius:6px;padding:5px 8px">
         <summary style="cursor:pointer;color:var(--accent);font-weight:600">📖 Referência rápida dos parâmetros (clique para abrir)</summary>
-        <div style="margin-top:5px;font-size:11px;line-height:1.5">
+        <div style="margin-top:5px;font-size:var(--fs-sm);line-height:1.5">
           • <code>f&lt;N&gt;</code>: frame de <code>1</code> a <code>1200</code> (expande a timeline se precisar).<br>
           • <code>x=&lt;px&gt;</code> / <code>y=&lt;px&gt;</code>: deslocamento em pixels (<code>0</code> = centro; <code>-y</code> sobe).<br>
           • <code>scale=&lt;%&gt;</code>: escala em % (<code>100</code> = normal).<br>
@@ -1693,10 +1796,10 @@
         </div>
       </details>
     </div>
-    <textarea id="vid-script-input" rows="7" style="width:100%;font-family:monospace;font-size:12px"># Exemplo simples na camada ativa:
+    <textarea id="vid-script-input" rows="7" style="width:100%;font-family:monospace;font-size:var(--fs-md)"># Exemplo simples na camada ativa:
 f1 x=-160 y=0 rot=0 op=100 tween
 f24 x=160 y=-20 rot=12 op=100</textarea>
-    <div id="vid-script-msg" class="ref-name" style="font-size:11.5px"></div>
+    <div id="vid-script-msg" class="ref-name" style="font-size:var(--fs-md)"></div>
     <div style="display:flex;gap:8px;justify-content:flex-end">
       <button class="mini-btn" onclick="document.getElementById('vid-script-modal').style.display='none'">Fechar</button>
       <button class="primary-btn" onclick="vidRunManualScript()">▶ Executar Script</button>
@@ -1707,10 +1810,10 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
 <!-- MODAL: IA NA TIMELINE DO ESTÚDIO 2D -->
 <div id="vid-ai-modal" class="overlay" style="display:none;z-index:120" onclick="if (event.target === this) this.style.display='none'">
   <div class="login-box" style="width:min(480px,94vw);gap:10px">
-    <h3 style="margin:0;font-size:14px">✨ Assistente de Animação por IA (Timeline)</h3>
-    <div class="ref-name" style="font-size:11.5px">A IA cria/ajusta keyframes, posições, escala, rotação, opacidade e tweens diretamente na timeline do seu projeto.</div>
+    <h3 style="margin:0;font-size:var(--fs-xl)">✨ Assistente de Animação por IA (Timeline)</h3>
+    <div class="ref-name" style="font-size:var(--fs-md)">A IA cria/ajusta keyframes, posições, escala, rotação, opacidade e tweens diretamente na timeline do seu projeto.</div>
     <textarea id="vid-ai-prompt" rows="4" placeholder="Ex.: Faça a Camada 1 entrar pela esquerda do frame 1 ao 20 com tween, parar até o 30 e fazer zoom de 130% no 40."></textarea>
-    <div id="vid-ai-msg" class="ref-name" style="font-size:11.5px"></div>
+    <div id="vid-ai-msg" class="ref-name" style="font-size:var(--fs-md)"></div>
     <div style="display:flex;gap:8px;justify-content:flex-end">
       <button class="mini-btn" onclick="document.getElementById('vid-ai-modal').style.display='none'">Cancelar</button>
       <button class="primary-btn" id="vid-ai-go" onclick="vidRunAiAssist()">✨ Aplicar na Timeline</button>
@@ -1746,14 +1849,14 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
         <button class="mini-btn" onclick="m3dExportStl()" title="Exportar malha em .STL (impressão 3D)">⬇ .STL</button>
       </div>
       <div id="m3d-rib-objects" class="toolbar ed-toolbar doc-ribbon-pane m3d-rib-pane" style="gap:6px;flex-wrap:wrap">
-        <button class="mini-btn" onclick="m3dLoadPrimitive('sphere')" title="Esfera subdividida para escultura">+Esfera</button>
-        <button class="mini-btn" onclick="m3dLoadPrimitive('cube')" title="Cubo subdividido">+Cubo</button>
-        <button class="mini-btn" onclick="m3dLoadPrimitive('cylinder')" title="Cilindro">+Cilindro</button>
-        <button class="mini-btn" onclick="m3dLoadPrimitive('pyramid')" title="Pirâmide">+Pirâmide</button>
-        <button class="mini-btn" onclick="m3dLoadPrimitive('trapezoid')" title="Trapézio / Tronco de pirâmide">+Trapézio</button>
-        <label class="ed-chk" style="font-size:11.5px" title="Quando marcado, adiciona a nova forma ao palco atual em vez de substituir o modelo"><input id="m3d-add-mode" type="checkbox" checked> Adicionar ao palco</label>
+        <button class="mini-btn" onclick="m3dLoadPrimitive('sphere')" title="Esfera subdividida para escultura"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M4.5 5.5a3.5 3.5 0 0 1 3-1.5" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>Esfera</button>
+        <button class="mini-btn" onclick="m3dLoadPrimitive('cube')" title="Cubo subdividido"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5 14 4.8v6.4L8 14.5 2 11.2V4.8Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M2 4.8 8 8l6-3.2M8 8v6.5" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>Cubo</button>
+        <button class="mini-btn" onclick="m3dLoadPrimitive('cylinder')" title="Cilindro"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5v7c0 1.4 2.2 2.5 5 2.5s5-1.1 5-2.5v-7" fill="none" stroke="currentColor" stroke-width="1.4"/><ellipse cx="8" cy="4.5" rx="5" ry="2.5" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M3 11.5c0 1.4 2.2 2.5 5 2.5s5-1.1 5-2.5" fill="none" stroke="currentColor" stroke-width="1.1"/></svg>Cilindro</button>
+        <button class="mini-btn" onclick="m3dLoadPrimitive('pyramid')" title="Pirâmide"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 1.5 14.5 13.5h-13Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M8 1.5 5.5 13.5M8 1.5l2.5 12" fill="none" stroke="currentColor" stroke-width="1.1"/></svg>Pirâmide</button>
+        <button class="mini-btn" onclick="m3dLoadPrimitive('trapezoid')" title="Trapézio / Tronco de pirâmide"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4.5 2.5h7L14.5 13.5h-13Z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M6 7.5h4" fill="none" stroke="currentColor" stroke-width="1.1"/></svg>Trapézio</button>
+        <label class="ed-chk" style="font-size:var(--fs-md)" title="Quando marcado, adiciona a nova forma ao palco atual em vez de substituir o modelo"><input id="m3d-add-mode" type="checkbox" checked> Adicionar ao palco</label>
         <span class="ed-sep"></span>
-        <select id="m3d-obj-sel" onchange="m3dSelectObjFromList(this.value)" style="font-size:11.5px;max-width:170px" title="Objetos e grupos no palco"></select>
+        <select id="m3d-obj-sel" onchange="m3dSelectObjFromList(this.value)" style="font-size:var(--fs-md);max-width:170px" title="Objetos e grupos no palco"></select>
         <button class="mini-btn" id="m3d-group-btn" onclick="m3dGroupSelected()" title="Agrupar objetos selecionados (use 📦 + Shift para selecionar vários, ou agrupa os últimos objetos)">🔗 Agrupar</button>
         <button class="mini-btn" id="m3d-ungroup-btn" onclick="m3dUngroupSelected()" title="Desagrupar objetos do grupo selecionado">🔓 Desagrupar</button>
         <button class="mini-btn" id="m3d-delobj-btn" onclick="m3dDeleteSelectedObj()" title="Remover objeto(s) selecionado(s) do palco">🗑️</button>
@@ -1762,14 +1865,14 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
         <button class="mini-btn" onclick="m3dSubdivide()" title="Subdividir malha para mais detalhes na escultura">▦ Subdividir</button>
         <button class="mini-btn" onclick="m3dReducePolys()" title="Reduzir polígonos (~50% por clique; Ctrl+Z desfaz)">▫ Reduzir</button>
         <span class="ed-sep"></span>
-        <label class="ed-chk" style="font-size:11.5px"><input id="m3d-sym" type="checkbox" checked> Simetria X</label>
-        <label class="ed-chk" style="font-size:11.5px"><input id="m3d-wire" type="checkbox" onchange="m3dRender()"> Arame</label>
+        <label class="ed-chk" style="font-size:var(--fs-md)"><input id="m3d-sym" type="checkbox" checked> Simetria X</label>
+        <label class="ed-chk" style="font-size:var(--fs-md)"><input id="m3d-wire" type="checkbox" onchange="m3dRender()"> Arame</label>
       </div>
       <div id="m3d-rib-view" class="toolbar ed-toolbar doc-ribbon-pane m3d-rib-pane" style="display:none;gap:6px;flex-wrap:wrap">
         <button class="mini-btn" id="m3d-views-btn" onclick="m3dToggleMultiView()" title="Alternar entre 1 Vista Livre e 5 Vistas (Frontal, Lateral, Superior, Isométrica, Livre)">⊞ 5 Vistas</button>
         <button class="mini-btn" id="m3d-restore-views-btn" style="display:none" onclick="m3dRestoreAllViews()" title="Reabrir todas as 5 vistas fechadas">↺ Restaurar 5</button>
         <span class="ed-sep"></span>
-        <label style="font-size:11.5px">Motor:
+        <label style="font-size:var(--fs-md)">Motor:
           <select id="m3d-engine" onchange="m3dSetEngine(this.value)" title="Alternar entre Canvas 2D (leve/padrão) e WebGL2 MatCap (GPU estilo ZBrush)">
             <option value="canvas2d">Canvas 2D (Padrão)</option>
             <option value="webgl2">WebGL2 (MatCap GPU)</option>
@@ -1777,18 +1880,18 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
         </label>
       </div>
       <div id="m3d-rib-lights" class="toolbar ed-toolbar doc-ribbon-pane m3d-rib-pane" style="display:none;gap:6px;flex-wrap:wrap">
-        <select id="m3d-light-sel" onchange="m3dSelectLight(this.value)" style="font-size:11.5px" title="Luz selecionada"></select>
+        <select id="m3d-light-sel" onchange="m3dSelectLight(this.value)" style="font-size:var(--fs-md)" title="Luz selecionada"></select>
         <button class="mini-btn" onclick="m3dAddLight()" title="Adicionar nova luz à cena">+Luz</button>
         <button class="mini-btn danger" id="m3d-light-del" onclick="m3dRemoveLight()" title="Remover luz selecionada">✕</button>
         <span class="ed-sep"></span>
-        <label style="font-size:11px">Azimute: <input id="m3d-l-az" type="range" min="-180" max="180" value="38" style="width:70px" oninput="m3dUpdateLight()"></label>
-        <label style="font-size:11px">Elevação: <input id="m3d-l-el" type="range" min="-60" max="89" value="52" style="width:70px" oninput="m3dUpdateLight()"></label>
-        <label style="font-size:11px">Força: <input id="m3d-l-int" type="range" min="0.1" max="2" step="0.05" value="1" style="width:60px" oninput="m3dUpdateLight()"></label>
-        <label style="font-size:11px;display:inline-flex;align-items:center;gap:4px">Cor: <input id="m3d-l-col" type="color" value="#ffffff" style="width:28px;height:20px;padding:0;border:none" oninput="m3dUpdateLight()"></label>
+        <label style="font-size:var(--fs-sm)">Azimute: <input id="m3d-l-az" type="range" min="-180" max="180" value="38" style="width:70px" oninput="m3dUpdateLight()"></label>
+        <label style="font-size:var(--fs-sm)">Elevação: <input id="m3d-l-el" type="range" min="-60" max="89" value="52" style="width:70px" oninput="m3dUpdateLight()"></label>
+        <label style="font-size:var(--fs-sm)">Força: <input id="m3d-l-int" type="range" min="0.1" max="2" step="0.05" value="1" style="width:60px" oninput="m3dUpdateLight()"></label>
+        <label style="font-size:var(--fs-sm);display:inline-flex;align-items:center;gap:4px">Cor: <input id="m3d-l-col" type="color" value="#ffffff" style="width:28px;height:20px;padding:0;border:none" oninput="m3dUpdateLight()"></label>
       </div>
     </div>
   </div>
-  <div id="m3d-obj-bar" class="toolbar ed-toolbar" style="display:none;gap:8px;flex-wrap:wrap;padding:4px 10px;background:#161b22;border-bottom:1px solid #30363d;font-size:11.5px;align-items:center">
+  <div id="m3d-obj-bar" class="toolbar ed-toolbar" style="display:none;gap:8px;flex-wrap:wrap;padding:4px 10px;background:#161b22;border-bottom:1px solid #30363d;font-size:var(--fs-md);align-items:center">
     <strong id="m3d-bar-name" style="color:#38bdf8;min-width:70px">Objeto</strong>
     <span class="ed-sep"></span>
     <label>Pos X: <input id="m3d-bar-px" type="number" step="0.1" style="width:54px" onchange="m3dApplyObjTransform()"></label>
@@ -1826,10 +1929,10 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
         <label>Força: <strong id="m3d-str-lbl">0.35</strong>
           <input id="m3d-str" type="range" min="0.05" max="1" step="0.05" value="0.35" oninput="document.getElementById('m3d-str-lbl').textContent=this.value">
         </label>
-        <button class="mini-btn" id="m3d-invert-btn" onclick="m3dToggleInvert()" title="Inverter comando da ferramenta (Clay: +Agregar / −Remover; Pintura: Pintar / Apagar) — também no botão direito" style="font-size:10.5px">⇄ Modo: + Normal</button>
+        <button class="mini-btn" id="m3d-invert-btn" onclick="m3dToggleInvert()" title="Inverter comando da ferramenta (Clay: +Agregar / −Remover; Pintura: Pintar / Apagar) — também no botão direito" style="font-size:var(--fs-sm)">⇄ Modo: + Normal</button>
         <div id="m3d-paint-panel" style="display:flex;flex-direction:column;gap:5px;border-top:1px solid #30363d;padding-top:5px;margin-top:2px">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:4px">
-            <span style="font-size:10.5px;color:#94a3b8;font-weight:600">🖌️ Pintura</span>
+            <span style="font-size:var(--fs-sm);color:#94a3b8;font-weight:600">🖌️ Pintura</span>
             <input id="m3d-paint-col" type="color" value="#111111" style="width:32px;height:20px;padding:0;border:none" title="Cor do pincel 3D">
           </div>
           <div id="m3d-paint-palette" style="display:grid;grid-template-columns:repeat(4,1fr);gap:3px">
@@ -1846,13 +1949,13 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
             <button type="button" class="mini-btn" style="background:#92400e;height:16px;padding:0" onclick="m3dPickPaintColor('#92400e')" title="Marrom"></button>
             <button type="button" class="mini-btn" style="background:#94a3b8;height:16px;padding:0" onclick="m3dPickPaintColor('#94a3b8')" title="Cinza"></button>
           </div>
-          <label style="font-size:10.5px">Pincel: <strong id="m3d-psize-lbl">4</strong>px
+          <label style="font-size:var(--fs-sm)">Pincel: <strong id="m3d-psize-lbl">4</strong>px
             <input id="m3d-paint-size" type="range" min="1" max="30" step="1" value="4" oninput="document.getElementById('m3d-psize-lbl').textContent=this.value">
           </label>
-          <label style="font-size:10.5px">Opac.: <strong id="m3d-pop-lbl">100</strong>%
+          <label style="font-size:var(--fs-sm)">Opac.: <strong id="m3d-pop-lbl">100</strong>%
             <input id="m3d-paint-op" type="range" min="10" max="100" step="5" value="100" oninput="document.getElementById('m3d-pop-lbl').textContent=this.value">
           </label>
-          <select id="m3d-paint-tip" style="font-size:10.5px" title="Formato da ponta (Textura UV)">
+          <select id="m3d-paint-tip" style="font-size:var(--fs-sm)" title="Formato da ponta (Textura UV)">
             <option value="round">Ponta: Redonda</option>
             <option value="square">Ponta: Quadrada</option>
             <option value="soft">Ponta: Macia</option>
@@ -1860,11 +1963,11 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
             <option value="clone">🧬 Carimbo (clonar textura)</option>
           </select>
           <div style="display:flex;gap:3px;flex-wrap:wrap">
-            <button class="mini-btn" style="font-size:10.5px" onclick="m3dOpenBrushLibrary()" title="Biblioteca de pontas com prévia (a mesma do Editor de Imagens e da Animação)">📚 Pontas</button>
-            <button class="mini-btn" style="font-size:10.5px" onclick="m3dCloneSetSourceMode()" title="Carimbo: marca a origem com o próximo clique no modelo (ou Alt+clique). Funciona no modo Textura UV">🎯 Origem</button>
+            <button class="mini-btn" style="font-size:var(--fs-sm)" onclick="m3dOpenBrushLibrary()" title="Biblioteca de pontas com prévia (a mesma do Editor de Imagens e da Animação)">📚 Pontas</button>
+            <button class="mini-btn" style="font-size:var(--fs-sm)" onclick="m3dCloneSetSourceMode()" title="Carimbo: marca a origem com o próximo clique no modelo (ou Alt+clique). Funciona no modo Textura UV">🎯 Origem</button>
           </div>
           <div style="display:flex;align-items:center;gap:3px">
-            <select id="m3d-paint-mode" onchange="m3dSetPaintMode(this.value)" style="flex:1;font-size:10.5px" title="Modo de pintura 3D">
+            <select id="m3d-paint-mode" onchange="m3dSetPaintMode(this.value)" style="flex:1;font-size:var(--fs-sm)" title="Modo de pintura 3D">
               <option value="strokes">Traços 3D</option>
               <option value="uv">Textura UV</option>
             </select>
@@ -1877,8 +1980,8 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
               </div>
             </span>
           </div>
-          <button class="mini-btn" onclick="m3dClearPaint()" title="Limpar pintura/traços do modelo" style="font-size:10.5px">🧹 Limpar Pint.</button>
-          <button class="mini-btn" onclick="m3dExportTexture()" title="Baixar mapa de textura UV (.PNG)" style="font-size:10.5px">⬇ Textura</button>
+          <button class="mini-btn" onclick="m3dClearPaint()" title="Limpar pintura/traços do modelo" style="font-size:var(--fs-sm)">🧹 Limpar Pint.</button>
+          <button class="mini-btn" onclick="m3dExportTexture()" title="Baixar mapa de textura UV (.PNG)" style="font-size:var(--fs-sm)">⬇ Textura</button>
         </div>
       </div>
     </div>
@@ -1912,13 +2015,13 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
         <button class="mini-btn" id="m3d-tab-models" onclick="m3dSwitchSide('models')">📚 Modelos</button>
       </div>
       <div id="m3d-side-code" class="m3d-side-pane">
-        <div class="ref-name" style="font-size:11px;padding:4px 6px">Programe o modelo em JS (use <code>sphere(r,seg)</code>, <code>cube(s,seg)</code>, <code>cylinder(r,h,seg)</code>, <code>merge(a,b)</code>, <code>move(m,x,y,z)</code>) e clique Executar:</div>
-        <textarea id="m3d-code" spellcheck="false" style="flex:1;width:100%;min-height:220px;background:#0d1117;color:#e6edf3;border:1px solid #30363d;border-radius:4px;padding:8px;font-family:monospace;font-size:12px;resize:none" onkeydown="if(event.ctrlKey&&event.key==='Enter'){event.preventDefault();m3dRunCode();}"></textarea>
+        <div class="ref-name" style="font-size:var(--fs-sm);padding:4px 6px">Programe o modelo em JS (use <code>sphere(r,seg)</code>, <code>cube(s,seg)</code>, <code>cylinder(r,h,seg)</code>, <code>merge(a,b)</code>, <code>move(m,x,y,z)</code>) e clique Executar:</div>
+        <textarea id="m3d-code" aria-label="Código do modelo 3D (Ctrl+Enter executa)" spellcheck="false" style="flex:1;width:100%;min-height:220px;background:#0d1117;color:#e6edf3;border:1px solid #30363d;border-radius:4px;padding:8px;font-family:monospace;font-size:var(--fs-md);resize:none" onkeydown="if(event.ctrlKey&&event.key==='Enter'){event.preventDefault();m3dRunCode();}"></textarea>
         <div class="row" style="gap:6px;padding:6px 0;flex-wrap:wrap">
           <button class="mini-btn key-save" style="flex:1" onclick="m3dRunCode()">▶ Executar Código (Ctrl+Enter)</button>
           <button class="mini-btn" onclick="m3dMeshToCode()" title="Transformar o modelo esculpido/montado atual em código JS editável">⇄ Modelo → Código</button>
         </div>
-        <div id="m3d-code-err" style="font-size:11px;color:#f87171"></div>
+        <div id="m3d-code-err" style="font-size:var(--fs-sm);color:#f87171"></div>
       </div>
       <div id="m3d-side-rig" class="m3d-side-pane" style="display:none">
         <div class="row" style="gap:4px;margin-bottom:6px;flex-wrap:wrap">
@@ -1926,37 +2029,37 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
           <button class="mini-btn" onclick="m3dAddRigFolder()" title="Criar pasta/subpasta de Rig dentro do objeto ou pasta selecionada">📁+ Pasta</button>
           <button class="mini-btn danger" onclick="m3dClearJoints()" title="Limpar todas as juntas">Limpar</button>
         </div>
-        <div id="m3d-joints-list" style="flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:4px;font-size:11.5px"></div>
-        <div id="m3d-joint-pose" style="display:none;border-top:1px solid var(--border);padding-top:6px;margin-top:6px;font-size:11px">
+        <div id="m3d-joints-list" style="flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:4px;font-size:var(--fs-md)"></div>
+        <div id="m3d-joint-pose" style="display:none;border-top:1px solid var(--border);padding-top:6px;margin-top:6px;font-size:var(--fs-sm)">
           <div style="margin-bottom:4px"><strong>Testar Pose:</strong> <span id="m3d-j-name"></span></div>
-          <label style="display:flex;align-items:center;gap:4px;margin-bottom:3px">Pasta: <select id="m3d-j-folder" onchange="m3dMoveJointToFolder(this.value)" style="flex:1;font-size:11px"></select></label>
+          <label style="display:flex;align-items:center;gap:4px;margin-bottom:3px">Pasta: <select id="m3d-j-folder" onchange="m3dMoveJointToFolder(this.value)" style="flex:1;font-size:var(--fs-sm)"></select></label>
           <label style="display:flex;align-items:center;gap:6px">Rot X (Vert.): <input id="m3d-j-rx" type="range" min="-150" max="150" value="0" style="flex:1" oninput="m3dPoseJoint('rx',this.value)"></label>
           <label style="display:flex;align-items:center;gap:6px">Rot Y (Giro): <input id="m3d-j-ry" type="range" min="-150" max="150" value="0" style="flex:1" oninput="m3dPoseJoint('ry',this.value)"></label>
           <label style="display:flex;align-items:center;gap:6px">Rot Z (Horiz.): <input id="m3d-j-rz" type="range" min="-150" max="150" value="0" style="flex:1" oninput="m3dPoseJoint('rz',this.value)"></label>
           <div style="margin-top:5px;padding-top:5px;border-top:1px dashed #30363d;display:flex;flex-direction:column;gap:3px">
             <div style="display:flex;gap:3px;flex-wrap:wrap">
-              <button type="button" class="mini-btn" style="font-size:10px;padding:2px 5px" onclick="m3dSetJointLimitPreset('free')" title="Liberar todos os eixos (±150°)">🔓 Livre</button>
-              <button type="button" class="mini-btn" style="font-size:10px;padding:2px 5px" onclick="m3dSetJointLimitPreset('vertical')" title="Permitir apenas rotação Vertical (Rot X)">↕ Só Vert.</button>
-              <button type="button" class="mini-btn" style="font-size:10px;padding:2px 5px" onclick="m3dSetJointLimitPreset('horizontal')" title="Permitir apenas rotação Horizontal (Rot Z)">↔ Só Horiz.</button>
-              <button type="button" class="mini-btn" style="font-size:10px;padding:2px 5px" onclick="m3dSetJointLimitPreset('lock')" title="Travar rotação da junta (0°)">🔒 Travar</button>
+              <button type="button" class="mini-btn" style="font-size:var(--fs-xs);padding:2px 5px" onclick="m3dSetJointLimitPreset('free')" title="Liberar todos os eixos (±150°)">🔓 Livre</button>
+              <button type="button" class="mini-btn" style="font-size:var(--fs-xs);padding:2px 5px" onclick="m3dSetJointLimitPreset('vertical')" title="Permitir apenas rotação Vertical (Rot X)">↕ Só Vert.</button>
+              <button type="button" class="mini-btn" style="font-size:var(--fs-xs);padding:2px 5px" onclick="m3dSetJointLimitPreset('horizontal')" title="Permitir apenas rotação Horizontal (Rot Z)">↔ Só Horiz.</button>
+              <button type="button" class="mini-btn" style="font-size:var(--fs-xs);padding:2px 5px" onclick="m3dSetJointLimitPreset('lock')" title="Travar rotação da junta (0°)">🔒 Travar</button>
             </div>
-            <div style="display:grid;grid-template-columns:56px 1fr 1fr;gap:3px;align-items:center;font-size:10px">
+            <div style="display:grid;grid-template-columns:56px 1fr 1fr;gap:3px;align-items:center;font-size:var(--fs-xs)">
               <span>Vert (X):</span>
-              <input id="m3d-j-min-rx" type="number" min="-180" max="0" step="5" value="-150" style="width:100%;font-size:10px" onchange="m3dUpdateJointLimits()" title="Mínimo Vertical (°)">
-              <input id="m3d-j-max-rx" type="number" min="0" max="180" step="5" value="150" style="width:100%;font-size:10px" onchange="m3dUpdateJointLimits()" title="Máximo Vertical (°)">
+              <input id="m3d-j-min-rx" type="number" min="-180" max="0" step="5" value="-150" style="width:100%;font-size:var(--fs-xs)" onchange="m3dUpdateJointLimits()" title="Mínimo Vertical (°)">
+              <input id="m3d-j-max-rx" type="number" min="0" max="180" step="5" value="150" style="width:100%;font-size:var(--fs-xs)" onchange="m3dUpdateJointLimits()" title="Máximo Vertical (°)">
               <span>Giro (Y):</span>
-              <input id="m3d-j-min-ry" type="number" min="-180" max="0" step="5" value="-150" style="width:100%;font-size:10px" onchange="m3dUpdateJointLimits()" title="Mínimo Giro (°)">
-              <input id="m3d-j-max-ry" type="number" min="0" max="180" step="5" value="150" style="width:100%;font-size:10px" onchange="m3dUpdateJointLimits()" title="Máximo Giro (°)">
+              <input id="m3d-j-min-ry" type="number" min="-180" max="0" step="5" value="-150" style="width:100%;font-size:var(--fs-xs)" onchange="m3dUpdateJointLimits()" title="Mínimo Giro (°)">
+              <input id="m3d-j-max-ry" type="number" min="0" max="180" step="5" value="150" style="width:100%;font-size:var(--fs-xs)" onchange="m3dUpdateJointLimits()" title="Máximo Giro (°)">
               <span>Horiz (Z):</span>
-              <input id="m3d-j-min-rz" type="number" min="-180" max="0" step="5" value="-150" style="width:100%;font-size:10px" onchange="m3dUpdateJointLimits()" title="Mínimo Horizontal (°)">
-              <input id="m3d-j-max-rz" type="number" min="0" max="180" step="5" value="150" style="width:100%;font-size:10px" onchange="m3dUpdateJointLimits()" title="Máximo Horizontal (°)">
+              <input id="m3d-j-min-rz" type="number" min="-180" max="0" step="5" value="-150" style="width:100%;font-size:var(--fs-xs)" onchange="m3dUpdateJointLimits()" title="Mínimo Horizontal (°)">
+              <input id="m3d-j-max-rz" type="number" min="0" max="180" step="5" value="150" style="width:100%;font-size:var(--fs-xs)" onchange="m3dUpdateJointLimits()" title="Máximo Horizontal (°)">
             </div>
           </div>
         </div>
       </div>
       <div id="m3d-side-models" class="m3d-side-pane" style="display:none">
         <div class="row" style="gap:4px;margin-bottom:6px;align-items:center">
-          <span style="font-size:11px;color:#94a3b8;flex:1">Embutidos e Pasta 3D</span>
+          <span style="font-size:var(--fs-sm);color:#94a3b8;flex:1">Embutidos e Pasta 3D</span>
           <button class="mini-btn" onclick="m3dRefreshModelsSidebar()" title="Recarregar modelos da pasta">🔄</button>
         </div>
         <div id="m3d-models-grid" style="flex:1;overflow-y:auto;display:grid;grid-template-columns:repeat(2,1fr);gap:6px;align-content:start;padding:2px"></div>
@@ -1975,28 +2078,28 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
     <button class="mini-btn" id="cfg-theme-btn" style="margin-left:auto" onclick="btToggleLightMode()" title="Alternar entre tema escuro (padrão) e modo claro (fundo branco, texto preto)">💡 Modo Claro</button>
   </div>
   <div id="cfg-start-bar" class="toolbar" style="border-bottom:1px solid var(--border);gap:8px;flex-wrap:wrap;display:none">
-    <label style="font-size:12px;display:flex;align-items:center;gap:6px">
+    <label style="font-size:var(--fs-md);display:flex;align-items:center;gap:6px">
       🏠 <strong>Tela inicial ao abrir:</strong>
       <select id="cfg-start-tab" onchange="saveStartTabPref(this.value)"></select>
     </label>
-    <label id="cfg-start-global-wrap" style="display:none;font-size:11.5px;color:var(--muted);align-items:center;gap:4px;cursor:pointer">
+    <label id="cfg-start-global-wrap" style="display:none;font-size:var(--fs-md);color:var(--muted);align-items:center;gap:4px;cursor:pointer">
       <input type="checkbox" id="cfg-start-global" onchange="saveStartTabPref(document.getElementById('cfg-start-tab')?.value || '')"> Fixar como padrão global (ADM / localhost)
     </label>
-    <label style="font-size:12px;display:flex;align-items:center;gap:6px">
+    <label style="font-size:var(--fs-md);display:flex;align-items:center;gap:6px">
       🗿 <strong>Motor 3D padrão:</strong>
       <select id="cfg-3d-engine" onchange="btSaveDefault3DEngine(this.value)">
         <option value="canvas2d">Canvas 2D (Leve / Universal)</option>
         <option value="webgl2">WebGL2 (GPU / MatCap ZBrush)</option>
       </select>
     </label>
-    <label style="font-size:12px;display:inline-flex;align-items:center;gap:5px;cursor:pointer" title="Exibir logs de requisições HTTP no terminal do servidor (desativado por padrão)">
+    <label style="font-size:var(--fs-md);display:inline-flex;align-items:center;gap:5px;cursor:pointer" title="Exibir logs de requisições HTTP no terminal do servidor (desativado por padrão)">
       <input type="checkbox" id="cfg-net-log" onchange="toggleConsoleNetLog(this.checked)"> Monitorar rede no console
     </label>
-    <span id="cfg-start-msg" style="font-size:11.5px;color:var(--muted)"></span>
+    <span id="cfg-start-msg" style="font-size:var(--fs-md);color:var(--muted)"></span>
   </div>
   <div id="cfg-pane-providers" class="cfg-pane" style="display:none">
     <div class="toolbar">
-      <span style="font-size:12px;color:var(--muted)">Ordem do rodízio: o primeiro provedor ATIVO responde; os que dão limite ou erro entram em espera e voltam sozinhos.</span>
+      <span style="font-size:var(--fs-md);color:var(--muted)">Ordem do rodízio: o primeiro provedor ATIVO responde; os que dão limite ou erro entram em espera e voltam sozinhos.</span>
       <button class="mini-btn" onclick="loadProviders(true)">Atualizar</button>
       <button class="mini-btn" onclick="resetProvider(null)">Zerar todas as esperas</button>
       <button id="btn-show-hidden" class="mini-btn" onclick="toggleHiddenProviders()" style="display:none">Mostrar removidos</button>
@@ -2013,8 +2116,8 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
       <div style="display:flex;align-items:center;gap:18px;flex-wrap:wrap;background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:16px">
         <img src="/ui/biazzitech_logo.jpg" alt="BiazziTech Logo" style="width:190px;max-width:100%;border-radius:8px;border:1px solid var(--border);background:#000">
         <div style="flex:1;min-width:240px;display:flex;flex-direction:column;gap:8px">
-          <h2 style="margin:0;font-size:18px;color:var(--accent)">BiazziTech AI Studio</h2>
-          <p style="font-size:13px;line-height:1.55;margin:0">
+          <h2 style="margin:0;font-size:var(--fs-3xl);color:var(--accent)">BiazziTech AI Studio</h2>
+          <p style="font-size:var(--fs-lg);line-height:1.55;margin:0">
             Este projeto nasceu de problemas reais que o autor já enfrentou no dia a dia criando jogos, ilustrações, animações e documentos. Em vez de depender de dez programas diferentes (ou assinaturas caras), várias ferramentas que já vinham sendo desenvolvidas em paralelo foram <strong>aglutinadas com cola, fé e muita teimosia</strong> em uma única suíte local, rápida e extensível — funcionando tanto com IAs locais/em nuvem quanto 100% offline sem IA.
           </p>
           <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px">
@@ -2023,14 +2126,25 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
         </div>
       </div>
 
+      <section aria-labelledby="bt-about-participants-title" style="background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:14px 16px">
+        <h3 id="bt-about-participants-title" style="margin:0 0 8px 0;font-size:var(--fs-xl);color:var(--accent)">Participam desse projeto</h3>
+        <ul style="font-size:var(--fs-lg);line-height:1.6;margin:0 0 0 18px;color:var(--text)">
+          <li>Fausto</li>
+          <li>Claudete</li>
+          <li>Coiso</li>
+          <li>Saga/kanon</li>
+        </ul>
+        <blockquote style="font-size:var(--fs-lg);line-height:1.55;margin:10px 0 0 0;color:var(--muted)">"Cthulhu é o senhor Godzilla é seu profeta!"</blockquote>
+      </section>
+
       <div id="bt-update-card" class="bt-update-card"></div>
 
       <div style="background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:14px 16px">
-        <h3 style="margin:0 0 8px 0;font-size:14px;color:var(--accent)">📜 Licença (em português claro, sem tecniquês)</h3>
-        <p style="font-size:12.5px;line-height:1.55;margin:0;color:var(--text)">
+        <h3 style="margin:0 0 8px 0;font-size:var(--fs-xl);color:var(--accent)">📜 Licença (em português claro, sem tecniquês)</h3>
+        <p style="font-size:var(--fs-lg);line-height:1.55;margin:0;color:var(--text)">
           Distribuído sob a licença livre <strong>GNU AGPL-3.0</strong>. Na prática:
         </p>
-        <ul style="font-size:12.5px;line-height:1.6;margin:6px 0 0 18px;color:var(--muted)">
+        <ul style="font-size:var(--fs-lg);line-height:1.6;margin:6px 0 0 18px;color:var(--muted)">
           <li><strong>Pode usar à vontade:</strong> uso pessoal, estudos, projetos indie ou comerciais — sem pagar nada.</li>
           <li><strong>Pode estudar e modificar:</strong> todo o código é aberto para você adaptar ou criar ferramentas novas.</li>
           <li><strong>Regra da reciprocidade:</strong> se você alterar o programa e distribuir sua versão (ou colocar rodando em um servidor para outras pessoas acessarem), precisa manter o código dessas mudanças aberto sob a mesma licença e dar crédito aos autores originais.</li>
@@ -2039,9 +2153,127 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
       </div>
 
       <div style="background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:14px 16px">
-        <h3 style="margin:0 0 10px 0;font-size:14px;color:var(--accent)">🗂 Datalog de Alterações (Majors &amp; Minors)</h3>
-        <div style="display:flex;flex-direction:column;gap:8px;font-size:12.5px;line-height:1.5">
+        <h3 style="margin:0 0 10px 0;font-size:var(--fs-xl);color:var(--accent)">🗂 Datalog de Alterações (Majors &amp; Minors)</h3>
+        <div style="display:flex;flex-direction:column;gap:8px;font-size:var(--fs-lg);line-height:1.5">
           <div>
+            <strong>v1.11.0 (Atual)</strong> — <b>Consolidação dos patches v1.10.1 a v1.10.35 abaixo:</b>
+            Editor de Imagens como ferramenta de papel e impressão (papel, DPI, sangria, multipágina, PDF com brochura, HQ, simetria, canvas, página dupla, pré-visualização, dupla fixa, direção de leitura e página de alerta, Junta, menu de contexto e capa/contracapa/lombada), build do <code>.exe</code> com toolchain registrada e variantes completa/lite, correção da inserção de primitivas do Modelador 3D sem <code>eval</code> e APK Android release assinado com o ícone do Studio. O release inclui também o pacote <code>.deb</code>; cada lote está documentado num patch separado, com data e SHAs, ignorando rollbacks.
+          </div>
+          <div>
+            <strong>v1.10.35 — Exemplo VTuber lagartixa</strong> (2026-12-08, commit deste lote) — o exemplo da máscara VTuber vira uma lagartixa/gecko laranja de olhos grandes, sorrisão e crista, desenhada por código nas mesmas âncoras <b>.btmask v1</b>, sem foto como textura e sem tronco/patas na prévia transparente/OBS. Suíte local: 856 testes, 852 OK, 1 skipped, 3 erros pré-existentes.<br>
+            <strong>v1.10.34 — Ribbon auto-ocultar + Tela &amp; Visão larga</strong> (2026-12-08, commit deste lote) — checkbox <b>Auto-ocultar ribbon</b> em todas as ribbons, desligado por padrão: ligado, recolhe para uma faixa fina e reaparece como overlay no mouse over, sem empurrar o palco; foco, menu ☰ e toque na alça mantêm visível. Tela &amp; Visão expandida em tela larga distribui os grupos e tira o vazio até o Zoom. Suíte local: 855 testes, 851 OK, 1 skipped, 3 erros pré-existentes.<br>
+            <strong>v1.10.33 — Participantes do projeto na aba Sobre</strong> (2026-12-07, commit deste lote) — adendo de créditos em <b>Configurações → Sobre / About</b>, em cartão próprio antes do Datalog: quem participa do projeto e a frase do Fausto, com grafia e pontuação exatas. Suíte local: 845 testes, 841 OK, 1 skipped, 3 erros pré-existentes nesta VM/árvore (2 sem pypdf + CI do APK ainda não pushado).<br>
+            <strong>v1.10.32 — Máscara VTuber pré-definida (mockup)</strong> (2026-12-07, commit deste lote) — no Vídeo, aba <b>Animação &amp; Rig</b>, botão <b>🎭 Máscara VTuber (mockup)</b>: personagem de exemplo por código, partes ancoradas reaproveitando o <b>Rig 2D</b>, desenho próprio por parte ou imagem única, <b>.btmask v1</b>, simulação completa sem webcam (cabeça/olhos/boca, calibração e suavização), rastreamento opcional isolado com MediaPipe local após clique explícito (sem enviar frames, CSP global intacta) e página transparente <code>/vtuber-obs.html</code> para OBS Browser Source em localhost. Sem câmera virtual nem gravação para a timeline neste mockup. Suíte local: 841 testes, 837 OK, 1 skipped, 3 erros pré-existentes nesta VM/árvore (2 sem pypdf + CI do APK ainda não pushado). Falta conferir webcam/OBS no Windows (checklist 7z5, print 64).<br>
+            <strong>v1.10.31 — Guia 3D: tipos de câmera/projeção e efeitos de foco</strong> (2026-12-07, commit deste lote) — na aba <b>📷 Câmera</b> da Guia 3D de Imagens e Vídeo, seletor <b>Lente</b> (<b>Perspectiva</b> padrão, <b>Ortográfica</b>, <b>Fisheye</b> e <b>Panorâmica</b>, com <b>Distorção</b> ajustável e linhas curvando de verdade) e seletor <b>Foco</b> (<b>Sem foco</b>, <b>Retrato</b>, <b>Macro</b>, <b>Paisagem</b> e <b>Tilt-shift</b>, com distância e intensidade; desfoque pela profundidade da cena, handles sempre nítidos). Arquivo antigo abre como antes; no Vídeo interpola entre keyframes (rack focus). Suíte local: 825 testes, 822 OK, 1 skipped, 2 erros pré-existentes sem pypdf nesta VM. Falta conferir no Windows (checklist 7z4, print 63).<br>
+            <strong>v1.10.30 — Protótipo APK casca única Android (não publicado)</strong> (2026-12-07, commit deste lote) — app Android fino com Python embutido (Chaquopy) e WebView, sem Termux e sem ritual de instalação: o código do Studio entra no APK gerado no build, dados ficam fora da pasta do código, modo release ligado e update por manifesto público com SHA-256 e rollback. Modelo de build debug em android/ci/ para ativar no CI, validação só no celular; não é release e não vai para o público neste lote.<br>
+            <strong>v1.10.29 — Texto alternativo no PDF (PDF marcado opcional)</strong> (2026-12-06, commit deste lote) — no Exportar/Salvar em PDF, opção <b>Incluir texto alternativo no PDF (PDF marcado)</b>: a descrição definida em cada página vai no PDF para leitor de tela (estrutura de tags, ordem de leitura Ocidental/Mangá, brochura e 2 por folha, quadros compostos no texto da página); página sem descrição sai sem alt inventado, o opt-out das descrições vence a opção e, sem marcar, o PDF sai como antes. Suíte local: 800 testes, 797 OK, 1 skipped, 2 erros pré-existentes sem pypdf nesta VM. Falta conferir no Windows com leitor de tela/PDF real e recapturar o print 44 (62-texto-alternativo-pdf-marcado.png).<br>
+            <strong>v1.10.28 — Opt-out/alerta de descrição + alt text por quadro/página com rascunho por IA</strong> (2026-12-06, commit deste lote) — no Exportar/Salvar, opção de não incluir as descrições no PNG (sem apagar do documento) e aviso discreto e ignorável de páginas sem descrição, sem bloquear; no diálogo de Texto alternativo, descrever a página inteira ou quadro a quadro (ordem de leitura Ocidental/Mangá, guardado no .btpic v2 e no acompanhante), com botão de rascunho por IA usando só os motores já configurados que enxergam imagens (local/grátis primeiro; rascunho editável, nunca salvo sem revisão). IA desabilitada nas Configurações desabilita a autogeração. Suíte local: 786 testes, 783 OK, 1 skipped, 2 erros pré-existentes sem pypdf nesta VM. Falta conferir no Windows e recapturar o print 43 (61-texto-alternativo-quadros-ia.png).<br>
+            <strong>v1.10.27 — Exportação acompanhante do texto alternativo (.txt/.json)</strong> (2026-12-06, commit deste lote) — em 📦 Exportar / Salvar..., as descrições de todas as páginas saem num arquivo acompanhante em ordem de leitura (capa, alerta na sua ponta, miolo numerado, contracapa, lombada), .TXT legível para colar ou .JSON estruturado, UTF-8, nome do documento + _texto-alternativo; página sem descrição sai marcada. Suíte local: 766 testes, 763 OK, 1 skipped, 2 erros pré-existentes sem pypdf nesta VM. Falta conferir no Windows e recapturar o print 42 (60-texto-alternativo-exportar.png).<br>
+            <strong>v1.10.26 — Texto alternativo editável por página (alt text)</strong> (2026-12-06, commit deste lote) — descrição opcional por página (miolo, capa, contracapa, lombada e alerta) pelo menu de contexto da miniatura, em diálogo acessível; fica no .btpic v2 e vai no PNG (iTXt Description) e na prévia de impressão, não vai no PDF (PDF com tags é passo separado); selo ALT discreto nas miniaturas quando alguma página já tem descrição; nada gerado por IA. Suíte local: 758 testes, 755 OK, 1 skipped, 2 erros pré-existentes sem pypdf nesta VM. Falta conferir no Windows e recapturar o print 41 (59-texto-alternativo.png).<br>
+            <strong>v1.10.25 — Auditoria de UI/UX e acessibilidade (WCAG 2.2 AA + APG)</strong> (2026-12-06, commit deste lote) —
+            o Studio inteiro foi percorrido contra a <b>WCAG 2.2 nível AA</b> da W3C/WAI e o <b>guia de práticas ARIA</b>, sem redesenho: <b>foco visível</b> no teclado, <b>setas nas abas</b>, <b>Esc fecha modal</b> com o foco preso e restaurado, botão só de ícone com <b>nome acessível</b>, alvos de no mínimo <b>24 px</b> (40 px no celular), <b>contraste</b> do tema claro corrigido e barra de status anunciável. Relatório completo em <code>docs/AUDITORIA_UI_UX_ACESSIBILIDADE.md</code>.
+          </div>
+          <div>
+            <strong>v1.10.24 — Scrollbar temática em todas as barras de rolagem</strong> (2026-12-05, commit deste lote) —
+            a mesma folha da <b>barra lateral</b> agora vale para <b>todas as barras de rolagem</b> do Studio — painéis, listas, faixa de Páginas, Timeline, editor de texto, modais e grades: uma regra global só em <code>ui/studio.css</code> (<code>*</code> com <code>scrollbar-width: thin</code> e as variáveis <code>--scroll-*</code>), fina, com o trilho do painel, o polegar mais claro e o hover no accent, nos dois temas. Nenhuma rolagem muda — só o aspecto; as barras escondidas de propósito (toolbar da ribbon, faixa de ferramentas de Páginas) continuam escondidas.
+          </div>
+          <div>
+            <strong>v1.10.22 — Barra lateral de ferramentas: só rolagem vertical, scrollbar temática</strong> (2026-12-05, commit deste lote) —
+            a barra lateral de ferramentas (<code>.ed-tools</code> no Editor de Imagens, Vídeo e Modelador 3D) agora tem <code>overflow-x: hidden</code> e <code>overflow-y: auto</code> — <b>nunca rolagem horizontal, só vertical</b>, com o conteúdo cabendo na largura da coluna (<code>min-width: 0</code>, nada passando de 100%) e a <b>scrollbar temática nos dois temas</b> (variáveis <code>--scroll-*</code>). 6 testes (<code>test_sidebar_tools</code>), manual seção 19, prints 54/55. Mesmo número da Timeline abaixo — duplicidade dos lotes paralelos, só documentada.
+          </div>
+          <div>
+            <strong>v1.10.22 — Timeline redimensionável: arrastar a borda, abaixo de 30 px colapsa</strong> (2026-12-05, commit deste lote) —
+            o painel da <b>Timeline</b> (Animação / Vídeo 2D) agora tem uma <b>alça fina na borda superior</b>: arraste para cima ou para baixo para mudar a altura, até <b>70% da janela</b>. Arrastar para <b>abaixo de 30 px colapsa</b> o painel — o <b>▾</b> expande de volta com a altura de antes. <b>Duplo clique</b> na alça volta aos <b>236 px</b> padrão, e a altura é <b>lembrada</b> ao reabrir o Studio.
+          </div>
+          <div>
+            <strong>v1.10.23 — Primitivas 3D com o ícone da forma</strong> (2026-12-05, commit deste lote) —
+            os botões genéricos “+” do <b>Modelador 3D</b> (aba Objetos &amp; Formas, Primitivas) e do <b>Guia 3D</b> (Editor de Imagens e Animação / Vídeo) passam a mostrar o <b>ícone da forma</b>: Esfera, Cubo, Cilindro, Pirâmide e Trapézio, cada um com o seu desenho (o Cubo do Guia 3D continua “Cubo 3D”). O tooltip continua com o nome da forma e o comportamento de adicionar ao palco não muda — só o ícone.
+          </div>
+          <div>
+            <strong>v1.10.21 — Ribbon expandida desativada no release</strong> (2026-12-05, commit deste lote) —
+            a expandida ainda está muito zoada e não vai para a versão release ainda: quando <code>release == true</code> (<code>BIAZZITECH_RELEASE=1</code>, o <code>.exe</code> congelado, ou o launcher do <code>.deb</code>), a ribbon fica só na <b>compacta</b> e o botão <b>▤</b> fica cinza e desabilitado, com o motivo no mouseover. Fora do release, rodando do fonte, a expandida continua livre para testar e arrumar.
+          </div>
+          <div>
+            <strong>v1.10.20 — Fontes padronizadas e modo mobile (Sangria numa linha só)</strong> (2026-12-05, commit deste lote) —
+            escala tipográfica única em <b>todas</b> as ribbons, faixa de Páginas, palco, botões e tooltips (<code>--fs-xs</code> a <code>--fs-3xl</code>, <code>--fs-ico-sm</code>, <code>--fs-ico</code>, <code>--fs-display</code> em <code>:root</code>), sem fonte gigante num lugar e minúscula noutro. No <b>celular</b> (360–430 px): a gaveta da ribbon cabe inteira (grupos em largura total), o menu <b>☰</b> vira folha inferior e é recalculado ao abrir a gaveta, a faixa de Páginas fica numa linha só que rola, as réguas somem e a página cabe no palco, o editor de texto mostra uma folha por linha e os botões do dock têm 40 px. A <b>Sangria</b> volta a ser <b>uma linha só, Sangria [3] mm Marcações</b>, nos dois modos e no celular — o empilhamento em 2 linhas do v1.10.19 não fazia sentido.
+          </div>
+          <div>
+            <strong>v1.10.19 — Ribbon: checkbox sempre com texto, hambúrguer de overflow, Edição &amp; Cores dividida e Formatação empilhada</strong> (2026-12-05, commit deste lote) —
+            regra nova, em <b>todas</b> as ribbons e nos <b>dois modos</b>: o checkbox <b>nunca perde o texto</b> — "Sangria", "Marcações", "Painel lateral" continuam sempre com o rótulo visível. Se a aba não couber na largura, os grupos que não couberem vão <b>inteiros</b> para um menu <b>☰</b> no fim da aba. Na expandida, a <b>Tela &amp; Visão</b> empilha Papel &amp; DPI + Tela e a Sangria em 2 linhas, sem nada cortado. A aba <b>"Edição &amp; Cores"</b> foi dividida em <b>🎨 Cores</b> (Fundo + Cores) e <b>🔀 Transformar</b> (Transformar + Vetor), sem perder botão nem atalho. E na <b>Formatação</b> do editor de texto, expandida, os ícones empilham em 2 linhas: <b>N, I, S</b> em cima e o alinhamento embaixo.
+          </div>
+          <div>
+            <strong>v1.10.18 — Menu de contexto da faixa de Páginas + botões de capa/contracapa/lombada</strong> (2026-12-05, commit deste lote) —
+            <b>botão direito</b> numa miniatura abre um <b>menu de contexto</b> com as ações daquela página (miolo, capa, contracapa, lombada e alerta têm opções diferentes). Botões <b>📕 Capa</b> / <b>📗 Contracapa</b> / <b>📏 Lombada</b> na faixa, como o de alerta: criam páginas editáveis <b>fora da numeração do miolo</b> e sem fazer dupla; a <b>lombada</b> é uma tira estreita (folhas × 0,10 mm, mínimo 3 mm), depois da contracapa e fora da imposição da brochura. A posição respeita a direção de leitura <b>nos dois modos</b>.
+          </div>
+          <div>
+            <strong>v1.10.17 — Várias páginas duplas numa mesma publicação</strong> (2026-12-05, commit deste lote) —
+            uma publicação agora pode ter <b>várias duplas marcadas</b>, cada par com o seu próprio <code>spread_id</code>, sem limite de 1: marque (1,2), (3,4) e (5,6) — as três ficam gravadas no <code>.btpic</code> v2, independentes. Desmarcar um par não afeta os outros, arrastar um par puxa só aquelas duas juntas. A <b>Visualizar impressão</b> e o <b>PDF 2-por-folha</b> mostram todos os pares marcados juntos como spreads (cada par é uma folha); na <b>brochura</b> quem manda continua sendo a imposição.
+          </div>
+          <div>
+            <strong>v1.10.16 — Páginas e ferramentas da faixa em divs separadas</strong> (2026-12-05, commit deste lote) —
+            as miniaturas ficam na div própria <b>#ed-pages-strip-pages</b> (a única que rola) e <b>todas</b> as ferramentas ficam na div própria <b>#ed-pages-strip-tools</b>, que não rola com as miniaturas — com muitas páginas, <b>+ Página / Duplicar / Apagar</b> e os botões de ação continuam visíveis sem rolar a faixa. Recolhida, as ferramentas <b>e</b> as miniaturas somem e só o botão <b>▾/▸ Páginas</b> fica.
+          </div>
+          <div>
+            <strong>v1.10.14 — Otimização da ribbon: Tela &amp; Visão e Formatação / Página separadas</strong> (2026-12-05, commit deste lote) —
+            na <b>Tela &amp; Visão</b>, o grupo <b>Tela</b> virou 2 linhas (seletor e medidas em cima, <b>Novo</b> e <b>Redim.</b> embaixo); <b>zoom e Ajustar</b> ficam sempre compactos e <b>alinhados à direita</b>; <b>Grade, Régua, Retícula e Fundo</b> ficam sempre só com o ícone, mesmo na expandida. No <b>Editor de Texto</b>, a <b>Formatação</b> ficou só com texto e os controles de página foram para a aba nova <b>📄 Página</b>; as fontes ficam <b>empilhadas</b> (Carregar em cima, Importar embaixo) e o contador de fontes do sistema vai só para o <b>mouseover</b> do switch.
+          </div>
+          <div>
+            <strong>v1.10.15 — Moldura vermelha só na tentativa de arrastar + Junta: dupla como uma só pela sangria central</strong> (2026-12-05, commit deste lote) —
+            a moldura vermelha <b>não é mais permanente</b> para par marcado em posição inválida: ela só aparece <b>durante a tentativa</b> de arrastar o par para uma posição que quebraria a paridade, com o motivo no tooltip, e o soltar é <b>bloqueado</b>. E a <b>Junta</b>: com a ⧉ Dupla ligada, o botão <b>⧉ Unir pela sangria central</b> junta as duas páginas como <b>uma tela só, sem o vão</b>, unidas pela sangria central (faixa magenta na dobra) — dá para desenhar e pintar <b>atravessando a dobra</b>, e ao desunir (ou salvar/trocar de página) cada lado volta para a sua página, esquerda/direita, conforme o estilo ocidental/mangá. O arquivo continua com as páginas separadas (`.btpic` v2).
+          </div>
+          <div>
+            <strong>v1.10.13 — Simplificar Marcar como página dupla: ordem do clique não importa, botão some com 3+</strong> (2026-12-05, commit deste lote) —
+            "Ordem invertida" deixa de ser motivo de bloqueio: selecionou dois itens, independente da ordem, permite linkar — o par é ordenado pela ordem do documento e a visualização respeita o estilo (ocidental/mangá). A paridade continua valendo (aviso por escrito na exportação e na prévia). Com 3+ selecionadas, a opção de linkar <b>some</b> (não fica desabilitada visível, como era no v1.10.9) e a moldura âmbar é o aviso.
+          </div>
+          <div>
+            <strong>v1.10.12 — Ribbon expandida no estilo do print 1 + compacta da Exibição baixa e uniforme</strong> (2026-12-05, commit deste lote) —
+            na expandida, os botões de <b>todas</b> as abas ficam como os da aba Exibição — <b>ícone em cima e rótulo embaixo</b>, centralizados, <b>agrupados com o nome do grupo embaixo</b> (ex.: "Modos de Exibição", "Páginas", "Abrir", "Salvar e Exportar"), em vez do estilo horizontal ícone + texto. Botões só de texto não têm ícone e o rótulo fica em negrito. <b>Compacta, só na aba Exibição do editor de documento:</b> a barra fica <b>mais baixa e uniforme</b> (~26 px, grupos de Zoom e Mostrar numa linha só) e as <b>caixas de seleção / toggles mantêm o texto</b> ("Painel lateral" e "Marcas de formatação" com o rótulo visível, lado a lado). A compacta dos outros editores e das outras abas não muda.
+          </div>
+          <div>
+            <strong>v1.10.11 — Dupla no Mangá não replica a página ativa</strong> (2026-12-05, commit deste lote) —
+            no Mangá, com <b>Páginas 3 e 4</b>, os dois lados do spread mostravam a página 3 — a causa era o palco assumir que o primeiro item do spread era a ativa. Agora o palco localiza a ativa e a parceira pelo número da página: a 3 fica à direita e a 4 à esquerda, sem replicar (o mesmo valia para a dupla marcada com a ativa sendo a segunda do par, nos dois modos).
+          </div>
+          <div>
+            <strong>v1.10.10 — Ribbon compacta / expandida</strong> (2026-12-05, commit deste lote) —
+            a toolbar/ribbon tem dois padrões, com o toggle <b>▤ Compacta / ▤ Expandida</b> na própria toolbar, na linha das abas, ao lado do botão ▴ de recolher — um por ribbon, sem duplicar botões. <b>Expandida (padrão):</b> ícones + rótulos, como sempre foi. <b>Compacta:</b> só os ícones, sem rótulo visível, e o nome de cada botão no mouseover (<code>title</code>) e no <code>aria-label</code>. Vale para todas as ribbons (texto, imagens, vídeo e 3D), numa escolha só; a escolha é por usuário (<code>localStorage</code>, <code>bt_rib_density</code>), persiste ao recarregar e não vai para o arquivo (<code>.btdoc</code> / <code>.btpic</code>).
+          </div>
+          <div>
+            <strong>v1.10.9 — Correção da seleção para marcar dupla fixa</strong> (2026-12-05, <code>60305e06</code>) —
+            com <b>2 páginas selecionadas</b> o botão <b>⧉ Marcar como página dupla</b> aparece e marca; com <b>3 ou mais</b>, só dá para marcar 2 por vez — as molduras ficam <b>âmbar</b> e o botão aparece <b>desabilitado</b>, sem linkar. Causa do bug: um Ctrl+clique com o mouse tremendo (>= 5 px) era engolido pelo "come-clique" do arrastar e a segunda página nunca era selecionada; agora o clique só é comido quando o arraste solta de fato.
+          </div>
+          <div>
+            <strong>v1.10.7 — Arrastar páginas na faixa, dupla viaja junta</strong> (2026-12-05, <code>247b1d6f</code>) —
+            arrastar uma miniatura <b>reordena as páginas</b>, com o mesmo comportamento de arrastar das layers — limiar de 5 px, indicador laranja de antes/depois da aba, rolagem automática perto das bordas da faixa, e o clique depois do arraste não troca de página; com o mouse a aba inteira arrasta, no toque arrasta-se pela alça ⠿ do rótulo. A unidade é a página, ou o <b>par marcado inteiro</b> se ela for de uma dupla fixa: arrastar uma página da dupla <b>puxa as duas juntas</b>, na mesma ordem, sem separar — e soltar no meio de outro par marcado não o separa. A <b>capa e a contracapa não se arrastam</b> para o meio do miolo, nem o miolo pode cair fora das capas. Se o arraste deixar uma dupla marcada com disposição inválida (segunda em ordem ímpar), a moldura fica vermelha e o editor avisa na barra de status; rótulo, numeração, prévia e exportação acompanham a nova ordem, que é a ordem do <code>.btpic</code> v2.
+          </div>
+          <div>
+            <strong>v1.10.8 — Direção de leitura Ocidental / Mangá e página de alerta</strong> (2026-12-05, commit deste lote) —
+            <b>Direção:</b> seletor na faixa de Páginas, por documento (padrão <b>Ocidental</b>), gravado no <code>.btpic</code> v2: no <b>Mangá</b> (direita para a esquerda, a partir do canto superior direito) a primeira página do miolo fica sozinha à direita e os pares são <b>(2,3), (4,5)...</b>, a <b>brochura espelha cada lado da folha</b> e a <b>paridade da dupla marcada inverte</b> (par (1,2) no mangá fica com a moldura vermelha). <b>Página de alerta:</b> botão <b>⚠ Página de alerta</b> inclui o modelo editável <b>"STOP! / VOCÊ ESTÁ LENDO DO LADO ERRADO!"</b> — primeira página na leitura ocidental, última na leitura mangá, fora da numeração do miolo, sem nunca fazer dupla. <b>Numeração corrigida:</b> "Página X de Y" conta só o miolo (antes contava todas as páginas do arquivo).
+          </div>
+          <div>
+            <strong>v1.10.6 — Design da faixa de Páginas e rótulo da página</strong> (2026-12-05, <code>19bfa2ad</code>) —
+            os botões de ação da faixa (▾ Páginas, ⧉ Dupla, ⧉ Marcar como página dupla, 🖨 Visualizar impressão) ficam <b>centralizados acima das miniaturas</b>, numa linha própria; acima da visualização, o <b>rótulo da página</b> mostra a página exibida — <b>"Página 2"</b>, <b>"Páginas 2 e 3"</b> em dupla, <b>"Capa"</b>/<b>"Contracapa"</b> — e atualiza ao trocar de página, ligar/desligar a Dupla, marcar/desmarcar dupla fixa, reordenar, duplicar ou apagar.
+          </div>
+          <div>
+            <strong>v1.10.5 — Ajustar modelo de quadrinhos à Caixa de Desenho</strong> (2026-12-05, <code>0e6e1ae1</code>) —
+            nova opção no diálogo de importar modelo de quadrinhos: com <b>Sangria</b> e <b>Marcações</b> ligadas, a grade é dimensionada com escala uniforme para caber dentro da <b>Caixa de Desenho</b> (área segura, recuo de 10 mm do corte); quadros com sangria continuam vazando até a borda da sangria. A opção <b>"Ajustar tamanho da tela para o tamanho da página do modelo"</b> passa a vir <b>desmarcada por padrão</b>.
+          </div>
+          <div>
+            <strong>v1.10.4 — Prévia sempre dentro do Studio e marcar páginas como dupla fixa</strong> (2026-12-05, <code>92eb1e2f</code>) —
+            <b>"Visualizar impressão" sempre dentro do Studio:</b> sem nova guia — a abertura em nova janela deixava uma guia <code>about:blank</code> vazia, então o <code>window.open</code> e a detecção de bloqueio foram removidos; a prévia é sempre em tela cheia dentro do Studio, com botão ✕ Fechar. <b>Marcar como dupla fixa:</b> Ctrl+clique em duas miniaturas e o botão <b>⧉ Marcar como página dupla</b> grava o par como spread fixo no <code>.btpic</code> v2; se a disposição impedir a impressão — regra principal: a segunda página em <b>ordem ímpar</b> (ex.: miolo 2 e 3) sairia sozinha em outra página — a moldura das duas fica <b>vermelha</b> com o motivo, e a exportação e a prévia avisam sem bloquear.
+          </div>
+          <div>
+            <strong>v1.10.3 — Canvas, página dupla, Visualizar impressão e previews de quadrinhos</strong> (2026-12-05, <code>b5221ad</code>, <code>beefeb3b</code>) —
+            <b>Canvas corrigido:</b> a grade do palco ganhou template explícito — a página aparece <b>centralizada, cabendo no palco, com zoom e arrastar funcionando</b> (antes virava uma faixa fina branca na borda esquerda). <b>Página dupla (spread):</b> botão <b>⧉ Dupla</b> mostra a ativa e a seguinte lado a lado, com a dobra no centro (só visualização; a última fica sozinha se ímpar). <b>"Visualizar impressão":</b> o livro inteiro em tela cheia dentro do Studio, na ordem (capa, miolo em duplas, contracapa), com modos <b>Digital</b> (duplas emendadas) e <b>Impresso</b> (faixa da dobra comendo o centro, com aviso "Arte cruza a dobra"). <b>Previews de quadrinhos:</b> o seletor mostrava os modelos em branco — a escala era <code>NaN</code> porque a página vinha sem <code>width</code>; corrigido no servidor.
+          </div>
+          <div>
+            <strong>v1.10.2 — Editor de Imagens: papel, multipágina, PDF com brochura, HQ, simetria e manual</strong> (2026-12-05, <code>0f77f78</code>, <code>0877f02</code>, <code>281d392</code>) —
+            <b>Papel &amp; DPI:</b> presets <b>A3</b>, <b>A4</b>, <b>A5</b> e <b>Ofício</b> em milímetros (o mm é o mestre), <b>DPI de trabalho padrão 150</b> (72 / 150 / 300 + personalizado). <b>Sangria &amp; marcações:</b> sangria padrão <b>3 mm</b> (3 / 5 mm + personalizado 0–10 mm) como camada de referência: régua milimetrada, <b>Caixa de Desenho</b> com recuo de 10 mm e numeração <b>"Página X de Y"</b> só no miolo. <b>Multipágina &amp; .btpic v2:</b> o <code>.btpic</code> vira lista de páginas, arquivo novo sempre v2, v1 legível como legado, capa separada. <b>PDF com brochura:</b> nova rota <code>POST /api/image/export-pdf</code> (normal, brochura, 2 por folha) e MediaBox corrigida para pontos (A4 = 595×842). <b>Modelos de quadrinhos:</b> a grade herda o papel escolhido, com escala uniforme sem distorcer. <b>Simetria:</b> 1 eixo, 2 eixos cruzados (4 cópias) e <b>Radial · 8 segmentos</b> (8 cópias), com centro movível. <b>Manual</b> das funções novas dentro do editor.
+          </div>
+          <div>
+            <strong>v1.10.1 — Lote B: toolchain registrada e duas variantes do .exe</strong> (2026-12-05, <code>d6dbdae</code>, <code>be32ed8</code>, <code>436804f</code>, <code>919f67d</code>) —
+            <b>Toolchain registrada</b> a cada build (Python, PyInstaller, UPX, <code>pypdf</code>, <code>tkinter</code>) com relatório <code>build-info.txt</code> por variante, e verificação das ferramentas no <code>publicar.ps1</code> antes do release. O release passa a gerar as <b>duas variantes</b> por padrão — a completa (<code>BiazziTech.Studio.exe</code>, com <code>pypdf</code>) e a <b>lite</b> (<code>BiazziTech.Studio.lite.exe</code>, sem <code>pypdf</code>, só PDF em modo básico, com aviso na primeira execução e ao ler PDF).
+          </div>
+<div>
             <strong>v1.10.0 (Atual)</strong> — <b>Segurança, Importar/Exportar Projetos, Pasta de Projeto &amp; MCP:</b>
             <b>Segurança:</b> rotas de fontes e pincéis agora exigem permissão de imagens; validação do Host contra DNS rebinding; CSP e <code>X-Frame-Options</code>; atualização automática endurecida (o repositório remoto tem que ser exatamente o oficial); teto de descompressão no importador <code>.blend</code>; segredo do lançador em <code>/api/launch/register</code>; poda de sessões expiradas; provedor personalizado não aceita base link-local; <b>MCP:</b> <code>output_path</code> das imagens validado (sem destino, a imagem vai para a galeria <code>&lt;pasta de dados&gt;\imagens</code>; caminho absoluto só dentro da pasta de dados, da pasta de um projeto ou de pastas liberadas); <b>rate limiting</b> nas rotas de API (<code>429</code> + <code>Retry-After</code>: 1200 req/min neste PC, 120/min na rede, 600/min por usuário logado).
             <b>Importar / Exportar projetos:</b> um projeto vira um pacote <code>.btproj.zip</code> versionado com manifesto; a importação pergunta onde cada arquivo vai parar e grava <code>project_import.json</code>; limite de 60 MB em rede (upload em partes até 512 MB; no localhost, lê o pacote direto do disco, sem upload); um seletor só, que detecta localhost ou rede; destino automático do projeto correspondente; conflitos com tamanho, criação e alteração, abrir para comparar e <b>sobrescrever / pular / renomear</b>.
@@ -2119,7 +2351,7 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
 <!-- BARRA DE CARREGAMENTO GLOBAL -->
 <div id="studio-loader" class="overlay" style="display:none;z-index:120">
   <div class="login-box" style="width:min(380px, 90vw);gap:10px">
-    <strong id="loader-msg" style="font-size:13px">Carregando...</strong>
+    <strong id="loader-msg" style="font-size:var(--fs-lg)">Carregando...</strong>
     <div class="loader-track"><div id="loader-bar" class="loader-bar"></div></div>
     <span id="loader-sub" class="ref-name">Aguarde...</span>
     <button type="button" id="loader-cancel-btn" class="mini-btn danger" style="display:none;align-self:flex-end">⏹ Cancelar</button>
@@ -2136,7 +2368,7 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
 
 <div class="status-line">
   <span>
-    <span id="status-txt">Pronto — Endpoint OpenAI ativo em http://localhost:9090/v1</span>
+    <span id="status-txt" role="status" aria-live="polite">Pronto — Endpoint OpenAI ativo em http://localhost:9090/v1</span>
     <button id="status-cancel" class="mini-btn danger" style="display:none;margin-left:8px" onclick="cancelActiveTask(null)" title="Interromper ação em andamento">⏹ Cancelar</button>
   </span>
   <span id="keys-txt">Verificando chaves...</span>
@@ -2146,13 +2378,13 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
 <div id="ed-export-modal" class="overlay" style="display:none;z-index:120" onclick="if (event.target === this) this.style.display='none'">
   <div class="login-box" role="dialog" style="width:min(440px, 94vw);gap:10px">
     <div style="display:flex;justify-content:space-between;align-items:center">
-      <h3 style="margin:0;font-size:14px">📦 Exportar / Salvar Imagem</h3>
+      <h3 style="margin:0;font-size:var(--fs-xl)">📦 Exportar / Salvar Imagem</h3>
       <button type="button" class="mini-btn" onclick="document.getElementById('ed-export-modal').style.display='none'">✕</button>
     </div>
-    <label style="font-size:12px;display:flex;flex-direction:column;gap:4px">Nome do arquivo:
+    <label style="font-size:var(--fs-md);display:flex;flex-direction:column;gap:4px">Nome do arquivo:
       <input id="ed-exp-name" value="arte" placeholder="arte">
     </label>
-    <label style="font-size:12px;display:flex;flex-direction:column;gap:4px">Formato:
+    <label style="font-size:var(--fs-md);display:flex;flex-direction:column;gap:4px">Formato:
       <select id="ed-exp-fmt" onchange="edExportFmtChanged()">
         <option value="png">PNG (Imagem com transparência / sem perda)</option>
         <option value="jpg">JPG (Compactado / foto)</option>
@@ -2160,16 +2392,18 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
         <option value="psd">PSD (Photoshop — camadas com crop de quadros)</option>
         <option value="svg">SVG / CDR (Vetorizado — compatível com CorelDRAW / Illustrator)</option>
         <option value="pdf">PDF (Documento / Impressão)</option>
+        <option value="alt-txt">Texto alternativo acompanhante (.TXT — descrições em ordem de leitura, para colar)</option>
+        <option value="alt-json">Texto alternativo acompanhante (.JSON — descrições estruturadas)</option>
       </select>
     </label>
-    <label id="ed-exp-dest-wrap" style="font-size:12px;display:flex;flex-direction:column;gap:4px">Onde salvar:
+    <label id="ed-exp-dest-wrap" style="font-size:var(--fs-md);display:flex;flex-direction:column;gap:4px">Onde salvar:
       <select id="ed-exp-dest">
         <option value="browser">🌐 Padrão do navegador (Downloads)</option>
         <option value="gallery">🖼 Galeria do Studio</option>
         <option value="choose">📂 Escolher pasta / arquivo (Salvar como...)</option>
       </select>
     </label>
-    <div id="ed-exp-opts" style="display:flex;flex-direction:column;gap:8px;padding:8px 10px;border:1px solid var(--border);border-radius:7px;background:var(--panel-alt);font-size:12px">
+    <div id="ed-exp-opts" style="display:flex;flex-direction:column;gap:8px;padding:8px 10px;border:1px solid var(--border);border-radius:7px;background:var(--panel-alt);font-size:var(--fs-md)">
       <div id="ed-exp-png-opts" style="display:flex;flex-direction:column;gap:6px">
         <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="ed-exp-transp" checked onchange="document.getElementById('ed-exp-bg-wrap').style.display=this.checked?'none':'flex'"> Fundo transparente</label>
         <label id="ed-exp-bg-wrap" style="display:none;align-items:center;gap:6px">Cor do fundo: <input type="color" id="ed-exp-bg" value="#ffffff"></label>
@@ -2187,7 +2421,49 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
         </label>
         <label style="display:flex;align-items:center;gap:6px">Cor de fundo: <input type="color" id="ed-exp-jpg-bg" value="#ffffff"></label>
       </div>
-      <div id="ed-exp-hint" class="ref-name" style="font-size:11.5px;line-height:1.45"></div>
+      <label id="ed-exp-proof-wrap" style="display:none;align-items:center;gap:6px" title="Prova: exporta com régua, linha de corte e numeração desenhados por cima, para conferir sangria e corte. O arquivo sai com sufixo _prova"><input type="checkbox" id="ed-exp-proof"> Incluir marcações (prova) — o arquivo sai com sufixo _prova</label>
+      <label id="ed-exp-dpi-wrap" style="display:none;align-items:center;gap:6px">DPI de exportação:
+        <select id="ed-exp-dpi" style="width:auto">
+          <option value="auto" selected>Igual à página</option>
+          <option value="72">72 dpi</option>
+          <option value="150">150 dpi</option>
+          <option value="300">300 dpi</option>
+        </select>
+      </label>
+      <label id="ed-exp-pdf-layout-wrap" style="display:none;flex-direction:column;gap:4px" title="Layout do PDF com várias páginas: Normal (1 por folha), Brochura / livreto (sufixo _brochura, ordem de impressão para grampear no centro) ou 2 por folha (sufixo _2porfolha)">Layout do PDF (várias páginas):
+        <select id="ed-exp-pdf-layout" style="width:auto">
+          <option value="normal" selected>Normal (1 página por folha)</option>
+          <option value="booklet">Brochura (livreto)</option>
+          <option value="nup2">2 por folha</option>
+        </select>
+      </label>
+      <div id="ed-exp-preview-wrap" style="display:none;align-items:center;gap:6px" title="Abre a pré-visualização de impressão já com o layout, a prova e o DPI escolhidos aqui (digital ou impresso, normal/brochura/2 por folha, mesmas páginas, capa e sangria). Não exporta nada — é só para conferir antes de confirmar. O diálogo mantém os valores ao voltar.">
+        <button type="button" class="mini-btn" onclick="edOpenPrintPreviewFromExport()">🖨 Visualizar impressão (com este layout)</button>
+        <span class="ref-name">Abre a prévia com este layout — sem exportar.</span>
+      </div>
+      <label id="ed-exp-btpic-ver-wrap" style="display:none;flex-direction:column;gap:4px" title="Versão do .btpic: v2 guarda várias páginas com papel/DPI/sangria por página; v1 (legado) só guarda 1 página. Arquivo novo é sempre v2">Versão do arquivo .btpic:
+        <select id="ed-exp-btpic-ver" style="width:auto">
+          <option value="auto" selected>Automática (manter a atual; v1 pergunta)</option>
+          <option value="v2">v2 (recomendado — várias páginas)</option>
+          <option value="v1">v1 (legado, só 1 página)</option>
+        </select>
+      </label>
+      <label id="ed-exp-alt-optout-wrap" style="display:flex;align-items:flex-start;gap:6px" title="Opt-out: o PNG exportado sai sem o texto alternativo embutido (chunk iTXt Description). Não apaga a descrição do documento — o .btpic continua guardando.">
+        <input type="checkbox" id="ed-exp-alt-optout" onchange="edRefreshAltExportUi()">
+        <span>Não incluir descrições (texto alternativo) nesta exportação<br>
+        <span id="ed-exp-alt-optout-note" class="ref-name">Vale para o PNG (iTXt). Não apaga a descrição do documento: o .btpic continua guardando.</span></span>
+      </label>
+      <label id="ed-exp-alt-pdf-wrap" style="display:none;align-items:flex-start;gap:6px" title="PDF marcado: a descrição definida em cada página (Texto alternativo) vai no PDF como texto alternativo para leitor de tela, na ordem de leitura. Nada é gerado na exportação; página sem descrição sai sem alt inventado.">
+        <input type="checkbox" id="ed-exp-alt-pdf" onchange="edRefreshAltExportUi()">
+        <span>Incluir texto alternativo no PDF (PDF marcado)<br>
+        <span id="ed-exp-alt-pdf-note" class="ref-name"></span></span>
+      </label>
+      <div id="ed-exp-alt-warning" role="status" aria-live="polite" style="display:none;align-items:flex-start;gap:8px;padding:7px 9px;border:1px dashed var(--border);border-radius:7px;font-size:var(--fs-md);line-height:1.45">
+        <span id="ed-exp-alt-warning-text" style="flex:1"></span>
+        <button type="button" class="mini-btn" onclick="edDismissAltExportWarning(false)" aria-label="Ignorar este aviso agora">Ignorar</button>
+        <button type="button" class="mini-btn" onclick="edDismissAltExportWarning(true)">Não avisar de novo</button>
+      </div>
+      <div id="ed-exp-hint" class="ref-name" style="font-size:var(--fs-md);line-height:1.45"></div>
     </div>
     <div style="display:flex;gap:8px;justify-content:flex-end">
       <button type="button" class="mini-btn" onclick="document.getElementById('ed-export-modal').style.display='none'">Cancelar</button>
@@ -2196,11 +2472,82 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
   </div>
 </div>
 
+<!-- MODAL: TEXTO ALTERNATIVO DA PÁGINA (alt text, leitor de tela) -->
+<div id="ed-alt-text-modal" class="overlay" style="display:none;z-index:125" onclick="if (event.target === this) edCloseAltTextDialog()">
+  <div class="login-box" role="dialog" aria-modal="true" aria-labelledby="ed-alt-text-title" style="width:min(520px, 94vw);gap:10px;max-height:92vh;overflow-y:auto">
+    <div style="display:flex;justify-content:space-between;align-items:center">
+      <h3 id="ed-alt-text-title" style="margin:0;font-size:var(--fs-xl)">💬 Texto alternativo</h3>
+      <button type="button" class="mini-btn" aria-label="Fechar" onclick="edCloseAltTextDialog()">✕</button>
+    </div>
+    <p id="ed-alt-text-hint" class="ref-name" style="font-size:var(--fs-md);line-height:1.5;margin:0"></p>
+    <fieldset style="border:1px solid var(--border);border-radius:7px;padding:8px 10px;margin:0;display:flex;flex-direction:column;gap:6px">
+      <legend style="font-size:var(--fs-md);padding:0 4px">Descrever como</legend>
+      <label style="display:flex;align-items:center;gap:6px;font-size:var(--fs-md)"><input type="radio" name="ed-alt-mode" id="ed-alt-mode-page" value="page" checked onchange="edAltTextModeChanged()"> Página inteira</label>
+      <label style="display:flex;align-items:center;gap:6px;font-size:var(--fs-md)"><input type="radio" name="ed-alt-mode" id="ed-alt-mode-panels" value="panels" onchange="edAltTextModeChanged()"> Por quadro (na ordem de leitura)</label>
+      <span id="ed-alt-text-panels-note" class="ref-name" style="font-size:var(--fs-md);line-height:1.45"></span>
+    </fieldset>
+    <label id="ed-alt-text-page-wrap" for="ed-alt-text-input" style="font-size:var(--fs-md);display:flex;flex-direction:column;gap:4px">Descrição da página para leitor de tela:
+      <textarea id="ed-alt-text-input" rows="5" maxlength="20000" placeholder="Ex.: Quadro 1: a heroína abre a porta. Quadro 2: ela diz &quot;Quem está aí?&quot;" style="resize:vertical"></textarea>
+    </label>
+    <div id="ed-alt-text-panels" style="display:none;flex-direction:column;gap:8px"></div>
+    <div style="border:1px dashed var(--border);border-radius:7px;padding:8px 10px;display:flex;flex-direction:column;gap:6px">
+      <button type="button" class="mini-btn" id="ed-alt-ai-btn" onclick="edGenerateAltTextAi()" style="align-self:flex-start">✨ Gerar rascunho com IA</button>
+      <span class="ref-name" style="font-size:var(--fs-md);line-height:1.45">Usa os motores já configurados no Studio, só modelos que enxergam imagens (local/grátis primeiro). Só envia a imagem ao clicar: em provedor na nuvem, a imagem da página/quadro vai para aquele provedor e pode custar conforme a conta dele; Ollama local fica no seu PC. O resultado é um rascunho editável — nada é salvo sem você revisar e clicar em Salvar descrição.</span>
+      <span id="ed-alt-ai-status" role="status" aria-live="polite" style="font-size:var(--fs-md);line-height:1.45"></span>
+    </div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap">
+      <button type="button" class="mini-btn" onclick="edClearAltText()">Limpar</button>
+      <button type="button" class="mini-btn" onclick="edCloseAltTextDialog()">Cancelar</button>
+      <button type="button" class="mini-btn key-save" onclick="edSaveAltText()">💾 Salvar descrição</button>
+    </div>
+  </div>
+</div>
+
+<!-- VISUALIZAR IMPRESSÃO (tela cheia dentro do Studio): sempre aqui, sem nova guia nem nova janela -->
+<div id="ed-print-preview-overlay" style="display:none;position:fixed;inset:0;z-index:300;background:#0e1117;flex-direction:column">
+  <div style="display:flex;gap:8px;align-items:center;padding:8px 12px;background:var(--panel);border-bottom:1px solid var(--border)">
+    <strong>🖨 Visualizar impressão</strong>
+    <span class="ref-name">Pré-visualização só de leitura — feche para voltar ao editor, sem perder a página ativa.</span>
+    <button type="button" class="mini-btn" style="margin-left:auto" onclick="edClosePrintPreview()">✕ Fechar</button>
+  </div>
+  <iframe id="ed-print-preview-frame" style="flex:1;border:0;width:100%;background:#fff" title="Visualizar impressão"></iframe>
+</div>
+
+<!-- MODAL: MANUAL RÁPIDO — PAPEL, DPI, SANGRIA, MARCAÇÕES, MULTIPÁGINA E PDF -->
+<div id="ed-paper-manual-modal" class="overlay" style="display:none;z-index:120" onclick="if (event.target === this) this.style.display='none'">
+  <div class="login-box" role="dialog" style="width:min(560px, 94vw);gap:10px;max-height:88vh;overflow-y:auto">
+    <div style="display:flex;justify-content:space-between;align-items:center">
+      <h3 style="margin:0;font-size:var(--fs-xl)">📖 Manual — Papel, Sangria &amp; Multipágina</h3>
+      <button type="button" class="mini-btn" onclick="document.getElementById('ed-paper-manual-modal').style.display='none'">✕</button>
+    </div>
+    <p class="ref-name" style="font-size:var(--fs-md);line-height:1.5;margin:0">Resumo rápido das funções novas do Editor de Imagens. Manual completo (com diagramas e passo a passo): <code>docs/MANUAL_EDITOR_IMAGENS_PAPEL.md</code>.</p>
+    <details open style="background:var(--panel-alt);border:1px solid var(--border);border-radius:6px;padding:5px 8px">
+      <summary style="cursor:pointer;font-weight:600">📄 Papel &amp; DPI</summary>
+      <p style="font-size:var(--fs-md);line-height:1.5;margin:6px 0 0">O <b>mm é o mestre</b>: px = mm / 25,4 × DPI. Presets <b>A3</b> 297×420, <b>A4</b> 210×297, <b>A5</b> 148×210 e <b>Ofício</b> 216×330 mm. DPI padrão <b>150</b> (72 = rascunho, 300 = arte-final; personalizado 36–600). A linha abaixo dos seletores mostra o tamanho em px, ex.: A4 → 1240×1754 px @ 150 dpi.</p>
+    </details>
+    <details style="background:var(--panel-alt);border:1px solid var(--border);border-radius:6px;padding:5px 8px">
+      <summary style="cursor:pointer;font-weight:600">✂️ Sangria &amp; Marcações</summary>
+      <p style="font-size:var(--fs-md);line-height:1.5;margin:6px 0 0"><b>Sangria padrão 3 mm</b> (0–10 mm, passo 0,5): a tela vira papel + 2× sangria; estenda o fundo até a borda. <b>Marcações</b> mostram régua milimetrada (0 no corte), linha de corte, <b>Caixa de Desenho</b> (recuo 10 mm, área segura do texto) e <b>"Página X de Y"</b> (só miolo). É camada de referência: não sai na exportação final, só na prova.</p>
+    </details>
+    <details style="background:var(--panel-alt);border:1px solid var(--border);border-radius:6px;padding:5px 8px">
+      <summary style="cursor:pointer;font-weight:600">📑 Multipágina &amp; .btpic v2</summary>
+      <p style="font-size:var(--fs-md);line-height:1.5;margin:6px 0 0">Acima do palco, o <b>rótulo da página</b> mostra o que está na tela: <b>"Página 2"</b> na página única, <b>"Páginas 2 e 3"</b> com a dupla ligada ou com par marcado, <b>"Capa"</b>/<b>"Contracapa"</b> quando for o caso — atualiza ao trocar de página, ligar/desligar a Dupla, marcar/desmarcar dupla fixa, reordenar, duplicar ou apagar. Faixa embaixo do palco: na linha de cima, centralizados acima das miniaturas, <b>▾ Páginas</b>, <b>⧉ Dupla</b>, <b>⧉ Marcar como página dupla</b> (só com duas selecionadas) e <b>🖨 Visualizar impressão</b>; na linha de baixo, as miniaturas com <b>+ Página</b> (herda papel/DPI/sangria), <b>⧉ Duplicar</b>, <b>🗑 Apagar</b>, arraste para reordenar, <b>▾ Páginas</b> recolhe a faixa. <b>Marcar como dupla:</b> Ctrl+clique em duas miniaturas (ou clique na primeira e depois na segunda) e use <b>⧉ Marcar como página dupla</b> — o par vira um spread fixo gravado no .btpic v2; se a disposição impedir a impressão, a moldura fica vermelha com o motivo. Arquivo novo é sempre <b>v2</b>; v1 abre como legado e, ao salvar, pergunta se mantém v1 (só 1 página) ou atualiza para v2. Capa e contracapa ficam separadas do miolo, como no .btdoc.</p>
+    </details>
+    <details style="background:var(--panel-alt);border:1px solid var(--border);border-radius:6px;padding:5px 8px">
+      <summary style="cursor:pointer;font-weight:600">📕 PDF com brochura &amp; prova</summary>
+      <p style="font-size:var(--fs-md);line-height:1.5;margin:6px 0 0"><b>📦 Exportar / Salvar... → PDF</b>: Normal (1 por folha), <b>Brochura</b> (livreto, sufixo <code>_brochura</code>) ou <b>2 por folha</b> (sufixo <code>_2porfolha</code>). Marque <b>Incluir marcações (prova)</b> para conferir sangria e corte — sai com sufixo <code>_prova</code>. Modelos de HQ se adaptam ao papel com escala uniforme, sem distorção.</p>
+    </details>
+    <div style="display:flex;gap:8px;justify-content:flex-end">
+      <button type="button" class="mini-btn key-save" onclick="document.getElementById('ed-paper-manual-modal').style.display='none'">Entendi</button>
+    </div>
+  </div>
+</div>
+
 <!-- MODAL: IMPORTAR IMAGENS PARA A GALERIA -->
 <div id="gal-import-modal" class="overlay" style="display:none;z-index:120" onclick="if (event.target === this) this.style.display='none'">
   <div class="login-box" role="dialog" style="width:min(460px, 94vw);gap:10px">
     <div style="display:flex;justify-content:space-between;align-items:center">
-      <h3 style="margin:0;font-size:14px">📥 Importar Imagem para Galeria</h3>
+      <h3 style="margin:0;font-size:var(--fs-xl)">📥 Importar Imagem para Galeria</h3>
       <button type="button" class="mini-btn" onclick="document.getElementById('gal-import-modal').style.display='none'">✕</button>
     </div>
     <label class="mini-btn" style="cursor:pointer;text-align:center;padding:8px">
@@ -2210,11 +2557,11 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
     <div id="gal-imp-prev-wrap" style="display:none;flex-direction:column;align-items:center;gap:6px;padding:8px;border:1px solid var(--border);border-radius:8px;background:repeating-conic-gradient(#1c2028 0% 25%,#252a35 0% 50%) 50%/16px 16px">
       <img id="gal-imp-preview" alt="Pré-visualização" style="max-width:100%;max-height:220px;object-fit:contain;border-radius:4px">
     </div>
-    <div id="gal-imp-info" class="ref-name" style="font-size:11.5px">Selecione um arquivo para visualizar.</div>
-    <label style="font-size:12px;display:flex;flex-direction:column;gap:4px">Nome na galeria:
+    <div id="gal-imp-info" class="ref-name" style="font-size:var(--fs-md)">Selecione um arquivo para visualizar.</div>
+    <label style="font-size:var(--fs-md);display:flex;flex-direction:column;gap:4px">Nome na galeria:
       <input id="gal-imp-name" placeholder="minha_imagem">
     </label>
-    <label style="font-size:12px;display:flex;flex-direction:column;gap:4px">Vincular ao projeto / história:
+    <label style="font-size:var(--fs-md);display:flex;flex-direction:column;gap:4px">Vincular ao projeto / história:
       <select id="gal-imp-story"><option value="">(Sem projeto/história)</option></select>
     </label>
     <div style="display:flex;gap:8px;justify-content:flex-end">
@@ -2227,15 +2574,15 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
 <!-- MODAL: SALVAR NA GALERIA (nome, universo/história e sobrescrever/cópia) -->
 <div id="ed-save-overlay" class="overlay" style="display:none" onclick="if (event.target === this) edResolveSaveModal('cancel')">
   <div class="login-box" role="dialog" style="width:min(400px, 92vw)">
-    <h3 id="ed-save-title" style="margin:0;font-size:14px">💾 Salvar na Galeria</h3>
+    <h3 id="ed-save-title" style="margin:0;font-size:var(--fs-xl)">💾 Salvar na Galeria</h3>
     <div id="ed-save-msg" class="ref-name"></div>
-    <label id="ed-save-name-wrap" style="font-size:12px;display:flex;flex-direction:column;gap:3px">Nome do arquivo:
+    <label id="ed-save-name-wrap" style="font-size:var(--fs-md);display:flex;flex-direction:column;gap:3px">Nome do arquivo:
       <input id="ed-save-name" placeholder="pixelart">
     </label>
-    <label style="font-size:12px;display:flex;flex-direction:column;gap:3px">Universo / História (opcional):
+    <label style="font-size:var(--fs-md);display:flex;flex-direction:column;gap:3px">Universo / História (opcional):
       <select id="ed-save-story"><option value="">(Sem projeto/história)</option></select>
     </label>
-    <label id="ed-save-rem-wrap" style="font-size:12px;display:flex;gap:6px;align-items:center;cursor:pointer">
+    <label id="ed-save-rem-wrap" style="font-size:var(--fs-md);display:flex;gap:6px;align-items:center;cursor:pointer">
       <input id="ed-save-remember" type="checkbox"> Não perguntar novamente (configurável em Acesso)
     </label>
     <div style="display:flex;gap:6px;justify-content:flex-end;margin-top:4px">
@@ -2344,7 +2691,9 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
       <button class="mini-btn" onclick="document.getElementById('ed-comic-modal').style.display='none'">Fechar</button>
     </div>
     <div class="ref-name">Cada quadrinho do modelo será criado em uma camada separada (Quadrinho 1, 2, 3...), com moldura de recorte, opção de vazar ou ocultar borda.</div>
-    <label class="ed-chk" style="margin:6px 0"><input id="ed-comic-resize" type="checkbox" checked> Ajustar tamanho da tela para o tamanho da página do modelo</label>
+    <div id="ed-comic-preset-info" class="ref-name" style="font-size:var(--fs-md);line-height:1.45"></div>
+    <label class="ed-chk" style="margin:6px 0"><input id="ed-comic-resize" type="checkbox"> Ajustar tamanho da tela para o tamanho da página do modelo</label>
+    <label class="ed-chk" style="margin:6px 0" title="Ajusta a grade do modelo para caber dentro da Caixa de Desenho (área segura, recuo de 10 mm do corte), em vez de ocupar a página inteira. Só funciona com Marcações (Caixa de Desenho) ligadas; quadros com sangria continuam vazando até a borda da sangria."><input id="ed-comic-fit-safe" type="checkbox"> Ajustar modelo à Caixa de Desenho</label>
     <div id="ed-comic-grid" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:10px;max-height:55vh;overflow-y:auto;padding:4px"></div>
   </div>
 </div>
@@ -2355,7 +2704,7 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
     <div class="modal-head">
       <h2 id="ed-panel-gal-title">🖼 Escolher Imagem para o Quadrinho</h2>
       <div style="display:flex;gap:6px;align-items:center">
-        <label class="ed-chk" style="font-size:11.5px"><input id="ed-panel-gal-proj-only" type="checkbox" onchange="edRenderPanelGallery()"> Só do projeto</label>
+        <label class="ed-chk" style="font-size:var(--fs-md)"><input id="ed-panel-gal-proj-only" type="checkbox" onchange="edRenderPanelGallery()"> Só do projeto</label>
         <label class="mini-btn" style="cursor:pointer">📂 Do PC<input type="file" accept="image/*" style="display:none" onchange="edFillPanelFromFile(this)"></label>
         <button class="mini-btn" onclick="document.getElementById('ed-panel-gal-modal').style.display='none'">Fechar</button>
       </div>
@@ -2367,9 +2716,9 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
 <!-- MODAL: GERAR IMAGEM POR IA PARA O QUADRINHO -->
 <div id="ed-panel-ai-modal" class="overlay" style="display:none;z-index:115" onclick="if (event.target === this) this.style.display='none'">
   <div class="login-box" style="width:min(460px,94vw);gap:10px">
-    <h3 id="ed-panel-ai-title" style="margin:0;font-size:14px">✨ Gerar Imagem para o Quadrinho</h3>
+    <h3 id="ed-panel-ai-title" style="margin:0;font-size:var(--fs-xl)">✨ Gerar Imagem para o Quadrinho</h3>
     <textarea id="ed-panel-ai-prompt" rows="4" placeholder="Descreva a cena deste quadrinho (personagens do projeto serão considerados se citados)..."></textarea>
-    <div id="ed-panel-ai-msg" class="ref-name" style="font-size:11.5px"></div>
+    <div id="ed-panel-ai-msg" class="ref-name" style="font-size:var(--fs-md)"></div>
     <div style="display:flex;gap:8px;justify-content:flex-end">
       <button class="mini-btn" onclick="document.getElementById('ed-panel-ai-modal').style.display='none'">Cancelar</button>
       <button class="primary-btn" id="ed-panel-ai-go" onclick="edRunPanelAiFill()">✨ Gerar e Preencher</button>
@@ -2384,7 +2733,7 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
       <h2>✒️ Vetorização / Arte-Final (.SVG)</h2>
       <button class="mini-btn" onclick="document.getElementById('ed-vec-modal').style.display='none'">Fechar</button>
     </div>
-    <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;font-size:12px">
+    <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;font-size:var(--fs-md)">
       <label>Modo:
         <select id="ed-vec-mode" onchange="edToggleVecMode()">
           <option value="bw">Arte-Final P&amp;B (Potrace / Nativo)</option>
@@ -2402,7 +2751,7 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
       </label>
       <button class="mini-btn key-save" onclick="edRunVectorize()">🔄 Atualizar Prévia</button>
     </div>
-    <div id="ed-vec-info" class="ref-name" style="font-size:11.5px"></div>
+    <div id="ed-vec-info" class="ref-name" style="font-size:var(--fs-md)"></div>
     <div id="ed-vec-preview" style="background:#ffffff;border:1px solid var(--border);border-radius:6px;min-height:240px;max-height:52vh;overflow:auto;display:flex;align-items:center;justify-content:center;padding:8px"></div>
     <div style="display:flex;gap:8px;justify-content:flex-end">
       <button class="mini-btn" onclick="document.getElementById('ed-vec-modal').style.display='none'">Fechar</button>
@@ -2414,8 +2763,8 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
 <!-- MODAL: FECHAR PROJETO (VERIFICAR ALTERAÇÕES PENDENTES) -->
 <div id="proj-close-modal" class="overlay" style="display:none;z-index:125" onclick="if (event.target === this) this.style.display='none'">
   <div class="login-box" style="width:min(440px,94vw);gap:10px">
-    <h3 style="margin:0;font-size:15px">✖ Fechar Projeto</h3>
-    <div class="ref-name" style="font-size:12px">Existem alterações não salvas nos editores abaixo. Marque o que deseja salvar antes de voltar para a tela de Projetos:</div>
+    <h3 style="margin:0;font-size:var(--fs-xl)">✖ Fechar Projeto</h3>
+    <div class="ref-name" style="font-size:var(--fs-md)">Existem alterações não salvas nos editores abaixo. Marque o que deseja salvar antes de voltar para a tela de Projetos:</div>
     <div id="proj-close-list" style="display:flex;flex-direction:column;gap:6px;padding:6px 0"></div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end">
       <button class="mini-btn" onclick="document.getElementById('proj-close-modal').style.display='none'">Cancelar</button>
@@ -2452,9 +2801,9 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
         <p>Desenhe um modelo P&amp;B no Editor ou use <b>📰 Importar Quadrinhos</b> para criar camadas por quadro. Preencha via <b>IA</b>, <b>Galeria</b> ou <b>PC</b>, controle <b>Vazar / Ocultar moldura</b> e exporte em <b>.PSD</b> (com crop automático) ou <b>.PDF</b>.</p>
       </div>
       <div class="guide-card">
-        <svg viewBox="0 0 180 76" class="guide-svg"><rect x="20" y="10" width="56" height="56" rx="4" fill="#222733" stroke="#3c4657"/><rect x="32" y="22" width="10" height="10" fill="#4fc3f7"/><rect x="42" y="22" width="10" height="10" fill="#ffd54f"/><rect x="32" y="32" width="20" height="14" fill="#ef5350"/><path d="M90 38h24m-6-6 6 6-6 6" stroke="#ffc107" stroke-width="2.5" fill="none"/><rect x="122" y="14" width="44" height="48" rx="4" fill="#1e2430" stroke="#80cbc4"/><text x="144" y="42" text-anchor="middle" fill="#80cbc4" font-size="10" font-family="sans-serif">.SFF / ZIP</text></svg>
-        <h4>4. Pixel Art &amp; Jogos 2D</h4>
-        <p>Editor com camadas, formas, régua, <b>cor transparente instantânea</b> (Cor 1 / Cor 2), importação de arquivos <b>.SFF</b> do MUGEN e exportação de spritesheets para <b>Godot, RPG Maker e MUGEN</b>.</p>
+        <svg viewBox="0 0 180 76" class="guide-svg"><rect x="28" y="6" width="124" height="64" rx="4" fill="#ffffff" stroke="#8b9bb4"/><rect x="34" y="12" width="112" height="52" rx="2" fill="none" stroke="#ff00ff" stroke-width="1.5" stroke-dasharray="4 2"/><rect x="44" y="22" width="92" height="32" rx="2" fill="none" stroke="#29adff" stroke-width="1.5" stroke-dasharray="3 2"/><text x="90" y="66" text-anchor="middle" fill="#111" font-size="9" font-family="sans-serif">Página 1 de 4</text></svg>
+        <h4>5. Papel, Sangria &amp; Multipágina</h4>
+        <p>Escolha o <b>papel (A3/A4/A5/Ofício)</b> em mm e o <b>DPI (72/150/300)</b> na aba <b>🖼 Tela &amp; Visão</b>; ligue <b>Sangria (3 mm)</b> e <b>Marcações</b> (régua, corte, Caixa de Desenho) e trabalhe com <b>várias páginas</b> na faixa embaixo do palco. Exporte o <b>PDF em brochura</b> ou a <b>prova (_prova)</b> em <b>📦 Exportar / Salvar...</b>. Manual completo em <code>docs/MANUAL_EDITOR_IMAGENS_PAPEL.md</code> — ou pelo botão <b>📖 Manual Papel &amp; Impressão</b> dentro do Editor de Imagens.</p>
       </div>
     </div>
   </div>
@@ -2487,6 +2836,86 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
   </div>
 </div>
 
+
+<!-- MOCKUP: máscara VTuber pré-definida sobre o Rig 2D (patch v1.10.32) -->
+<div id="vtuber-overlay" class="overlay" style="display:none;z-index:130" role="dialog" aria-modal="true" aria-labelledby="vtuber-title">
+  <div class="modal-box vtuber-modal">
+    <div class="modal-head">
+      <h2 id="vtuber-title">🎭 Máscara VTuber <small>(mockup)</small></h2>
+      <button type="button" class="mini-btn" id="vtuber-close" aria-label="Fechar máscara VTuber">✕ Fechar</button>
+    </div>
+    <p class="ref-name">Protótipo sobre as camadas/partes e âncoras do <strong>Rig 2D</strong>. A prévia é transparente; o quadriculado é só fundo de conferência. Webcam é opcional, local e só liga na janela própria após clique. Gravar para a timeline ainda é caminho futuro.</p>
+    <div class="vtuber-layout">
+      <div class="vtuber-preview-wrap">
+        <canvas id="vtuber-canvas" width="640" height="640" role="img" aria-label="Prévia transparente da máscara VTuber"></canvas>
+        <div id="vtuber-track-badge" class="vtuber-badge">○ Modo simulado</div>
+      </div>
+      <div class="vtuber-controls">
+        <fieldset>
+          <legend>Simulação (sem webcam)</legend>
+          <div class="vtuber-sliders">
+            <label class="vtuber-slider"><span>Cabeça X <output data-vtuber-param-out="headX">0.00</output></span><input type="range" min="-100" max="100" value="0" data-vtuber-param="headX" aria-label="Cabeça X simulado"></label>
+            <label class="vtuber-slider"><span>Cabeça Y <output data-vtuber-param-out="headY">0.00</output></span><input type="range" min="-100" max="100" value="0" data-vtuber-param="headY" aria-label="Cabeça Y simulado"></label>
+            <label class="vtuber-slider"><span>Inclinação <output data-vtuber-param-out="roll">0.00</output></span><input type="range" min="-100" max="100" value="0" data-vtuber-param="roll" aria-label="Inclinação simulado"></label>
+            <label class="vtuber-slider"><span>Virar rosto <output data-vtuber-param-out="yaw">0.00</output></span><input type="range" min="-100" max="100" value="0" data-vtuber-param="yaw" aria-label="Virar rosto simulado"></label>
+            <label class="vtuber-slider"><span>Cima/baixo <output data-vtuber-param-out="pitch">0.00</output></span><input type="range" min="-100" max="100" value="0" data-vtuber-param="pitch" aria-label="Cima/baixo simulado"></label>
+            <label class="vtuber-slider"><span>Piscar esq. <output data-vtuber-param-out="blinkL">0.00</output></span><input type="range" min="0" max="100" value="0" data-vtuber-param="blinkL" aria-label="Piscar esq. simulado"></label>
+            <label class="vtuber-slider"><span>Piscar dir. <output data-vtuber-param-out="blinkR">0.00</output></span><input type="range" min="0" max="100" value="0" data-vtuber-param="blinkR" aria-label="Piscar dir. simulado"></label>
+            <label class="vtuber-slider"><span>Olhar X <output data-vtuber-param-out="gazeX">0.00</output></span><input type="range" min="-100" max="100" value="0" data-vtuber-param="gazeX" aria-label="Olhar X simulado"></label>
+            <label class="vtuber-slider"><span>Olhar Y <output data-vtuber-param-out="gazeY">0.00</output></span><input type="range" min="-100" max="100" value="0" data-vtuber-param="gazeY" aria-label="Olhar Y simulado"></label>
+            <label class="vtuber-slider"><span>Sobrancelhas <output data-vtuber-param-out="brow">0.00</output></span><input type="range" min="-100" max="100" value="0" data-vtuber-param="brow" aria-label="Sobrancelhas simulado"></label>
+            <label class="vtuber-slider"><span>Boca abrir <output data-vtuber-param-out="mouthOpen">0.00</output></span><input type="range" min="0" max="100" value="0" data-vtuber-param="mouthOpen" aria-label="Boca abrir simulado"></label>
+            <label class="vtuber-slider"><span>Sorriso <output data-vtuber-param-out="smile">0.00</output></span><input type="range" min="0" max="100" value="0" data-vtuber-param="smile" aria-label="Sorriso simulado"></label>
+          </div>
+          <div class="vtuber-actions">
+            <button type="button" class="mini-btn" id="vtuber-reset">Zerar simulação</button>
+            <button type="button" class="mini-btn" id="vtuber-calibrate" title="Usa a pose atual como neutro do rastreamento">Calibrar neutro</button>
+          </div>
+          <label class="vtuber-slider"><span>Sensibilidade</span><input id="vtuber-sensitivity" type="range" min="25" max="250" value="100" aria-label="Sensibilidade do rastreamento"></label>
+          <label class="vtuber-slider"><span>Suavização</span><input id="vtuber-smoothing" type="range" min="0" max="95" value="55" aria-label="Suavização do movimento"></label>
+          <label class="ed-chk"><input id="vtuber-mirror" type="checkbox" checked> Espelhar webcam</label>
+          <label class="ed-chk"><input id="vtuber-guides" type="checkbox"> Mostrar âncoras/partes</label>
+        </fieldset>
+        <fieldset>
+          <legend>Desenho sobre a máscara</legend>
+          <label>Parte
+            <select id="vtuber-part-select" aria-label="Parte da máscara para importar">
+              <option value="hairBack">Cabelo de trás</option>
+              <option value="face">Rosto / base</option>
+              <option value="eyeL">Olho esquerdo</option>
+              <option value="eyeR">Olho direito</option>
+              <option value="browL">Sobrancelha esquerda</option>
+              <option value="browR">Sobrancelha direita</option>
+              <option value="mouth">Boca</option>
+              <option value="hairFront">Cabelo da frente</option>
+              <option value="accessory">Acessório</option>
+            </select>
+          </label>
+          <div class="vtuber-actions">
+            <button type="button" class="mini-btn" id="vtuber-part-pick" title="Importar PNG/JPG/WebP transparente para a parte selecionada">📂 Imagem da parte</button><input id="vtuber-part-file" type="file" accept="image/png,image/jpeg,image/webp" style="display:none" aria-label="Arquivo de imagem da parte">
+            <button type="button" class="mini-btn" id="vtuber-single-pick" title="Uma imagem única é recortada pelas regiões pré-definidas">🖼 Imagem única</button><input id="vtuber-single-file" type="file" accept="image/png,image/jpeg,image/webp" style="display:none" aria-label="Arquivo de imagem única da máscara">
+            <button type="button" class="mini-btn" id="vtuber-example">Restaurar exemplo</button>
+          </div>
+          <div class="vtuber-actions">
+            <button type="button" class="mini-btn" id="vtuber-export" title="Salvar configuração e partes em .btmask v1">💾 Exportar .btmask</button>
+            <button type="button" class="mini-btn" id="vtuber-import-pick">📂 Importar .btmask</button><input id="vtuber-import-file" type="file" accept=".btmask,.json,application/json" style="display:none" aria-label="Arquivo .btmask para importar">
+          </div>
+        </fieldset>
+        <fieldset>
+          <legend>Live</legend>
+          <div class="vtuber-actions">
+            <button type="button" class="mini-btn key-save" id="vtuber-track-open" title="Abre janela isolada; nela você autoriza baixar o módulo MediaPipe e ligar a webcam">📷 Rastreamento por webcam</button>
+            <button type="button" class="mini-btn" id="vtuber-obs-open" title="Abre a página transparente para conferir e usar como Browser Source no OBS">🟩 Página OBS transparente</button>
+            <button type="button" class="mini-btn" disabled title="Caminho futuro: gravar parâmetros como keyframes da timeline">⏺ Gravar p/ timeline (futuro)</button>
+          </div>
+          <p class="ref-name">OBS Browser Source: <code>/vtuber-obs.html</code> no mesmo PC/localhost. Só parâmetros e a máscara sincronizam; frames da webcam nunca saem da janela de rastreamento.</p>
+        </fieldset>
+        <p id="vtuber-status" class="ref-name" role="status" aria-live="polite"></p>
+      </div>
+    </div>
+  </div>
+</div>
+
 <script src="/ui/progress.js"></script>
 <script src="/ui/mesh_tools.js"></script>
 <script src="/ui/guide_3d_models.js"></script>
@@ -2506,6 +2935,7 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
 <script src="/ui/project_ide.js"></script>
 <script src="/ui/project_transfer.js"></script>
 <script src="/ui/video_rig2d.js"></script>
+<script src="/ui/vtuber_mask.js"></script>
 <script src="/ui/video_morph.js"></script>
 <script src="/ui/video_studio.js"></script>
 <script src="/ui/model3d_studio.js"></script>
@@ -2514,3 +2944,4 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
 <script src="/ui/updater.js"></script>
 </body>
 </html>
+

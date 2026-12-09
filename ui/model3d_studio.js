@@ -2023,7 +2023,21 @@ return base;`,
       st.selectedJointId = 'chest';
     }
     renderJointsList();
-    window.m3dRunCode(labels[kind] || 'Modelo', { kind, segs: kind === 'sphere' ? 16 : kind === 'cube' ? 6 : kind === 'cylinder' ? 16 : null });
+    const errEl = $('m3d-code-err');
+    if (errEl) errEl.textContent = '';
+    const singleCreators = {
+      sphere: () => primSphere(0.95, 16),
+      cube: () => primCube(1.4, 6),
+      cylinder: () => primCylinder(0.7, 1.6, 16),
+      pyramid: () => primPyramid(0.85, 1.4, 4),
+      trapezoid: () => primTrapezoid(0.45, 0.85, 1.2, 4),
+      bust: () => primBust(),
+      hand: () => primHand(),
+      mannequin: () => primMannequin(),
+    };
+    const singleSegs = kind === 'sphere' ? 16 : kind === 'cube' ? 6 : kind === 'cylinder' ? 16 : null;
+    const res = (singleCreators[kind] || singleCreators.sphere)();
+    setMesh(res, true, labels[kind] || 'Modelo', { kind, segs: singleSegs });
     const oid = st.selectedObjIds[0] || null;
     st.joints.forEach(j => { j.objId = oid; });
     m3dRender();

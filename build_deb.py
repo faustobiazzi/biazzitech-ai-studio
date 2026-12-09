@@ -34,6 +34,13 @@ SKIP_PY = {"build_deb.py"}
 LAUNCHER = """#!/bin/sh
 # BiazziTech Studio: sobe o servidor do painel (se ainda não estiver rodando) e abre o navegador.
 # Opções: --port 9191  --no-browser
+# BIAZZITECH_RELEASE=1: o .deb é um artefato de release (não é dev rodando
+# do fonte), então o painel nasce em modo release — ver is_release_build()
+# em studio_server.py (patch v1.10.20: a ribbon expandida fica desativada
+# no release e a compacta é forçada). O .exe já é release por ser
+# congelado (sys.frozen); o .deb precisa desta variável porque roda
+# Python do fonte.
+export BIAZZITECH_RELEASE=1
 exec python3 /usr/lib/biazzitech-ai-studio/biazzitech_studio.py "$@"
 """
 

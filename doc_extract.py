@@ -16,6 +16,22 @@ import xml.etree.ElementTree as ET
 
 MAX_CHARS = 60_000  # por anexo (cerca de 15 mil tokens)
 
+# Versão lite do .exe: sem o pypdf, a leitura de PDF fica em modo básico.
+# Instalar o pypdf em runtime dentro do .exe não é viável (o usuário não
+# tem Python nem pip no PC): a saída é baixar a versão completa.
+RELEASES_URL = "https://github.com/faustobiazzi/biazzitech-ai-studio/releases"
+LITE_MSG = ("Sem o pypdf, a leitura de PDF fica em modo básico (versão lite do .exe). "
+            "Para a leitura completa de PDF, baixe a versão completa em " + RELEASES_URL + ".")
+
+
+def is_lite():
+    """True quando o pypdf não está instalado: o .exe (ou o Python) está em modo lite."""
+    try:
+        import pypdf  # noqa: F401
+        return False
+    except ImportError:
+        return True
+
 TEXT_EXT = (".txt", ".md", ".markdown", ".csv", ".json", ".gd", ".py", ".tscn", ".tres", ".html", ".xml", ".yml", ".yaml")
 
 
@@ -105,7 +121,7 @@ def _pdf(data):
         letters = sum(c.isalpha() for c in text)
         if letters < 40:
             raise ExtractError("Não consegui ler o texto deste PDF sem a biblioteca pypdf. "
-                               "Instale com: pip install pypdf (ou use .docx/.md/.txt).")
+                               "No Python, instale com: pip install pypdf (ou use .docx/.md/.txt). " + LITE_MSG)
         return text
 
 
@@ -130,6 +146,9 @@ def extract(name, data):
     if len(text) > MAX_CHARS:
         warn = f"Texto grande: usei os primeiros {MAX_CHARS:,} caracteres de {len(text):,}.".replace(",", ".")
         text = text[:MAX_CHARS]
+    # PDF lido em modo básico: avisa que é a versão lite e como pegar a completa.
+    if (low.endswith(".pdf") or data[:5] == b"%PDF-") and is_lite():
+        warn = (LITE_MSG + " " + warn) if warn else LITE_MSG
     return text, warn
 
 

@@ -139,6 +139,12 @@ def main():
     if not args.no_browser or first != url:
         threading.Thread(target=open_when_ready, args=(args.port, first), daemon=True).start()
     print(f"[BiazziTech] Painel em {url}  (feche esta janela para desligar)")
+    try:  # .exe lite (sem pypdf): avisa na primeira execução como pegar a versão completa
+        import doc_extract
+        if doc_extract.is_lite():
+            print("[BiazziTech] Versao lite (sem pypdf): PDF em modo basico. Versao completa: " + doc_extract.RELEASES_URL)
+    except Exception:
+        pass
     studio_server.run_proxy(args.port)
     return 0
 

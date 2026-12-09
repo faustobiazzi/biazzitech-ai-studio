@@ -276,5 +276,35 @@ class PdfFielTests(unittest.TestCase):
                     os.environ["BT_PDF_BROWSER"] = old
 
 
+class PaperSizeTests(unittest.TestCase):
+    def test_page_sizes_include_a3_and_oficio(self):
+        self.assertEqual(doc_editor.PAGE_SIZES["A4"], (595, 842))  # valores existentes intactos
+        self.assertEqual(doc_editor.PAGE_SIZES["A5"], (420, 595))
+        self.assertEqual(doc_editor.PAGE_SIZES["Letter"], (612, 792))
+        self.assertEqual(doc_editor.PAGE_SIZES["A3"], (842, 1191))
+        self.assertEqual(doc_editor.PAGE_SIZES["Oficio"], (612, 935))
+
+    def test_export_pdf_a3_and_oficio_mediabox(self):
+        for size, box in (("A3", b"/MediaBox [0 0 842 1191]"), ("Oficio", b"/MediaBox [0 0 612 935]")):
+            doc = {"page_size": size, "blocks": [{"type": "paragraph", "runs": [{"text": "x"}]}]}
+            pdf = doc_editor.export_pdf(doc)
+            self.assertIn(box, pdf)
+
+    def test_assemble_pdf_with_image_pages(self):
+        import zlib
+
+        rgb = zlib.compress(b"\xff\x00\x00" * 4)
+        pages = [["q 2 0 0 2 0 0 cm /Im1 Do Q"]]
+        pdf = doc_editor._assemble_pdf(pages, [(2, 2)], {"compress": "none"},
+                                       images={0: [("Im1", 2, 2, rgb)]})
+        self.assertTrue(pdf.startswith(b"%PDF-1.4"))
+        self.assertIn(b"/Subtype /Image", pdf)
+        self.assertIn(b"/MediaBox [0 0 2 2]", pdf)
+
+    def test_booklet_order_spot_checks(self):
+        self.assertEqual(doc_editor.booklet_order(1)[0], 4)
+        self.assertEqual(doc_editor.booklet_order(8), (8, [(8, 1), (2, 7), (6, 3), (4, 5)]))
+
+
 if __name__ == "__main__":
     unittest.main()

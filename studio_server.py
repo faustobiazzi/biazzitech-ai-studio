@@ -91,6 +91,14 @@ def _tk_file_dialog(kind, title, filetypes=None, timeout=120):
     Devolve o caminho escolhido ("" se o usuário cancelar). Levanta RuntimeError
     com mensagem clara (e o que fazer no lugar) se o diálogo não abrir.
     """
+    import os as _os
+    if _os.environ.get("BIAZZITECH_ANDROID") == "1":
+        # APK casca única: não há tkinter nem display; falhar rápido e claro
+        # em vez de pendurar o pedido num subprocesso que nunca abre.
+        raise RuntimeError(
+            "No aplicativo Android não há diálogo de arquivos do PC. "
+            "Use o botão de enviar/escolher arquivo da própria tela, "
+            "ou digite o caminho no campo.")
     import subprocess
     if kind == "folder":
         body = f"p = filedialog.askdirectory(title={title!r})"
@@ -261,6 +269,137 @@ POLLINATIONS_IMAGE_MAP = {
 
 load_env = router.load_env  # um só leitor de ~/.env
 
+# --- Mockup VTuber (v1.10.32): estado local em memória para OBS/rastreamento.
+# Só parâmetros numéricos e a configuração da máscara; frames de webcam nunca
+# chegam ao servidor. As rotas são restritas ao próprio PC (localhost).
+_VTUBER_STATE = {"source": "simulated", "params": {}, "config": None,
+                 "configRev": 0, "updatedAt": 0}
+_VTUBER_LOCK = threading.Lock()
+_VTUBER_PARAM_RANGES = {
+    "headX": (-1, 1), "headY": (-1, 1), "roll": (-1, 1), "yaw": (-1, 1),
+    "pitch": (-1, 1), "blinkL": (0, 1), "blinkR": (0, 1),
+    "gazeX": (-1, 1), "gazeY": (-1, 1), "brow": (-1, 1),
+    "mouthOpen": (0, 1), "smile": (0, 1),
+}
+_VTUBER_PART_IDS = {"hairBack", "face", "eyeL", "eyeR", "browL", "browR",
+                    "mouth", "hairFront", "accessory"}
+
+
+def _vtuber_sanitize_params(value):
+    out = {}
+    if not isinstance(value, dict):
+        return out
+    for key, (lo, hi) in _VTUBER_PARAM_RANGES.items():
+        try:
+            out[key] = max(lo, min(hi, float(value.get(key, 0))))
+        except (TypeError, ValueError):
+            out[key] = 0
+    return out
+
+
+def _vtuber_sanitize_config(value):
+    """Aceita só o formato .btmask v1 conhecido, com teto de tamanho."""
+    if not isinstance(value, dict):
+        return None
+    if value.get("format") != "biazzitech-mask" or value.get("version") != 1:
+        return None
+    try:
+        raw = json.dumps(value, ensure_ascii=False)
+    except (TypeError, ValueError):
+        return None
+    if len(raw) > 12 * 1024 * 1024:
+        return None
+    parts = {}
+    raw_parts = value.get("parts") if isinstance(value.get("parts"), dict) else {}
+    for part_id, part in raw_parts.items():
+        if part_id not in _VTUBER_PART_IDS or not isinstance(part, dict):
+            continue
+        data_url = part.get("dataUrl")
+        if not isinstance(data_url, str):
+            continue
+        if not re.match(r"^data:image/(png|jpeg|webp);base64,", data_url):
+            continue
+        if len(data_url) > 6 * 1024 * 1024:
+            continue
+        clean = {"dataUrl": data_url}
+        for key, lo, hi, default in (("w", 1, 4096, 1), ("h", 1, 4096, 1),
+                                     ("scale", 0.05, 4, 1),
+                                     ("offsetX", -640, 640, 0),
+                                     ("offsetY", -640, 640, 0),
+                                     ("rotOffset", -180, 180, 0)):
+            try:
+                clean[key] = max(lo, min(hi, float(part.get(key, default))))
+            except (TypeError, ValueError):
+                clean[key] = default
+        clean["flipH"] = bool(part.get("flipH"))
+        rect = part.get("sourceRect")
+        if isinstance(rect, list) and len(rect) == 4:
+            try:
+                vals = [max(0, min(1, float(v))) for v in rect]
+                vals[2] = min(vals[2], 1 - vals[0])
+                vals[3] = min(vals[3], 1 - vals[1])
+                if vals[2] > 0 and vals[3] > 0:
+                    clean["sourceRect"] = vals
+            except (TypeError, ValueError):
+                pass
+        parts[part_id] = clean
+    def _num(key, lo, hi, default):
+        try:
+            return max(lo, min(hi, float(value.get(key, default))))
+        except (TypeError, ValueError):
+            return default
+    return {
+        "format": "biazzitech-mask", "version": 1, "template": "vtuber-mask-v1",
+        "sensitivity": _num("sensitivity", 0.25, 2.5, 1),
+        "smoothing": _num("smoothing", 0, 0.95, 0.55),
+        "mirror": value.get("mirror") is not False,
+        "showGuides": bool(value.get("showGuides")),
+        "neutral": _vtuber_sanitize_params(value.get("neutral")),
+        "parts": parts,
+    }
+
+
+def _vtuber_obs_html():
+    return """<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BiazziTech VTuber - OBS</title>
+<style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent}
+#vtuber-obs-canvas{display:block;width:100vw;height:100vh;background:transparent}</style>
+</head><body data-vtuber-obs="1">
+<canvas id="vtuber-obs-canvas" width="720" height="720" aria-label="Máscara VTuber transparente"></canvas>
+<script src="/ui/video_rig2d.js"></script>
+<script src="/ui/vtuber_mask.js"></script>
+</body></html>""".encode("utf-8")
+
+
+def _vtuber_track_html():
+    return """<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BiazziTech VTuber - rastreamento local</title>
+<style>
+body{font-family:system-ui,sans-serif;margin:0;padding:18px;background:#111827;color:#e5e7eb}
+main{max-width:560px;margin:0 auto} video{width:100%;max-height:360px;background:#000;border-radius:10px;transform:scaleX(-1)}
+button{min-height:40px;padding:8px 14px;border-radius:8px;border:1px solid #4b5563;background:#1f2937;color:#fff;cursor:pointer}
+button:disabled{opacity:.45;cursor:not-allowed} .warn{border:1px solid #f59e0b;border-radius:10px;padding:12px}
+</style></head><body data-vtuber-track="1"><main>
+<h1>🎭 Rastreamento VTuber (mockup)</h1>
+<p class="warn"><strong>Módulo opcional externo:</strong> ao clicar em ligar, esta página baixa
+MediaPipe Face Landmarker (Apache-2.0) de cdn.jsdelivr.net e o modelo de
+storage.googleapis.com. A webcam só liga após esse clique; o processamento é local,
+em baixa resolução/FPS, e nenhum frame é enviado ou gravado. Saem daqui apenas
+parâmetros numéricos (cabeça, olhos e boca) para o Studio neste PC.</p>
+<video id="vtuber-track-video" autoplay muted playsinline aria-label="Prévia local da webcam"></video>
+<p><button id="vtuber-track-start" type="button">📷 Baixar módulo e ligar webcam</button>
+<button id="vtuber-track-stop" type="button" disabled>Desligar webcam</button></p>
+<p id="vtuber-track-status" role="status" aria-live="polite">Webcam desligada.</p>
+</main>
+<script src="/ui/video_rig2d.js"></script>
+<script src="/ui/vtuber_mask.js"></script>
+</body></html>""".encode("utf-8")
+
+
 UI_FILES = {"studio.css": "text/css; charset=utf-8", "studio.js": "application/javascript; charset=utf-8",
             "guide_3d_models.js": "application/javascript; charset=utf-8",
             "models/bust_anatomical.js": "application/javascript; charset=utf-8",
@@ -284,6 +423,7 @@ UI_FILES = {"studio.css": "text/css; charset=utf-8", "studio.js": "application/j
             "project_ide.js": "application/javascript; charset=utf-8",
             "project_transfer.js": "application/javascript; charset=utf-8",
             "video_rig2d.js": "application/javascript; charset=utf-8",
+            "vtuber_mask.js": "application/javascript; charset=utf-8",
             "video_morph.js": "application/javascript; charset=utf-8",
             "video_studio.js": "application/javascript; charset=utf-8",
             # app instalável (PWA): manifesto, service worker e ícones
@@ -315,8 +455,39 @@ def get_ui_file(rel):
     return None
 
 
+def is_release_build() -> bool:
+    """True quando o Studio está rodando como versão de release (1.11.0, patch v1.10.20).
+
+    Não existe nenhuma flag de release no código até aqui — o que distingue
+    um release de um dev é o artefato: o .exe publicado é congelado pelo
+    PyInstaller (``sys.frozen == True``, mesmo sinal já usado em
+    auto_update.py, biazzitech_studio.py e file_assoc.py) e o .deb é
+    lançado com ``BIAZZITECH_RELEASE=1`` (ver o LAUNCHER em build_deb.py).
+    A variável de ambiente ganha do frozen nos dois sentidos, para o
+    Fausto poder testar o comportamento de release rodando do fonte
+    (``BIAZZITECH_RELEASE=1``) ou, se precisar, forçar o de dev num .exe
+    (``BIAZZITECH_RELEASE=0``). Valores aceitos: 1/true/sim/yes/on e
+    0/false/não/no/off; qualquer outro valor cai no frozen.
+    """
+    env = (os.environ.get("BIAZZITECH_RELEASE") or "").strip().lower()
+    if env in ("1", "true", "sim", "yes", "on"):
+        return True
+    if env in ("0", "false", "nao", "não", "no", "off"):
+        return False
+    return bool(getattr(sys, "frozen", False))
+
+
 def get_ui_html() -> bytes:
-    return get_ui_file("studio_ui.html") or b"<h1>studio_ui.html nao encontrado</h1>"
+    html = get_ui_file("studio_ui.html") or b"<h1>studio_ui.html nao encontrado</h1>"
+    # O painel precisa saber se é release antes de qualquer JS rodar: o
+    # modo expandido da ribbon é desativado no release (patch v1.10.20) e
+    # o JS lê window.BT_RELEASE na carga (ver btIsReleaseBuild em
+    # ui/studio.js). Sem a injeção (ex.: HTML aberto por outro servidor),
+    # window.BT_RELEASE fica undefined e o JS trata como dev.
+    flag = b"<script>window.BT_RELEASE = %s;</script>\n" % (b"true" if is_release_build() else b"false")
+    if b"</head>" in html:
+        return html.replace(b"</head>", flag + b"</head>", 1)
+    return flag + html
 
 
 def get_output_images_dir() -> str:
@@ -1595,6 +1766,8 @@ class StudioHandler(BaseHTTPRequestHandler):
         limite. Fora daqui: login/logout (anti-brute-force próprio),
         /healthz e arquivos estáticos.
         """
+        if parsed_path == "/api/vtuber/state" and self._is_local():
+            return False
         if not (parsed_path.startswith("/api/") or parsed_path.startswith("/v1/")):
             return False
         if parsed_path in ("/api/auth/login", "/api/auth/logout"):
@@ -1712,11 +1885,34 @@ class StudioHandler(BaseHTTPRequestHandler):
            "media-src 'self' data: blob:; object-src 'none'; base-uri 'self'; form-action 'self'; "
            "frame-ancestors 'self' http://localhost:* http://127.0.0.1:*; worker-src 'self'")
 
-    def _security_headers(self):
+    # Exceção mínima e isolada: só /vtuber-track.html pode baixar o módulo
+    # opcional MediaPipe (CDN/modelo) após clique explícito do usuário.
+    VTUBER_TRACK_CSP = (
+        "default-src 'self'; "
+        "script-src 'self' 'wasm-unsafe-eval' https://cdn.jsdelivr.net; "
+        "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+        "font-src 'self' data:; "
+        "connect-src 'self' https://cdn.jsdelivr.net https://storage.googleapis.com; "
+        "media-src 'self' data: blob:; object-src 'none'; base-uri 'self'; "
+        "form-action 'self'; frame-ancestors 'self'; worker-src 'self' blob: https://cdn.jsdelivr.net")
+
+    def _security_headers(self, csp=None):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Frame-Options", "SAMEORIGIN")
-        self.send_header("Content-Security-Policy", self.CSP)
+        self.send_header("Content-Security-Policy", csp or self.CSP)
+
+    def _send_vtuber_page(self, html, csp=None):
+        if not self._is_local():
+            self._send_json(403, {"ok": False, "error": "Mockup VTuber disponível apenas neste PC (localhost)."})
+            return
+        self.send_response(200)
+        self._security_headers(csp)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(html)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(html)
 
     def _is_https(self) -> bool:
         return bool(getattr(self.server, "is_https", False))
@@ -1836,6 +2032,34 @@ class StudioHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(html)))
             self.end_headers()
             self.wfile.write(html)
+            return
+
+        if parsed_path == "/vtuber-obs.html":
+            self._send_vtuber_page(_vtuber_obs_html())
+            return
+
+        if parsed_path == "/vtuber-track.html":
+            self._send_vtuber_page(_vtuber_track_html(), self.VTUBER_TRACK_CSP)
+            return
+
+        if parsed_path == "/api/vtuber/state":
+            if not self._is_local():
+                self._send_json(403, {"ok": False, "error": "Estado VTuber disponível apenas neste PC (localhost)."})
+                return
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            with _VTUBER_LOCK:
+                snapshot = dict(_VTUBER_STATE)
+            if query.get("paramsOnly") == ["1"]:
+                snapshot["config"] = None
+            else:
+                try:
+                    known_rev = int((query.get("configRev") or ["-1"])[0])
+                except (TypeError, ValueError):
+                    known_rev = -1
+                if known_rev == snapshot.get("configRev"):
+                    # OBS faz polling frequente: não reenvia imagens da máscara.
+                    snapshot["config"] = None
+            self._send_json(200, dict(snapshot, ok=True))
             return
 
         if parsed_path.startswith("/ui/models/"):
@@ -2158,7 +2382,17 @@ class StudioHandler(BaseHTTPRequestHandler):
         if parsed_path == "/api/comic/layouts":
             if not self._guard("imagens"):
                 return
-            self._send_json(200, comic_layouts.layouts())
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            paper = (qs.get("paper") or [None])[0]
+            if paper is None and "dpi" not in qs and "bleed_mm" not in qs:
+                self._send_json(200, comic_layouts.layouts())
+                return
+            try:
+                dpi = int((qs.get("dpi") or ["300"])[0])
+                bleed_mm = float((qs.get("bleed_mm") or ["0"])[0])
+                self._send_json(200, comic_layouts.layouts(paper=paper or "A4", dpi=dpi, bleed_mm=bleed_mm))
+            except (ValueError, KeyError, comic_layouts.LayoutError) as e:
+                self._send_json(400, {"ok": False, "message": f"Parâmetros de layout inválidos: {e}"})
             return
 
         if parsed_path == "/api/lore/universes":
@@ -2394,6 +2628,35 @@ class StudioHandler(BaseHTTPRequestHandler):
         # Nenhum POST aceito de outros sites (protege suas chaves e configurações de páginas maliciosas)
         if not self._origin_ok():
             self._send_json(403, {"ok": False, "error": "Origem não permitida", "message": "Origem não permitida"})
+            return
+
+        if parsed_path == "/api/vtuber/state":
+            if not self._is_local():
+                self._send_json(403, {"ok": False, "error": "Estado VTuber disponível apenas neste PC (localhost)."})
+                return
+            if len(body) > 12 * 1024 * 1024:
+                self._send_json(413, {"ok": False, "error": "Estado VTuber grande demais."})
+                return
+            try:
+                req = json.loads(body.decode("utf-8") or "{}")
+            except Exception:
+                req = {}
+            if not isinstance(req, dict):
+                req = {}
+            with _VTUBER_LOCK:
+                if req.get("source") in ("simulated", "tracking"):
+                    _VTUBER_STATE["source"] = req["source"]
+                if "params" in req:
+                    _VTUBER_STATE["params"] = _vtuber_sanitize_params(req.get("params"))
+                if "config" in req:
+                    cfg = _vtuber_sanitize_config(req.get("config"))
+                    if cfg is not None and cfg != _VTUBER_STATE.get("config"):
+                        _VTUBER_STATE["config"] = cfg
+                        _VTUBER_STATE["configRev"] = int(
+                            _VTUBER_STATE.get("configRev") or 0) + 1
+                _VTUBER_STATE["updatedAt"] = int(time.time() * 1000)
+                snapshot = dict(_VTUBER_STATE)
+            self._send_json(200, {"ok": True, "updatedAt": snapshot["updatedAt"]})
             return
 
         if parsed_path in ("/api/auth/login", "/api/auth/logout"):
@@ -2674,6 +2937,56 @@ class StudioHandler(BaseHTTPRequestHandler):
             self._send_json(200, {"ok": True, "kind": "panels", **plan})
             return
 
+        if parsed_path == "/api/editor/alt-text-ai":
+            # Rascunho de texto alternativo por IA (Editor de Imagens).
+            # Só chega aqui por clique explícito no botão do diálogo;
+            # IA desabilitada no Studio (bt_ai_disabled, enviado pelo
+            # cliente que leu o interruptor) = nenhuma chamada.
+            if not self._guard("imagens", check_origin=True):
+                return
+            req = self._read_json(body)
+            if req.get("ai_disabled"):
+                self._send_json(403, {"ok": False, "message": "Recursos de IA desativados nas Configurações do Studio — a autogeração fica desabilitada. A descrição manual continua funcionando."})
+                return
+            mode = (req.get("mode") or "page").strip().lower()
+            if mode not in ("page", "panels"):
+                self._send_json(400, {"ok": False, "message": "Modo inválido (page ou panels)."})
+                return
+            direction = (req.get("direction") or "ocidental").strip().lower()
+            if direction not in ("ocidental", "manga"):
+                self._send_json(400, {"ok": False, "message": "Direção de leitura inválida."})
+                return
+            images = req.get("images") or []
+            if (not isinstance(images, list) or not images or len(images) > 16
+                    or any(not isinstance(u, str)
+                           or not u.startswith(("data:image/png;base64,",
+                                                "data:image/jpeg;base64,",
+                                                "data:image/webp;base64,"))
+                           or len(u) > 4 * 1024 * 1024 for u in images)
+                    or sum(len(u) for u in images) > 24 * 1024 * 1024):
+                self._send_json(400, {"ok": False, "message": "Imagens inválidas ou grandes demais para o rascunho."})
+                return
+            try:
+                panel_count = int(req.get("panel_count") or 0)
+            except (TypeError, ValueError):
+                panel_count = 0
+            if mode == "panels" and (panel_count < 1 or panel_count > 16
+                                     or len(images) != panel_count):
+                self._send_json(400, {"ok": False, "message": "Para descrever por quadro, envie uma imagem por quadro (1 a 16 quadros)."})
+                return
+            if mode == "page" and len(images) != 1:
+                self._send_json(400, {"ok": False, "message": "Para descrever a página inteira, envie uma imagem da página."})
+                return
+            try:
+                out = prompt_assist.describe_alt_text(
+                    images, mode=mode, direction=direction,
+                    panel_count=panel_count)
+            except prompt_assist.AssistError as e:
+                self._send_json(502, {"ok": False, "message": str(e)})
+                return
+            self._send_json(200, {"ok": True, **out})
+            return
+
         if parsed_path == "/api/comic/layouts":
             if not self._guard("imagens"):
                 return
@@ -2865,7 +3178,25 @@ class StudioHandler(BaseHTTPRequestHandler):
                 w = int(req.get("width") or 1)
                 h = int(req.get("height") or 1)
                 merged_rgba = base64.b64decode(req.get("merged_rgba_b64") or "")
-                pdf_bytes = psd_export.export_image_pdf(w, h, merged_rgba)
+                # O editor envia paper/dpi/paper_mm: com paper, a MediaBox sai em
+                # pontos a partir de mm (A4=595x842); sem paper, comportamento
+                # legado (px como pontos) é preservado por export_image_pdf.
+                paper = req.get("paper") or None
+                try:
+                    dpi = int(req.get("dpi") or 150)
+                except (TypeError, ValueError):
+                    dpi = 150
+                # PDF marcado (v1.10.29): só com include_alt_text e sem o
+                # opt-out geral das descrições; a descrição é a definida
+                # pelo autor na página (alt_text/alt_panels enviados).
+                alt_text = None
+                title = None
+                if req.get("include_alt_text") and not req.get("alt_opt_out"):
+                    alt_text = psd_export._compose_page_alt(req) or None
+                    title = str(req.get("name") or "").strip() or None
+                pdf_bytes = psd_export.export_image_pdf(
+                    w, h, merged_rgba, paper=paper, dpi=dpi,
+                    alt_text=alt_text, title=title)
                 fname = re.sub(r"[^\w.-]", "_", os.path.splitext(req.get("name") or "pagina")[0]) + ".pdf"
                 self.send_response(200)
                 self._security_headers()
@@ -2874,6 +3205,68 @@ class StudioHandler(BaseHTTPRequestHandler):
                 self.send_header("Content-Length", str(len(pdf_bytes)))
                 self.end_headers()
                 self.wfile.write(pdf_bytes)
+            except Exception as e:
+                self._send_json(400, {"ok": False, "message": f"Falha ao exportar .pdf: {e}"})
+            return
+
+        if parsed_path == "/api/image/export-pdf":
+            # PDF multi-página a partir de páginas-imagem (via simples offline).
+            # /api/editor/export-pdf continua existindo para página única.
+            if not self._guard("imagens"):
+                return
+            req = self._read_json(body)
+            try:
+                opts = req.get("options") if isinstance(req.get("options"), dict) else {}
+                if opts.get("faithful") or req.get("faithful"):
+                    # Via fiel (navegador) não implementada nesta rota: contrato 501 com hint,
+                    # como /api/doc/export-pdf-fiel faz quando não há navegador.
+                    info = doc_editor.pdf_browser_info()
+                    hint = info.get("hint") if not info.get("ok") else (
+                        "A exportação fiel de imagens via navegador ainda não está implementada; "
+                        "use a via simples offline (sem 'faithful').")
+                    self._send_json(501, {"ok": False, "missing_browser": not info.get("ok"), "message": hint})
+                    return
+                pages = req.get("pages") or []
+                if not pages and (req.get("png_b64") or req.get("merged_rgba_b64")):
+                    pages = [req]  # compat: payload de página única
+                if not isinstance(pages, list) or not pages:
+                    self._send_json(400, {"ok": False, "message": "Envie 'pages' com ao menos 1 página."})
+                    return
+                if len(pages) > 200:
+                    self._send_json(400, {"ok": False, "message": "Máximo de 200 páginas por exportação."})
+                    return
+
+                def _norm(pg):
+                    pg = dict(pg) if isinstance(pg, dict) else {}
+                    if pg.get("merged_rgba_b64") and not pg.get("rgba_b64"):
+                        pg["rgba_b64"] = pg["merged_rgba_b64"]
+                    return pg
+
+                pages = [_norm(p) for p in pages]
+                covers = opts.get("covers") if isinstance(opts.get("covers"), dict) else {}
+                if covers:
+                    opts = dict(opts, covers={k: _norm(v) for k, v in covers.items() if isinstance(v, dict)})
+                # PDF marcado (v1.10.29): include_alt_text/alt_opt_out e o
+                # título vêm nas options (ou no corpo, por compatibilidade);
+                # as descrições vão em cada página (alt_text/alt_panels).
+                opts = dict(opts)
+                for key in ("include_alt_text", "alt_opt_out", "reading_direction"):
+                    if key not in opts and key in req:
+                        opts[key] = req.get(key)
+                if not opts.get("name") and req.get("name"):
+                    opts["name"] = req.get("name")
+                pdf_bytes = psd_export.export_image_booklet(pages, opts)
+                suffix = {"booklet": "_brochura", "nup2": "_2porfolha"}.get(str(opts.get("layout") or ""), "")
+                fname = re.sub(r"[^\w.-]", "_", os.path.splitext(req.get("name") or opts.get("name") or "paginas")[0]) + suffix + ".pdf"
+                self.send_response(200)
+                self._security_headers()
+                self.send_header("Content-Type", "application/pdf")
+                self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
+                self.send_header("Content-Length", str(len(pdf_bytes)))
+                self.end_headers()
+                self.wfile.write(pdf_bytes)
+            except (ValueError, KeyError) as e:
+                self._send_json(400, {"ok": False, "message": f"Falha ao exportar .pdf: {e}"})
             except Exception as e:
                 self._send_json(400, {"ok": False, "message": f"Falha ao exportar .pdf: {e}"})
             return
@@ -4562,3 +4955,4 @@ def run_proxy(port: int = None):
 if __name__ == "__main__":
     cli_port = int(sys.argv[1]) if len(sys.argv) > 1 and sys.argv[1].isdigit() else None
     run_proxy(cli_port)
+

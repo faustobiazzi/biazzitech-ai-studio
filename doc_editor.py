@@ -52,7 +52,47 @@ PAGE_SIZES = {
     "A4": (595, 842),      # pontos (72 dpi): 210x297mm
     "A5": (420, 595),      # 148x210mm
     "Letter": (612, 792),  # 8.5x11in
+    "A3": (842, 1191),     # pontos (72 dpi): 297x420mm
+    "Oficio": (612, 935),  # pontos (72 dpi): 216x330mm
 }
+
+# ---------------------------------------------------------------- Presets de papel (mm é o mestre; px = mm/25.4 x DPI)
+# Retrato, em milímetros. Sem offset: a origem é o corte (trim).
+PAPER_PRESETS = {
+    "A3": (297, 420),
+    "A4": (210, 297),
+    "A5": (148, 210),
+    "Oficio": (216, 330),
+}
+DPI_OPTIONS = (72, 150, 300)
+WORK_DPI_DEFAULT = 150
+BLEED_MM_DEFAULT = 3
+BLEED_MM_OPTIONS = (3, 5)
+# Teto de canvas do editor de imagens (px, no maior lado).
+CANVAS_MAX_PX = 4096
+# Caixa de Desenho: recuo do texto/balões a partir da linha de corte.
+SAFE_MARGIN_MM = 10
+# Área de numeração ("Página X de Y", só o miolo): ~30x10 mm, base 5 mm acima do corte inferior.
+NUMBERING_W_MM = 30
+NUMBERING_H_MM = 10
+NUMBERING_BOTTOM_MM = 5
+
+
+def mm_to_px(mm, dpi):
+    """mm -> px inteiros (round(mm / 25.4 * dpi))."""
+    return int(round(float(mm) / 25.4 * float(dpi)))
+
+
+def paper_px(paper, dpi):
+    """(largura, altura) em px de um preset de papel em retrato."""
+    w_mm, h_mm = PAPER_PRESETS[paper]
+    return mm_to_px(w_mm, dpi), mm_to_px(h_mm, dpi)
+
+
+def paper_points(paper):
+    """(largura, altura) em pontos (72 dpi) de um preset de papel em retrato."""
+    w_mm, h_mm = PAPER_PRESETS[paper]
+    return mm_to_px(w_mm, 72), mm_to_px(h_mm, 72)
 
 
 def sidecar_notes_path(doc_path):
@@ -1335,18 +1375,25 @@ def parse_page_range(spec, n):
     return out or list(range(n))
 
 
-def booklet_order(n):
+def booklet_order(n, direction="ocidental"):
     """Ordem de imposição para brochura grampeada no centro.
 
     Completa com páginas em branco até múltiplo de 4 e devolve (total, lados), onde cada lado é
     (esquerda, direita) com páginas 1-based; número > n = página em branco.
     Folha k (0-based): frente = (N-2k, 2k+1), verso = (2k+2, N-2k-1).
+    direction="manga": cada lado é espelhado (esquerda <-> direita) — o
+    livreto é dobrado ao contrário (leitura da direita para a esquerda);
+    a capa/contracapa continuam nas pontas, na ordem de leitura.
+    Espelho em reading_direction.booklet_sides() e em ui/pixel_editor.js
+    (bookletOrder).
     """
     total = max(4, (n + 3) // 4 * 4)
     sides = []
     for k in range(total // 4):
         sides.append((total - 2 * k, 2 * k + 1))
         sides.append((2 * k + 2, total - 2 * k - 1))
+    if str(direction or "").strip().lower() == "manga":
+        sides = [(r, l) for (l, r) in sides]
     return total, sides
 
 
@@ -1362,7 +1409,24 @@ def _pdf_text(s):
     return "<FEFF" + str(s or "").encode("utf-16-be").hex().upper() + ">"
 
 
-def _assemble_pdf(pages, page_dims, opts, heading_marks=()):
+def _assemble_pdf(pages, page_dims, opts, heading_marks=(), images=None):
+    """Monta o PDF a partir das listas de comandos por página.
+
+    images (opcional): {índice da página lógica: [(nome, w_px, h_px, rgb_flate)]} — cada
+    entrada vira um XObject /Image embutido, disponível como /Nome no /Resources da
+    página (layout normal) e da Form XObject (booklet/nup2). É como as páginas-imagem
+    (psd_export.export_image_booklet) reutilizam esta montagem.
+
+    PDF marcado (opcional, patch v1.10.29): opts["tagged_alt_texts"] =
+    {índice da página lógica: descrição do autor} (ou lista alinhada às
+    páginas) liga a estrutura de tags — cada página lógica descrita vira
+    um elemento /Figure com /Alt, ligado por marked content (MCID) ao
+    desenho na folha do PDF (na brochura/2-por-folha, ao /P<i> Do da
+    folha; a ordem de leitura da árvore é opts["tagged_alt_order"] ou a
+    ordem das páginas, não a ordem de imposição). Página sem descrição
+    sai como /Artifact (sem alt inventado). Sem tagged_alt_texts (ou só
+    com descrições vazias), o PDF sai como antes, sem tag nenhuma.
+    """
     level = {"none": None, "fast": 1, "max": 9}.get(str(opts.get("compress") or "fast"), 6)
     gray = bool(opts.get("grayscale"))
     layout = str(opts.get("layout") or "normal")
@@ -1391,6 +1455,78 @@ def _assemble_pdf(pages, page_dims, opts, heading_marks=()):
             s = _pdf_gray(s)
         return s.encode("cp1252", "replace")
 
+    # ---- PDF marcado: descrições do autor por página lógica ----
+    _tagged_raw = opts.get("tagged_alt_texts")
+    tagged_alts = {}
+    if isinstance(_tagged_raw, dict):
+        _tagged_items = _tagged_raw.items()
+    elif isinstance(_tagged_raw, (list, tuple)):
+        _tagged_items = enumerate(_tagged_raw)
+    else:
+        _tagged_items = ()
+    for _k, _v in _tagged_items:
+        try:
+            _idx = int(_k)
+        except (TypeError, ValueError):
+            continue
+        _alt = str(_v or "").strip()
+        if _alt and 0 <= _idx < len(pages):
+            tagged_alts[_idx] = _alt[:20000]
+    tagged = bool(tagged_alts)
+    _alt_order_raw = opts.get("tagged_alt_order")
+    alt_order_pos = {}
+    if isinstance(_alt_order_raw, (list, tuple)):
+        for _pos, _k in enumerate(_alt_order_raw):
+            try:
+                alt_order_pos.setdefault(int(_k), _pos)
+            except (TypeError, ValueError):
+                continue
+    figures = []          # [{logical, page_id, mcid, alt, seq}] na ordem de desenho
+    struct_parent_keys = {}  # page_id -> chave do ParentTree (StructParents)
+
+    def mark_draw(logical_idx, draw_cmd, mcid):
+        """Envolve o desenho de uma página lógica em marked content.
+
+        Com descrição: /Figure <</MCID n>> BDC ... EMC e registra o
+        Figure (page_id preenchido quando a folha é criada). Sem
+        descrição: /Artifact — o leitor de tela pula, nada é inventado.
+        """
+        alt = tagged_alts.get(logical_idx)
+        if not alt:
+            return f"/Artifact BMC\n{draw_cmd}\nEMC", None
+        fig = {"logical": logical_idx, "page_id": None, "mcid": mcid,
+               "alt": alt, "seq": len(figures)}
+        figures.append(fig)
+        return f"/Figure <</MCID {mcid}>> BDC\n{draw_cmd}\nEMC", fig
+
+    def struct_parents_extra(page_id, page_figures):
+        """'/StructParents k /Tabs /S' para a folha, ou '' sem Figure nela."""
+        if not page_figures:
+            return ""
+        key = len(struct_parent_keys)
+        struct_parent_keys[page_id] = key
+        for fig in page_figures:
+            fig["page_id"] = page_id
+        return f" /StructParents {key} /Tabs /S"
+
+    # XObjects /Image embutidos (páginas-imagem): criados sob demanda, um por (página, nome).
+    _img_objs = {}
+
+    def image_resources(idx):
+        if not images or idx not in images:
+            return ""
+        parts = []
+        for name, iw, ih, comp in images[idx]:
+            key = (idx, name)
+            if key not in _img_objs:
+                oid = new_id()
+                put(oid, (f"<< /Type /XObject /Subtype /Image /Width {iw} /Height {ih} "
+                          f"/ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode "
+                          f"/Length {len(comp)} >> stream\n").encode("ascii") + comp + b"\nendstream")
+                _img_objs[key] = oid
+            parts.append(f"/{name} {_img_objs[key]} 0 R")
+        return " /XObject << " + " ".join(parts) + " >>" if parts else ""
+
     page_ids = []
     logical_to_page = {}
     if layout in ("booklet", "nup2"):
@@ -1412,44 +1548,93 @@ def _assemble_pdf(pages, page_dims, opts, heading_marks=()):
                 continue
             w, h = page_dims[i]
             oid = new_id()
-            stream(oid, content(i), f" /Type /XObject /Subtype /Form /BBox [0 0 {w} {h}] /Resources << {fonts} >>")
+            stream(oid, content(i), f" /Type /XObject /Subtype /Form /BBox [0 0 {w} {h}] /Resources << {fonts}{image_resources(i)} >>")
             xobj[i] = oid
         n = len(order)
         if layout == "booklet":
-            _, sides = booklet_order(n)
+            _, sides = booklet_order(n, opts.get("reading_direction") or "ocidental")
+        elif layout == "nup2" and opts.get("nup2_sides"):
+            # Folhas 2-por-folha com as duplas fixas marcadas (psd_export
+            # calcula em _nup2_sides a partir de options["spreads"]): cada
+            # par marcado é uma folha, mesmo com paridade inválida; None é
+            # o lado vazio de uma página sozinha. Lados inválidos (fora de
+            # 1..n, repetidos) são ignorados e as páginas que sobram viram
+            # folhas consecutivas — nunca quebram a exportação.
+            sides = []
+            _seen = set()
+            for _l, _r in opts.get("nup2_sides") or []:
+                try:
+                    _l = int(_l) if _l is not None else None
+                    _r = int(_r) if _r is not None else None
+                except (TypeError, ValueError):
+                    continue
+                if _l is not None and not (1 <= _l <= n and _l not in _seen):
+                    continue
+                if _r is not None and not (1 <= _r <= n and _r not in _seen):
+                    continue
+                if _l is None and _r is None:
+                    continue
+                if _l is not None:
+                    _seen.add(_l)
+                if _r is not None:
+                    _seen.add(_r)
+                sides.append((_l, _r))
+            _missing = [k + 1 for k in range(n) if (k + 1) not in _seen]
+            for k in range(0, len(_missing), 2):
+                sides.append((_missing[k], _missing[k + 1] if k + 1 < len(_missing) else None))
+            if not sides:
+                sides = [(k + 1, k + 2) for k in range(0, n, 2)]
         else:
             sides = [(k + 1, k + 2) for k in range(0, n, 2)]
         half = (sw - gutter) / 2
         for left, right in sides:
             cmds, res = [], []
+            sheet_figures, mcid = [], 0
             for slot, pos in ((0, left), (1, right)):
-                if pos > n:
-                    continue  # página em branco
+                if not pos or pos > n:
+                    continue  # página em branco (lado vazio ou além do fim)
                 i = order[pos - 1]
                 w, h = page_dims[i]
                 s = min(half / w, sh / h)
                 dw, dh = w * s, h * s
                 x = (half - dw) if slot == 0 else (half + gutter)
                 y = (sh - dh) / 2
-                cmds.append(f"q {s:.5f} 0 0 {s:.5f} {x:.2f} {y:.2f} cm /P{i} Do Q")
+                draw = f"q {s:.5f} 0 0 {s:.5f} {x:.2f} {y:.2f} cm /P{i} Do Q"
+                if tagged:
+                    draw, fig = mark_draw(i, draw, mcid)
+                    if fig is not None:
+                        sheet_figures.append(fig)
+                        mcid += 1
+                cmds.append(draw)
                 res.append(f"/P{i} {xobj[i]} 0 R")
             if opts.get("fold_marks"):
                 cx = sw / 2
-                cmds.append(f"q 0.5 w 0.55 G [3 3] 0 d {cx:.2f} {sh:.2f} m {cx:.2f} {sh - 16:.2f} l S "
-                            f"{cx:.2f} 0 m {cx:.2f} 16 l S Q")
+                fold = (f"q 0.5 w 0.55 G [3 3] 0 d {cx:.2f} {sh:.2f} m {cx:.2f} {sh - 16:.2f} l S "
+                        f"{cx:.2f} 0 m {cx:.2f} 16 l S Q")
+                # Marca de dobra é artefato de impressão, não conteúdo.
+                cmds.append(f"/Artifact BMC\n{fold}\nEMC" if tagged else fold)
             c_id = new_id()
             stream(c_id, "\n".join(cmds).encode("ascii"))
             p_id = new_id()
+            extra = struct_parents_extra(p_id, sheet_figures)
             put(p_id, (f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {sw:.2f} {sh:.2f}] "
-                       f"/Resources << {fonts} /XObject << {' '.join(res)} >> >> /Contents {c_id} 0 R >>").encode("ascii"))
+                       f"/Resources << {fonts} /XObject << {' '.join(res)} >> >> /Contents {c_id} 0 R{extra} >>").encode("ascii"))
             page_ids.append(p_id)
     else:
         for i in order:
             w, h = page_dims[i]
+            data = content(i)
+            page_figures = []
+            if tagged and data.strip():
+                wrapped, fig = mark_draw(i, data.decode("cp1252", "replace"), 0)
+                data = wrapped.encode("cp1252", "replace")
+                if fig is not None:
+                    page_figures.append(fig)
             c_id = new_id()
-            stream(c_id, content(i))
+            stream(c_id, data)
             p_id = new_id()
-            put(p_id, f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] /Resources << {fonts} >> /Contents {c_id} 0 R >>".encode("ascii"))
+            extra = struct_parents_extra(p_id, page_figures)
+            put(p_id, f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {w} {h}] /Resources << {fonts}{image_resources(i)} >> /Contents {c_id} 0 R{extra} >>".encode("ascii"))
             page_ids.append(p_id)
             logical_to_page.setdefault(i, p_id)
 
@@ -1468,16 +1653,56 @@ def _assemble_pdf(pages, page_dims, opts, heading_marks=()):
                          f"/Dest [{logical_to_page[pidx]} 0 R /XYZ 0 {yy:.1f} 0] >>").encode("ascii"))
         put(outlines_id, f"<< /Type /Outlines /First {ids[0]} 0 R /Last {ids[-1]} 0 R /Count {len(ids)} >>".encode("ascii"))
 
+    # árvore de estrutura do PDF marcado: Figures em ordem de leitura
+    # (tagged_alt_order ou ordem das páginas), ParentTree ligando cada
+    # folha (StructParents) aos seus Figures na ordem dos MCIDs.
+    struct_root_id = None
+    drawn_figures = [f for f in figures if f["page_id"] is not None]
+    if drawn_figures:
+        struct_root_id = new_id()
+        reading = sorted(drawn_figures,
+                           key=lambda f: (alt_order_pos.get(f["logical"], f["logical"]), f["seq"]))
+        for fig in reading:
+            fig["oid"] = new_id()
+        for fig in reading:
+            # /Alt em UTF-16BE com BOM (hex): acentos e qualquer Unicode
+            # sem escape de string literal; descrição longa não trunca
+            # (teto de 20.000 caracteres, o mesmo da criação da página).
+            put(fig["oid"], (f"<< /Type /StructElem /S /Figure /P {struct_root_id} 0 R "
+                             f"/Pg {fig['page_id']} 0 R /K {fig['mcid']} "
+                             f"/Alt {_pdf_text(fig['alt'])} >>").encode("ascii"))
+        nums = []
+        for page_id, key in sorted(struct_parent_keys.items(), key=lambda kv: kv[1]):
+            on_page = sorted((f for f in drawn_figures if f["page_id"] == page_id),
+                             key=lambda f: f["mcid"])
+            nums.append(f"{key} [{' '.join(f'{f['oid']} 0 R' for f in on_page)}]")
+        put(struct_root_id, (f"<< /Type /StructTreeRoot "
+                             f"/K [{' '.join(f'{f['oid']} 0 R' for f in reading)}] "
+                             f"/ParentTree << /Nums [{' '.join(nums)}] >> "
+                             f"/ParentTreeNextKey {len(struct_parent_keys)} >>").encode("ascii"))
+
     cat = "<< /Type /Catalog /Pages 2 0 R"
     if outlines_id:
         cat += f" /Outlines {outlines_id} 0 R /PageMode /UseOutlines"
     if opts.get("open_two"):
         cat += " /PageLayout /TwoPageRight"
+    if struct_root_id:
+        lang = str(opts.get("lang") or "pt-BR").strip()
+        if not re.fullmatch(r"[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*", lang):
+            lang = "pt-BR"
+        cat += (f" /MarkInfo << /Marked true >> /StructTreeRoot {struct_root_id} 0 R"
+                f" /Lang ({lang})")
+    viewer_prefs = []
     if layout == "booklet":
         # já pede ao leitor: frente e verso virando pela borda curta, sem "ajustar à página"
-        cat += " /ViewerPreferences << /Duplex /DuplexFlipShortEdge /PrintScaling /None >>"
+        viewer_prefs += ["/Duplex /DuplexFlipShortEdge", "/PrintScaling /None"]
     elif layout == "nup2":
-        cat += " /ViewerPreferences << /PrintScaling /None >>"
+        viewer_prefs += ["/PrintScaling /None"]
+    if struct_root_id and str(opts.get("title") or "").strip():
+        # leitor de tela anuncia o título do documento, não o nome do arquivo
+        viewer_prefs.append("/DisplayDocTitle true")
+    if viewer_prefs:
+        cat += " /ViewerPreferences << " + " ".join(viewer_prefs) + " >>"
     put(1, (cat + " >>").encode("ascii"))
 
     info_id = new_id()
@@ -1775,7 +2000,8 @@ def read_pdf(raw_bytes):
     try:
         from pypdf import PdfReader
     except ImportError as e:
-        raise RuntimeError("Biblioteca pypdf não encontrada neste Python.") from e
+        from doc_extract import LITE_MSG
+        raise RuntimeError("Biblioteca pypdf não encontrada neste Python. " + LITE_MSG) from e
 
     reader = PdfReader(io.BytesIO(raw_bytes))
     blocks = []

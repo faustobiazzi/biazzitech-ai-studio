@@ -4317,6 +4317,25 @@
 
   // Impressão fiel à tela (imagens, fontes, cores): monta as folhas na ordem pedida e abre a impressão
   // do navegador ("Salvar como PDF" gera um PDF pesquisável com tudo o que aparece na tela).
+  // Tabela canônica de papéis em mm [largura, altura] (retrato).
+  // Espelhada em doc_editor.py (PAPER_PRESETS) e ui/pixel_editor.js — manter os 3 iguais.
+  // Chave "Oficio" sem acento, igual ao Python (o servidor valida o paper do .btpic v2
+  // contra essa tabela); o rótulo exibido na UI continua "Ofício".
+  const PAPER_PRESETS = { A3: [297, 420], A4: [210, 297], A5: [148, 210], Oficio: [216, 330] };
+  const DOC_DEFAULT_DPI = 150;
+  // mm é o mestre: px = mm / 25.4 * DPI
+  function docMmToPx(mm, dpi) { return (Number(mm) || 0) / 25.4 * (Number(dpi) || DOC_DEFAULT_DPI); }
+  function docPaperPx(paper, dpi, orientation) {
+    const mm = PAPER_PRESETS[paper];
+    if (!mm) return null;
+    let [w, h] = mm;
+    if (orientation === 'landscape') [w, h] = [h, w];
+    const d = Number(dpi) || DOC_DEFAULT_DPI;
+    return { w: Math.round(docMmToPx(w, d)), h: Math.round(docMmToPx(h, d)) };
+  }
+  window._docPaperPresets = PAPER_PRESETS; // testes
+  window._docMmToPx = docMmToPx; // testes
+  window._docPaperPx = docPaperPx; // testes
   const PAPER_MM = { A4: [297, 210], A3: [420, 297], Letter: [279.4, 215.9], Tabloid: [431.8, 279.4], A5: [210, 148] };
   // Monta as folhas (normal, brochura ou 2 por folha). Devolve { root, css } com o CSS das folhas
   // sem o @media print, para servir tanto à impressão do navegador quanto ao PDF fiel do servidor.

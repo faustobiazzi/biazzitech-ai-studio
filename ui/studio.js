@@ -3076,7 +3076,7 @@ async function loadAccess() {
 
   // ---- Preferências do Editor (local)
   const edSec = section('Editor de Imagens (preferências locais)');
-  const modeSel = el('select');
+  const modeSel = el('select'); modeSel.setAttribute('aria-label', 'Ao salvar imagem já existente');
   [['ask', 'Perguntar sempre (sobrescrever ou copiar)'], ['overwrite', 'Sempre sobrescrever'], ['copy', 'Sempre criar cópia']].forEach(([val, lbl]) => {
     const o = el('option', null, lbl); o.value = val; modeSel.appendChild(o);
   });
@@ -3108,7 +3108,7 @@ async function loadAccess() {
   const portS = section('Porta e Servidor');
   portS.appendChild(row('Em uso agora', String(d.running_port)));
   const pl = el('div', 'key-line');
-  const pin = el('input'); pin.type = 'number'; pin.min = 1024; pin.max = 65535; pin.value = d.config.port; pin.style.width = '110px';
+  const pin = el('input'); pin.type = 'number'; pin.setAttribute('aria-label', 'Porta do servidor'); pin.min = 1024; pin.max = 65535; pin.value = d.config.port; pin.style.width = '110px';
   const pbtn = el('button', 'mini-btn', 'Salvar porta');
   const rbtn = el('button', 'mini-btn danger', '↻ Reiniciar servidor');
   rbtn.title = 'Recarrega configurações, chaves e aplica mudança de porta (só administradores)';
@@ -3316,6 +3316,8 @@ window.btAiDisabled = function () {
 window.btApplyAiMode = function () {
   const off = window.btAiDisabled();
   document.body.classList.toggle('no-ai-mode', off);
+  // Autogeração de texto alternativo segue o mesmo interruptor.
+  if (window.edRefreshAltAiButton) window.edRefreshAltAiButton();
   if (off) {
     const activeChat = document.querySelector('#view-chat.active');
     if (activeChat) {
@@ -3374,9 +3376,570 @@ window.btToggleM3dSide = function (btn) {
   setTimeout(() => window.dispatchEvent(new Event('resize')), 20);
 };
 
+// ── RIBBON COMPACTA / EXPANDIDA ──
+// Dois padrões de toolbar/ribbon (Fausto, 1.11.0, patch v1.10.9):
+// - Expandida (padrão, como no print 1): ícones + rótulos, ex.: "📄 Novo",
+//   "Modo de Leitura", "Layout de Impressão", "Lado a Lado", "Livreto (brochura)".
+// - Compacta (print 2): só os ícones, sem rótulo visível; o nome de cada
+//   botão continua no mouseover (title) e no aria-label, para acessibilidade.
+// A escolha é por usuário (localStorage 'bt_rib_density', como as outras
+// preferências bt_*), persiste ao recarregar e vale para TODAS as ribbons
+// (.doc-ribbon: texto, imagens, vídeo e 3D), sem duplicar botões: é a mesma
+// faixa, só muda o que se mostra. Não é guardada no documento (.btdoc /
+// .btpic) — densidade da ribbon é preferência de interface, não dado do
+// arquivo. O toggle fica na própria toolbar, ao lado do botão de recolher.
+// Exceção documentada: o próprio botão do toggle e o de recolher mantêm o
+// texto curto, para o usuário sempre achar como voltar para a expandida.
+// Os botões de aba (.doc-rib-tab) também mantêm os rótulos: são navegação,
+// não botões da toolbar.
+const RIB_DENSITY_KEY = 'bt_rib_density';
+
+// ── RIBBON EXPANDIDA DESATIVADA NO RELEASE (v1.10.21, Fausto) ──
+// O modo expandido ainda está muito zoado e não vai para a versão
+// release: se release == true, a ribbon fica só na compacta. O servidor
+// injeta window.BT_RELEASE no HTML antes de qualquer JS rodar (ver
+// is_release_build() em studio_server.py: BIAZZITECH_RELEASE=1, ou o
+// .exe congelado sys.frozen, ou o launcher do .deb). Sem a injeção
+// (HTML aberto por outro servidor), window.BT_RELEASE é undefined e
+// o comportamento é o de dev (expandido liberado).
+window.btIsReleaseBuild = function () { return window.BT_RELEASE === true; };
+
+// Pura (testável em node, sem DOM): decide a densidade inicial.
+// Release força 'compact', ignorando o que está salvo no localStorage
+// (um dev que testou a expandida antes não pode "vazar" ela para o
+// release); fora do release, vale o salvo, com 'expanded' como padrão.
+function ribDensityForRelease(saved, isRelease) {
+  if (isRelease) return 'compact';
+  return saved === 'compact' ? 'compact' : 'expanded';
+}
+
+// Pura (testável em node, sem DOM): devolve só o ícone de um innerHTML.
+// - Começa com elemento (svg, <strong>N</strong>, <span>📖</span>): o 1º.
+// - Começa com texto ("📄 Novo", "— Travessão", "Novo"): o 1º grafema.
+// - <input> (arquivo, cor) nunca é descartado: é a ação do botão.
+// - REGRA (v1.10.19, Fausto): checkbox NUNCA perde o texto — em nenhuma
+//   ribbon, em nenhum modo (compacto ou expandido). Um rótulo com
+//   <input type="checkbox"> volta inteiro, sem cortar o rótulo: sem o
+//   texto ("Sangria", "Marcações", "Painel lateral") o checkbox vira um
+//   quadradinho sem sentido. Era o bug da compacta: o Marcações sumia.
+function ribIconOnlyHtml(html) {
+  if (!html) return html;
+  const s = String(html);
+  if (/<input\b[^>]*type\s*=\s*["']checkbox["']/i.test(s)) return s;
+  const inputs = (s.match(/<input\b[^>]*>/gi) || []).join('');
+  const trimmed = s.trim();
+  if (/^<input\b/i.test(trimmed)) return inputs;
+  const noInputs = s.replace(/<input\b[^>]*>/gi, '').trim();
+  if (!noInputs) return inputs;
+  if (noInputs[0] === '<') {
+    const m = noInputs.match(/^<([a-zA-Z][a-zA-Z0-9]*)(\s[^>]*)?>/);
+    if (!m) return inputs || noInputs;
+    const tag = m[1].toLowerCase();
+    if (tag === 'img' || tag === 'br' || tag === 'hr') return m[0] + inputs;
+    const close = '</' + tag + '>';
+    const end = noInputs.indexOf(close, m[0].length);
+    if (end === -1) return m[0] + inputs;
+    return noInputs.slice(0, end + close.length) + inputs;
+  }
+  const first = Array.from(noInputs)[0] || '';
+  return first + inputs;
+}
+
+// ── RIBBON EXPANDIDA NO ESTILO DO PRINT 1 (v1.10.12) ──
+// Na expandida, os botões da ribbon ficam como no print 1 do Fausto
+// (Modo de Leitura / Layout de Impressão / Layout da Web): ícone em cima
+// e rótulo embaixo, centralizados, agrupados com o nome do grupo embaixo
+// (ex.: "Modos de Exibição", "Páginas"), em vez do estilo horizontal
+// ícone + texto lado a lado (print 2), que era o da maior parte das abas.
+// A compacta não muda: só os ícones, com o nome no mouseover.
+// Como é feito: em vez de reescrever o HTML de cada botão (são ~150),
+// o JS separa, na carga, o ícone do rótulo de cada botão da ribbon
+// (ribSplitIconText, pura e testável) e agrupa os botões por .ed-sep
+// (ribGroupRibbonPanes), com o nome do grupo no mapa RIB_GROUP_CAPS.
+// Os .doc-view-big da aba Exibição já tinham esse estilo e não são
+// tocados; os .ed-sec (Papel & DPI, Sangria & Marcações) já têm o nome
+// no summary e não ganham legenda duplicada. Selects, inputs de valor,
+// checkboxes e o "?" de ajuda continuam como controles, não como botões
+// verticais. A transformação é idempotente (dataset.ribStyled /
+// dataset.ribGrouped) e acontece antes de aplicar a densidade salva,
+// então a compacta guarda o HTML já estilizado em data-rib-full e a
+// expandida o restaura — alternar não duplica nem perde botões.
+function _ribFirstGrapheme(s) {
+  if (typeof Intl !== 'undefined' && Intl.Segmenter) {
+    const seg = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+    const it = seg.segment(s)[Symbol.iterator]().next();
+    if (!it.done) return it.value.segment;
+  }
+  const chars = Array.from(s);
+  let g = chars[0] || '';
+  let i = 1;
+  while (i < chars.length && (chars[i] === '\uFE0F' || chars[i] === '\u200D')) {
+    g += chars[i];
+    i++;
+    if (chars[i - 1] === '\u200D' && i < chars.length) { g += chars[i]; i++; }
+  }
+  return g;
+}
+
+function _ribIsIconChar(ch) {
+  if (!ch) return false;
+  if (/[\p{L}\p{N}]/u.test(ch)) return false;
+  if (/^[.,:;!?'"()[\]{}<>\\/]$/.test(ch)) return false;
+  return true;
+}
+
+// Pura (testável em node, sem DOM): separa {icon, text, inputs} do
+// innerHTML de um botão da ribbon.
+// - Começa com <svg>/<img>: o elemento é o ícone, o resto é o rótulo.
+// - Começa com <span>/<strong>/<em>/<u>: ícone só se o conteúdo for um
+//   símbolo/emoji (ex.: <span>📖</span>); se for letra (ex.: <strong>N</strong>)
+//   é o próprio rótulo, sem ícone.
+// - Começa com texto: o 1º grafema é o ícone se for símbolo/emoji
+//   ("📄 Novo" → ícone 📄, rótulo "Novo"); se for letra/dígito ("Novo",
+//   "Ajustar") não há ícone — o texto inteiro é o rótulo.
+// - <input> (arquivo, cor, checkbox) nunca é descartado: vai em inputs.
+// - Começa com <input> (rótulo de checkbox): ícone e rótulo vazios.
+function ribSplitIconText(html) {
+  if (!html) return { icon: '', text: '', inputs: '' };
+  const s = String(html);
+  const inputs = (s.match(/<input\b[^>]*>/gi) || []).join('');
+  let work = s.replace(/<input\b[^>]*>/gi, '').trim();
+  // REGRA (v1.10.19): rótulo de checkbox é controle, não botão — o texto
+  // nunca é cortado (nem na expandida, nem na compacta). Antes voltava
+  // text: '' e o rótulo sumia ("Marcações", "Painel lateral").
+  if (/^<input\b/i.test(s.trim())) {
+    const stripTags0 = t => t.replace(/<br\s*\/?>/gi, ' ').replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
+    return { icon: '', text: stripTags0(work), inputs };
+  }
+  if (!work) return { icon: '', text: '', inputs };
+  const stripTags = t => t.replace(/<br\s*\/?>/gi, ' ').replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
+  if (work[0] === '<') {
+    const m = work.match(/^<([a-zA-Z][a-zA-Z0-9]*)(\s[^>]*)?>/);
+    if (!m) return { icon: '', text: stripTags(work), inputs };
+    const tag = m[1].toLowerCase();
+    if (tag === 'br' || tag === 'hr') return ribSplitIconText(work.slice(m[0].length));
+    if (tag === 'svg' || tag === 'img') {
+      const close = '</' + tag + '>';
+      const end = work.indexOf(close, m[0].length);
+      const el = end === -1 ? m[0] : work.slice(0, end + close.length);
+      return { icon: el, text: stripTags(work.slice(el.length)), inputs };
+    }
+    const close = '</' + tag + '>';
+    const end = work.indexOf(close, m[0].length);
+    if (end === -1) return { icon: '', text: stripTags(work), inputs };
+    const el = work.slice(0, end + close.length);
+    const inner = work.slice(m[0].length, end);
+    const innerText = stripTags(inner);
+    if (innerText && Array.from(innerText).every(_ribIsIconChar)) {
+      return { icon: el, text: stripTags(work.slice(el.length)), inputs };
+    }
+    return { icon: '', text: stripTags(work), inputs };
+  }
+  const g = _ribFirstGrapheme(work);
+  if (_ribIsIconChar(g)) return { icon: g, text: stripTags(work.slice(g.length)), inputs };
+  return { icon: '', text: stripTags(work), inputs };
+}
+
+// Nome do grupo (legenda embaixo) por aba da ribbon, na ordem dos grupos
+// que os .ed-sep delimitam no HTML. Os nomes vêm dos próprios botões do
+// grupo — nada inventado fora do que a aba já mostra. A aba Exibição não
+// está aqui: ela já tem .doc-view-group/.doc-view-cap no HTML.
+// Atenção: em ed-rib-canvas o 1º grupo junta o <details> de Papel & DPI
+// com os controles de Tela (não há .ed-sep entre eles) — a Tela agora é
+// uma caixa de 2 linhas (.ed-tela-box): seletor + medidas em cima, Novo e
+// Redim. embaixo (v1.10.14). O 2º grupo é só o <details> de Sangria — a
+// legenda dele não é usada, porque o summary já é o nome do grupo; o mapa
+// mantém a posição para os índices baterem. O grupo do zoom (.ed-zoom-wrap)
+// ganha a classe .rib-group-zoom em ribGroupRibbonPanes, para ficar sempre
+// compacto e alinhado à direita. Em doc-rib-format, os controles de página
+// (tamanho, orientação, estilo, Repaginar) saíram para a aba própria
+// doc-rib-page (v1.10.14) — Formatação ficou só com texto.
+// "Edição & Cores" foi dividida em dois ribbons por afinidade (v1.10.19):
+// Cores (Fundo + Cores) e Transformar (Transformar + Vetor). O comentário
+// fica fora do objeto: os testes fazem json.loads do mapa.
+const RIB_GROUP_CAPS = {
+  "ed-rib-file": ["Abrir", "Salvar"],
+  "ed-rib-canvas": ["Papel e Tela", "Sangria & Marcações", "Visão", "Zoom"],
+  "ed-rib-colors": ["Fundo", "Cores"],
+  "ed-rib-transform": ["Transformar", "Vetor"],
+  "ed-rib-comics": ["Quadrinhos"],
+  "ed-rib-sprites": ["Sprites"],
+  "doc-rib-file": ["Abrir", "Salvar e Exportar"],
+  "doc-rib-edit": ["Histórico", "Área de transferência", "Formatação", "Selecionar"],
+  "doc-rib-format": ["Fonte", "Estilo", "Parágrafo", "Texto", "Alinhamento", "Objeto"],
+  "doc-rib-page": ["Página"],
+  "doc-rib-insert": ["Inserir", "Imagem"],
+  "doc-rib-cover": ["Capa", "Opções", "Exportar"],
+  "doc-rib-refs": ["Referências"],
+  "vid-rib-file": ["Projeto", "Palco", "Exportar"],
+  "vid-rib-anim": ["Animação e Rig", "Ferramentas"],
+  "vid-rib-media": ["Camadas", "Mídia"],
+  "vid-rib-guide3d": ["Guia 3D"],
+  "m3d-rib-file": ["Novo", "Abrir", "Salvar"],
+  "m3d-rib-objects": ["Primitivas", "Objetos"],
+  "m3d-rib-mesh": ["Malha", "Opções"],
+  "m3d-rib-view": ["Vistas", "Motor"],
+  "m3d-rib-lights": ["Luzes", "Ajustes"]
+};
+
+// Reescreve um botão da ribbon para o estilo vertical (ícone em cima,
+// rótulo embaixo). Não toca em .doc-view-big (já é vertical), no botão
+// "?" de ajuda do Morph (dentro de .vid-hint-wrap) nem nos botões de
+// aba/toggle (fora das abas). Idempotente via dataset.ribStyled.
+function ribWrapRibbonButton(el) {
+  if (!el || el.dataset.ribStyled) return;
+  if (el.classList.contains('doc-view-big')) return;
+  if (el.closest('.vid-hint-wrap')) return;
+  // REGRA (v1.10.19): rótulo com checkbox nunca vira botão vertical —
+  // o checkbox e o texto ficam como estão, nos dois modos.
+  if (el.querySelector && el.querySelector('input[type="checkbox"]')) return;
+  const split = ribSplitIconText(el.innerHTML);
+  let out = '';
+  if (split.icon) out += '<span class="rib-ico">' + split.icon + '</span>';
+  if (split.text) out += '<span class="rib-txt' + (split.icon ? '' : ' rib-txt-only') + '">' + split.text + '</span>';
+  if (split.inputs) out += '<span class="rib-ctl">' + split.inputs + '</span>';
+  if (out) el.innerHTML = out;
+  el.classList.add('rib-v');
+  // Sempre compacto (v1.10.14): Régua, Retícula, Grade e Fundo da Tela &
+  // Visão ficam só com o ícone, mesmo na expandida — o CSS esconde o
+  // rótulo (.rib-txt) e volta o botão para o formato horizontal.
+  if (el.dataset.ribAlwaysCompact !== undefined) el.classList.add('rib-always-compact');
+  el.dataset.ribStyled = '1';
+}
+
+// Agrupa cada aba da ribbon em .rib-group (um por trecho entre .ed-sep),
+// com a legenda do grupo embaixo, e aplica o estilo vertical aos botões.
+// Idempotente via dataset.ribGrouped. Chamado no início de
+// btInitCollapsibles, antes de aplicar a densidade salva.
+function ribGroupRibbonPanes() {
+  document.querySelectorAll('.doc-ribbon-pane:not(.doc-view-pane)').forEach(pane => {
+    if (pane.dataset.ribGrouped) return;
+    pane.dataset.ribGrouped = '1';
+    const caps = RIB_GROUP_CAPS[pane.id] || [];
+    const children = Array.from(pane.children);
+    const runs = [];
+    let cur = [];
+    children.forEach(ch => {
+      if (ch.classList && ch.classList.contains('ed-sep')) {
+        if (cur.length) runs.push(cur);
+        cur = [];
+        ch.remove();
+      } else cur.push(ch);
+    });
+    if (cur.length) runs.push(cur);
+    let groupIdx = 0;
+    let lastGroup = null;
+    runs.forEach(run => {
+      const onlyNote = run.length === 1 && run[0].classList && run[0].classList.contains('ref-name');
+      if (onlyNote && lastGroup) {
+        const note = document.createElement('div');
+        note.className = 'rib-note';
+        note.textContent = run[0].textContent.trim();
+        lastGroup.appendChild(note);
+        run[0].remove();
+        return;
+      }
+      const group = document.createElement('div');
+      group.className = 'rib-group';
+      const isDetailsOnly = run.length === 1 && run[0].tagName === 'DETAILS';
+      if (isDetailsOnly) {
+        group.appendChild(run[0]);
+      } else {
+        const body = document.createElement('div');
+        body.className = 'rib-group-btns';
+        run.forEach(el => body.appendChild(el));
+        group.appendChild(body);
+      }
+      // .ed-sec já tem o nome no summary — não duplica a legenda embaixo.
+      const capText = isDetailsOnly ? '' : (caps[groupIdx] || '');
+      if (capText) {
+        const cap = document.createElement('div');
+        cap.className = 'rib-cap';
+        cap.textContent = capText;
+        group.appendChild(cap);
+      }
+      pane.appendChild(group);
+      lastGroup = group;
+      groupIdx++;
+    });
+  });
+  // Tela & Visão (v1.10.14): o grupo do zoom (.ed-zoom-wrap) fica
+  // sempre compacto e alinhado à direita — a classe só pode ser marcada
+  // aqui, porque o grupo só existe depois do agrupamento por .ed-sep.
+  document.querySelectorAll('#ed-rib-canvas .rib-group').forEach(g => {
+    if (g.querySelector('.ed-zoom-wrap')) g.classList.add('rib-group-zoom');
+    // (v1.10.19) Papel & DPI + Tela: o grupo empilha (details em cima,
+    // Tela embaixo) na expandida, em vez de lado a lado — era o que
+    // deixava a Tela & Visão "horrível", com tudo espremido numa linha.
+    if (g.querySelector('.ed-tela-box')) g.classList.add('rib-group-paper-tela');
+  });
+  // Formatação do editor de texto, expandida (v1.10.19, mockup do
+  // Fausto): os grupos Estilo (N, I, S) e Alinhamento empilham os
+  // ícones em 2 linhas (N/I/S em cima, alinhamento embaixo) em vez de
+  // lado a lado numa linha só — as classes só marcam os grupos, o
+  // empilhamento é CSS, só na expandida.
+  document.querySelectorAll('#doc-rib-format .rib-group').forEach(g => {
+    if (g.querySelector('[onclick*="docToggleFormat"]')) g.classList.add('rib-group-estilo');
+    if (g.querySelector('[onclick*="docSetAlign"]')) g.classList.add('rib-group-alinhamento');
+  });
+  // Hambúrguer de overflow (v1.10.19): um por aba, depois do agrupamento.
+  document.querySelectorAll('.doc-ribbon-pane').forEach(ribInitOverflow);
+  document.querySelectorAll('.doc-ribbon-pane button.mini-btn, .doc-ribbon-pane label.mini-btn').forEach(ribWrapRibbonButton);
+}
+
+// ── RIBBON: OVERFLOW PARA O MENU HAMBÚRGUER (v1.10.19) ──
+// Regra do Fausto: a ribbon nunca esconde, corta ou compacta um item sem
+// texto para caber — se o espaço não der, os grupos que não couberem vão
+// inteiros para um menu hambúrguer (☰), acessível, em vez de sumirem.
+// Um grupo nunca é partido ao meio e um checkbox nunca vai sozinho: o
+// grupo inteiro (com o texto do checkbox) vai para o menu.
+// Como funciona: ribApplyOverflow(pane) primeiro devolve todos os grupos
+// ao lugar, mede a largura da aba visível e move os grupos do fim para o
+// menu até caber (sempre fica pelo menos 1 grupo visível). O botão ☰
+// mostra quantos grupos estão no menu. Roda na carga, ao trocar de aba,
+// ao alternar Compacta/Expandida e ao redimensionar a janela (debounce).
+// Abas escondidas (display:none) têm largura 0 e são puladas — o overflow
+// delas é aplicado quando a aba é aberta.
+function ribOverflowSplit(widths, avail) {
+  if (!widths || !widths.length) return { visible: [], overflow: [] };
+  const visible = widths.map((_, i) => i);
+  const overflow = [];
+  let total = widths.reduce((a, b) => a + b, 0);
+  while (visible.length > 1 && total > avail) {
+    const last = visible.pop();
+    overflow.unshift(last);
+    total -= widths[last];
+  }
+  return { visible, overflow };
+}
+
+function ribInitOverflow(pane) {
+  if (!pane || pane.dataset.ribOverflowInit) return;
+  pane.dataset.ribOverflowInit = '1';
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'mini-btn rib-overflow-btn';
+  btn.setAttribute('aria-haspopup', 'true');
+  btn.setAttribute('aria-expanded', 'false');
+  btn.title = 'Mais itens da ribbon: os grupos que não couberam nesta largura estão aqui';
+  btn.setAttribute('aria-label', 'Mais itens da ribbon');
+  btn.textContent = '☰';
+  btn.style.display = 'none';
+  const menu = document.createElement('div');
+  menu.className = 'rib-overflow-menu';
+  menu.style.display = 'none';
+  menu.setAttribute('role', 'menu');
+  pane.appendChild(btn);
+  pane.appendChild(menu);
+  btn.addEventListener('click', e => {
+    e.stopPropagation();
+    const open = menu.style.display !== 'none';
+    if (open) { menu.style.display = 'none'; btn.setAttribute('aria-expanded', 'false'); return; }
+    menu.style.display = 'flex';
+    btn.setAttribute('aria-expanded', 'true');
+  });
+  document.addEventListener('click', e => {
+    if (menu.style.display === 'none') return;
+    if (!menu.contains(e.target) && e.target !== btn) {
+      menu.style.display = 'none';
+      btn.setAttribute('aria-expanded', 'false');
+    }
+  });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && menu.style.display !== 'none') {
+      menu.style.display = 'none';
+      btn.setAttribute('aria-expanded', 'false');
+    }
+  });
+}
+
+function ribApplyOverflow(pane) {
+  if (!pane) return;
+  const btn = pane.querySelector(':scope > .rib-overflow-btn');
+  const menu = pane.querySelector(':scope > .rib-overflow-menu');
+  if (!btn || !menu) return;
+  // Devolve os grupos ao lugar, na ordem original, antes de medir.
+  const back = Array.from(menu.querySelectorAll(':scope > .rib-group'))
+    .sort((a, b) => (+a.dataset.ribOverflowIndex || 0) - (+b.dataset.ribOverflowIndex || 0));
+  back.forEach(g => pane.insertBefore(g, btn));
+  menu.style.display = 'none';
+  btn.setAttribute('aria-expanded', 'false');
+  if (!pane.clientWidth) return; // aba escondida: mede quando abrir
+  const groups = Array.from(pane.querySelectorAll(':scope > .rib-group'));
+  groups.forEach((g, i) => { if (g.dataset.ribOverflowIndex === undefined) g.dataset.ribOverflowIndex = String(i); });
+  const widths = groups.map(g => g.offsetWidth || 0);
+  const btnW = 48;
+  const split = ribOverflowSplit(widths, pane.clientWidth - btnW);
+  if (!split.overflow.length) { btn.style.display = 'none'; return; }
+  split.overflow.forEach(i => menu.appendChild(groups[i]));
+  btn.textContent = '☰ ' + split.overflow.length;
+  btn.style.display = '';
+}
+
+function ribApplyOverflowAll() {
+  document.querySelectorAll('.doc-ribbon-pane').forEach(ribApplyOverflow);
+}
+let _ribOverflowResizeT = null;
+window.addEventListener('resize', () => {
+  clearTimeout(_ribOverflowResizeT);
+  _ribOverflowResizeT = setTimeout(ribApplyOverflowAll, 150);
+});
+
+function btApplyRibbonDensity(mode) {
+  const compact = mode === 'compact';
+  document.body.classList.toggle('rib-compact', compact);
+  document.querySelectorAll('.rib-density-btn').forEach(b => {
+    b.textContent = compact ? '▤ Expandida' : '▤ Compacta';
+    b.setAttribute('aria-pressed', compact ? 'true' : 'false');
+    b.title = compact
+      ? 'Ribbon expandida: mostrar ícones + rótulos (a ribbon compacta mostra só os ícones, com o nome no mouseover)'
+      : 'Ribbon compacta: mostrar só os ícones, com o nome no mouseover (title/alttext)';
+  });
+  // Só os botões/rótulos da ribbon; selects e inputs de valor (zoom, DPI,
+  // tamanho de fonte) continuam — são controles, não botões com rótulo.
+  document.querySelectorAll('.doc-ribbon button.mini-btn, .doc-ribbon label.mini-btn, .doc-ribbon button.doc-view-big, .doc-ribbon label.ed-chk, .doc-ribbon label.doc-cover-chk').forEach(el => {
+    if (el.classList.contains('rib-density-btn') || el.classList.contains('rib-collapse-btn') || el.classList.contains('rib-overflow-btn')) return;
+    // REGRA (v1.10.19, Fausto): checkbox NUNCA perde o texto — em TODAS
+    // as ribbons (texto, imagens, vídeo, 3D) e nos DOIS modos. Antes o
+    // skip era só para #doc-rib-view .ed-chk ("Painel lateral" /
+    // "Marcas de formatação") e os demais — Sangria, Marcações, os da
+    // aba Capa, Espelho X/Y, Simetria — viravam só o quadradinho na
+    // compacta. Agora qualquer rótulo com <input type="checkbox"> fica
+    // fora da transformação, com o texto visível.
+    if (el.querySelector && el.querySelector('input[type="checkbox"]')) return;
+    const label = (el.getAttribute('title') || el.textContent || '').trim().replace(/\s+/g, ' ');
+    if (label) {
+      if (!el.getAttribute('aria-label')) el.setAttribute('aria-label', label);
+      if (!el.getAttribute('title')) el.setAttribute('title', label);
+    }
+    if (compact) {
+      if (el.dataset.ribFull === undefined) el.dataset.ribFull = el.innerHTML;
+      el.innerHTML = ribIconOnlyHtml(el.dataset.ribFull);
+    } else if (el.dataset.ribFull !== undefined) {
+      el.innerHTML = el.dataset.ribFull;
+      delete el.dataset.ribFull;
+    }
+  });
+}
+
+window.btSetRibbonDensity = function (mode, save) {
+  // Release (v1.10.21): a expandida está desativada — qualquer pedido
+  // de 'expanded' (toggle, localStorage salvo, outra chamada) vira
+  // 'compact'. O toggle em si também é desabilitado em
+  // btInitCollapsibles, então isto é a segunda trava, não a única.
+  if (window.btIsReleaseBuild() && mode === 'expanded') mode = 'compact';
+  const m = mode === 'compact' ? 'compact' : 'expanded';
+  btApplyRibbonDensity(m);
+  if (save !== false) { try { localStorage.setItem(RIB_DENSITY_KEY, m); } catch (e) { /* ok */ } }
+  setTimeout(() => { if (window.edRender) window.edRender(); ribApplyOverflowAll(); window.dispatchEvent(new Event('resize')); }, 20);
+};
+window.btToggleRibbonDensity = function () {
+  window.btSetRibbonDensity(document.body.classList.contains('rib-compact') ? 'expanded' : 'compact');
+};
+
+// ── RIBBON AUTO-OCULTAR NO MOUSE OVER (v1.10.34, Fausto) ──
+// Checkbox "Auto-ocultar ribbon" em todas as ribbons (texto, imagens,
+// vídeo e 3D), desligado por padrão. Ligado, cada ribbon recolhe para
+// uma faixa fina com alça; passar o mouse sobre a faixa/ribbon mostra o
+// painel como overlay sobre o topo do palco (position:absolute), sem
+// empurrar nem redimensionar o palco a cada hover. Sair oculta de novo.
+// Foco de teclado dentro da ribbon e menu de overflow aberto mantêm o
+// painel visível; toque/clique na alça fixa/abre em telas sem hover.
+// A preferência é por usuário (localStorage bt_rib_autohide), como a
+// densidade, e não vai para o documento. No celular a gaveta continua
+// sendo o mecanismo (CSS desliga o overlay no breakpoint mobile).
+const RIB_AUTOHIDE_KEY = 'bt_rib_autohide';
+function ribAutoHideSaved(saved) { return saved === '1'; }
+function ribAutoHideRevealed(rib) {
+  if (!document.body.classList.contains('rib-autohide')) return true;
+  if (rib.classList.contains('rib-autohide-hover')) return true;
+  if (rib.classList.contains('rib-autohide-open')) return true;
+  if (rib.classList.contains('rib-autohide-focus')) return true;
+  const menu = rib.querySelector('.rib-overflow-menu');
+  if (menu && menu.style.display !== 'none' && menu.style.display !== '') return true;
+  return false;
+}
+function ribAutoHideSync(rib) {
+  const handle = rib.querySelector(':scope > .rib-autohide-handle');
+  if (handle) handle.setAttribute('aria-expanded', ribAutoHideRevealed(rib) ? 'true' : 'false');
+}
+window.btSetRibbonAutoHide = function (enabled, save, sourceRib) {
+  const on = !!enabled;
+  document.body.classList.toggle('rib-autohide', on);
+  document.querySelectorAll('.rib-autohide-check').forEach(c => { c.checked = on; });
+  document.querySelectorAll('.doc-ribbon').forEach(rib => {
+    if (!on || rib !== sourceRib) {
+      rib.classList.remove('rib-autohide-hover', 'rib-autohide-open');
+    }
+    if (on && rib === sourceRib) rib.classList.add('rib-autohide-hover');
+    ribAutoHideSync(rib);
+  });
+  if (save !== false) { try { localStorage.setItem(RIB_AUTOHIDE_KEY, on ? '1' : '0'); } catch (e) { /* ok */ } }
+  setTimeout(() => { ribApplyOverflowAll(); window.dispatchEvent(new Event('resize')); }, 20);
+};
+function ribInitAutoHide(rib, tabs) {
+  if (!rib || !tabs || rib.querySelector(':scope > .rib-autohide-handle')) return;
+  const body = rib.querySelector(':scope > .doc-ribbon-body');
+  if (!body) return;
+  const panel = document.createElement('div');
+  panel.className = 'rib-autohide-panel';
+  rib.insertBefore(panel, tabs);
+  panel.appendChild(tabs);
+  panel.appendChild(body);
+  const handle = document.createElement('button');
+  handle.type = 'button';
+  handle.className = 'rib-autohide-handle';
+  handle.textContent = '▾ Ribbon';
+  handle.title = 'Mostrar a ribbon: passe o mouse sobre esta faixa, ou toque/clique para fixar aberta';
+  handle.setAttribute('aria-label', 'Mostrar ou ocultar a ribbon');
+  handle.setAttribute('aria-expanded', 'true');
+  rib.insertBefore(handle, panel);
+  const label = document.createElement('label');
+  label.className = 'ed-chk rib-autohide-toggle';
+  label.title = 'Auto-ocultar a ribbon para devolver espaço ao palco: ela recolhe para uma faixa fina e reaparece ao passar o mouse sobre a faixa, com foco de teclado dentro dela, ou tocando na faixa';
+  const check = document.createElement('input');
+  check.type = 'checkbox';
+  check.className = 'rib-autohide-check';
+  check.setAttribute('aria-label', 'Auto-ocultar ribbon');
+  label.appendChild(check);
+  label.appendChild(document.createTextNode(' Auto-ocultar ribbon'));
+  check.addEventListener('change', () => window.btSetRibbonAutoHide(check.checked, true, rib));
+  const quick = tabs.querySelector('.doc-ribbon-quick');
+  if (quick) quick.appendChild(label); else tabs.appendChild(label);
+  handle.addEventListener('click', e => {
+    e.stopPropagation();
+    if (!document.body.classList.contains('rib-autohide')) return;
+    rib.classList.toggle('rib-autohide-open');
+    ribAutoHideSync(rib);
+  });
+  rib.addEventListener('pointerenter', e => {
+    if (e.pointerType === 'touch') return;
+    if (!document.body.classList.contains('rib-autohide')) return;
+    rib.classList.add('rib-autohide-hover');
+    ribAutoHideSync(rib);
+  });
+  rib.addEventListener('pointerleave', e => {
+    if (e.pointerType === 'touch') return;
+    rib.classList.remove('rib-autohide-hover');
+    ribAutoHideSync(rib);
+  });
+  rib.addEventListener('focusin', () => { rib.classList.add('rib-autohide-focus'); ribAutoHideSync(rib); });
+  rib.addEventListener('focusout', e => {
+    if (!e.relatedTarget || !rib.contains(e.relatedTarget)) {
+      rib.classList.remove('rib-autohide-focus');
+      ribAutoHideSync(rib);
+    }
+  });
+  rib.addEventListener('click', () => setTimeout(() => ribAutoHideSync(rib), 0));
+}
+
 // Todas as faixas (ribbons) podem ser recolhidas: botão ▴ na linha das abas ou duplo clique numa aba.
 // Recolhida, fica só a linha das abas; clicar numa aba abre de novo.
 function btInitCollapsibles() {
+  // Estilo expandido da ribbon (v1.10.12): agrupa e verticaliza os botões
+  // antes de aplicar a densidade salva, para a compacta guardar o HTML já
+  // estilizado em data-rib-full e a expandida restaurá-lo.
+  ribGroupRibbonPanes();
   document.querySelectorAll('.doc-ribbon').forEach((rib, idx) => {
     const tabs = rib.querySelector('.doc-ribbon-tabs');
     if (!tabs || tabs.querySelector('.rib-collapse-btn')) return;
@@ -3395,6 +3958,29 @@ function btInitCollapsibles() {
     btn.onclick = e => { e.stopPropagation(); apply(!rib.classList.contains('rib-collapsed')); };
     const quick = tabs.querySelector('.doc-ribbon-quick');
     if (quick) quick.appendChild(btn); else { btn.style.marginLeft = 'auto'; tabs.appendChild(btn); }
+    // Toggle Compacta / Expandida da ribbon (v1.10.9): um por ribbon, na
+    // mesma linha das abas, ao lado do botão de recolher. O guard acima
+    // (rib-collapse-btn já existe) impede duplicar os dois botões.
+    const den = document.createElement('button');
+    den.type = 'button';
+    den.className = 'mini-btn rib-density-btn';
+    den.setAttribute('aria-pressed', 'false');
+    den.textContent = '▤ Compacta';
+    den.title = 'Ribbon compacta: mostrar só os ícones, com o nome no mouseover (title/alttext)';
+    den.onclick = e => { e.stopPropagation(); window.btToggleRibbonDensity(); };
+    // Release (v1.10.21): o toggle fica desabilitado — a expandida não
+    // vai para a versão release ainda e o compacto, com as alterações
+    // pedidas (checkbox com texto, hambúrguer), é o mais utilizável
+    // por hora. O botão continua visível, cinza, com o motivo no
+    // mouseover, para o usuário saber que existe e por que não dá
+    // para ligar agora.
+    if (window.btIsReleaseBuild()) {
+      den.disabled = true;
+      den.setAttribute('aria-disabled', 'true');
+      den.title = 'Ribbon expandida desativada nesta versão de release (ainda em testes) — a ribbon fica na compacta';
+    }
+    if (quick) quick.appendChild(den); else { den.style.marginLeft = 'auto'; tabs.appendChild(den); }
+    ribInitAutoHide(rib, tabs);
     tabs.querySelectorAll('.doc-rib-tab').forEach(t => {
       t.addEventListener('click', () => { if (rib.classList.contains('rib-collapsed')) apply(false); });
       t.addEventListener('dblclick', () => apply(true));
@@ -3414,6 +4000,23 @@ function btInitCollapsibles() {
     const b = document.querySelector('.m3d-side-collapse-btn');
     if (b && localStorage.getItem('bt_m3d_side_col') === '1') window.btToggleM3dSide(b);
   } catch (e) { /* ok */ }
+  // Densidade da ribbon salva (padrão: expandida, o visual atual).
+  // Release (v1.10.21): ribDensityForRelease força 'compact', ignorando
+  // o salvo — e btSetRibbonDensity trava qualquer 'expanded' de novo.
+  let dens = 'expanded';
+  try { dens = localStorage.getItem(RIB_DENSITY_KEY) || 'expanded'; } catch (e) { /* ok */ }
+  window.btSetRibbonDensity(ribDensityForRelease(dens, window.btIsReleaseBuild()), false);
+  let autoHide = false;
+  try { autoHide = ribAutoHideSaved(localStorage.getItem(RIB_AUTOHIDE_KEY)); } catch (e) { /* ok */ }
+  window.btSetRibbonAutoHide(autoHide, false);
+  // Overflow (v1.10.19): mede as abas visíveis agora; ao trocar de aba,
+  // a aba que abre (antes escondida, largura 0) é medida na hora.
+  setTimeout(ribApplyOverflowAll, 50);
+  document.addEventListener('click', e => {
+    if (e.target && e.target.closest && e.target.closest('.doc-rib-tab')) {
+      setTimeout(ribApplyOverflowAll, 30);
+    }
+  });
 }
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', btInitCollapsibles);
 else setTimeout(btInitCollapsibles, 0);
@@ -3432,6 +4035,11 @@ window.btToggleMobPane = function (which) {
   if (!wasOn) {
     document.body.classList.add(cls);
     document.getElementById('mob-btn-' + which)?.classList.add('on');
+    // A ribbon estava escondida (display:none) no celular, então o
+    // overflow (☰) não tinha como ser medido antes — e sem recalcular
+    // ao abrir a gaveta os grupos ficavam estourando a gaveta em vez
+    // de irem para o menu. Mede de novo com a gaveta visível.
+    if (which === 'ribbon') setTimeout(ribApplyOverflowAll, 30);
   }
 };
 
@@ -3775,4 +4383,199 @@ window.btToggleBar = function (id, btn, force) {
   };
   if (document.readyState === 'complete') setTimeout(go, 300);
   else window.addEventListener('load', () => setTimeout(go, 300));
+})();
+
+
+/* ── Acessibilidade (v1.10.25): WCAG 2.2 AA + WAI-ARIA APG ──
+   Camada de adequação sem redesenho: nome acessível em botão só de
+   ícone (a partir do title), tabs com role/aria-selected/setas,
+   diálogos com Esc, foco preso e foco restaurado, rótulo de reserva
+   em campo sem label, canvas com nome e estado de ferramenta como
+   aria-pressed. Roda na carga e quando o DOM muda (menus e modais
+   são montados por JS), sem tocar em fluxo nem formato de arquivo. */
+function btA11yIconOnlyName(text, title) {
+  const t = String(text || '').replace(/\s+/g, ' ').trim();
+  const letters = t.replace(/[^\p{L}\p{N}]/gu, '');
+  if (letters.length > 1) return null;          // já tem nome no texto
+  const name = String(title || '').trim();
+  return name || null;
+}
+function btA11yTabIndex(selected, index, count) {
+  return index === selected ? 0 : -1;
+}
+function btA11yNextTab(key, index, count) {
+  if (!count) return index;
+  if (key === 'ArrowRight' || key === 'ArrowDown') return (index + 1) % count;
+  if (key === 'ArrowLeft' || key === 'ArrowUp') return (index - 1 + count) % count;
+  if (key === 'Home') return 0;
+  if (key === 'End') return count - 1;
+  return index;
+}
+if (typeof window !== 'undefined') {
+  window.btA11yIconOnlyName = btA11yIconOnlyName;
+  window.btA11yNextTab = btA11yNextTab;
+}
+(function btA11yInit() {
+  if (typeof document === 'undefined') return;
+  const TAB_GROUPS = [
+    '.tabs .tab-btn',
+    '#ed-tab-image, #ed-tab-doc, #ed-tab-video, #ed-tab-model3d',
+    '[id^="cfg-tab-"]',
+    '.ed-rib-tab', '.vid-rib-tab', '.m3d-rib-tab',
+    '.doc-rib-tab:not(.ed-rib-tab):not(.vid-rib-tab):not(.m3d-rib-tab)',
+  ];
+  const CANVAS_NAMES = {
+    'ed-display': 'Palco do Editor de Imagens (página em edição)',
+    'vid-stage': 'Palco da Animação / Vídeo',
+    'm3d-stage': 'Palco do Modelador 3D',
+    'ss-preview': 'Pré-visualização do spritesheet',
+    'layout-preview': 'Modelo da página',
+  };
+  let lastFocus = null;
+  const visible = el => {
+    if (!el) return false;
+    const s = getComputedStyle(el);
+    return s.display !== 'none' && s.visibility !== 'hidden' && el.getClientRects().length > 0;
+  };
+  const focusables = root => [...root.querySelectorAll(
+    'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]),' +
+    ' textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')].filter(visible);
+  const openDialogs = () => [...document.querySelectorAll('.overlay, #ed-print-preview-overlay')]
+    .filter(visible)
+    .sort((a, b) => (parseInt(getComputedStyle(a).zIndex) || 0) - (parseInt(getComputedStyle(b).zIndex) || 0));
+
+  function enhanceTabs() {
+    for (const sel of TAB_GROUPS) {
+      const tabs = [...document.querySelectorAll(sel)];
+      if (!tabs.length) continue;
+      // Agrupa por pai: cada ribbon tem o seu conjunto de abas.
+      const byParent = new Map();
+      tabs.forEach(t => {
+        const p = t.parentElement;
+        if (!byParent.has(p)) byParent.set(p, []);
+        byParent.get(p).push(t);
+      });
+      byParent.forEach((group, parent) => {
+        if (parent && !parent.getAttribute('role')) parent.setAttribute('role', 'tablist');
+        const selected = Math.max(0, group.findIndex(t =>
+          t.classList.contains('active') || t.classList.contains('on')));
+        group.forEach((t, i) => {
+          t.setAttribute('role', 'tab');
+          t.setAttribute('aria-selected', i === selected ? 'true' : 'false');
+          t.tabIndex = btA11yTabIndex(selected, i, group.length);
+          t.dataset.btA11yTabGroup = sel;
+          if (t.dataset.tab) {
+            if (!t.id) t.id = 'bt-tab-' + t.dataset.tab;
+            const panel = document.getElementById('view-' + t.dataset.tab);
+            if (panel) {
+              panel.setAttribute('role', 'tabpanel');
+              panel.setAttribute('aria-labelledby', t.id);
+              t.setAttribute('aria-controls', panel.id);
+            }
+          }
+        });
+      });
+    }
+  }
+  function enhance() {
+    document.querySelectorAll('button').forEach(b => {
+      if (!b.getAttribute('aria-label')) {
+        const name = btA11yIconOnlyName(b.textContent, b.title);
+        if (name) b.setAttribute('aria-label', name);
+      }
+    });
+    document.querySelectorAll('.ed-tool').forEach(b =>
+      b.setAttribute('aria-pressed', b.classList.contains('active') ? 'true' : 'false'));
+    document.querySelectorAll('input, select, textarea').forEach(el => {
+      if (el.getAttribute('aria-label') || el.getAttribute('aria-labelledby')) return;
+      if (el.id && document.querySelector('label[for="' + el.id + '"]')) return;
+      if (el.closest('label')) return;
+      const name = (el.title || el.placeholder || '').trim();
+      if (name) el.setAttribute('aria-label', name);
+    });
+    document.querySelectorAll('img:not([alt])').forEach(img =>
+      img.setAttribute('alt', (img.title || '').trim()));
+    Object.entries(CANVAS_NAMES).forEach(([id, name]) => {
+      const c = document.getElementById(id);
+      if (c && !c.getAttribute('aria-label')) {
+        c.setAttribute('role', 'img');
+        c.setAttribute('aria-label', name);
+      }
+    });
+    document.querySelectorAll('.overlay').forEach(ov => {
+      const box = ov.querySelector(':scope > div');
+      if (!box) return;
+      if (!box.getAttribute('role')) box.setAttribute('role', 'dialog');
+      box.setAttribute('aria-modal', 'true');
+      if (!box.getAttribute('aria-label') && !box.getAttribute('aria-labelledby')) {
+        const h = box.querySelector('h2, h3');
+        if (h && h.textContent.trim()) box.setAttribute('aria-label', h.textContent.trim());
+      }
+    });
+    const mob = document.getElementById('mob-nav-btn');
+    if (mob) mob.setAttribute('aria-expanded',
+      document.body.classList.contains('mob-nav-open') ? 'true' : 'false');
+    enhanceTabs();
+  }
+  let queued = false;
+  const queue = () => {
+    if (queued) return;
+    queued = true;
+    setTimeout(() => { queued = false; enhance(); }, 60);
+  };
+
+  document.addEventListener('keydown', e => {
+    const dialogs = openDialogs();
+    const top = dialogs[dialogs.length - 1];
+    if (top && e.key === 'Escape') {
+      // Fecha pelo mesmo caminho do clique fora (onclick do overlay);
+      // login e loader não têm esse caminho e não fecham no Esc.
+      if (top.id !== 'login-overlay' && top.id !== 'studio-loader') {
+        e.preventDefault();
+        top.click();
+        queue();
+      }
+      return;
+    }
+    if (top && e.key === 'Tab') {
+      const items = focusables(top);
+      if (!items.length) return;
+      const first = items[0], last = items[items.length - 1];
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+      return;
+    }
+    const tab = e.target.closest && e.target.closest('[role="tab"]');
+    if (tab && ['ArrowRight', 'ArrowLeft', 'ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
+      const group = [...tab.parentElement.querySelectorAll(':scope > [role="tab"]')];
+      const next = group[btA11yNextTab(e.key, group.indexOf(tab), group.length)];
+      if (next && next !== tab) { e.preventDefault(); next.focus(); next.click(); queue(); }
+    }
+  }, true);
+
+  // Foco entra no diálogo ao abrir e volta para quem abriu ao fechar.
+  const seenOpen = new Set();
+  const watchDialogs = () => {
+    const now = new Set(openDialogs());
+    now.forEach(d => {
+      if (!seenOpen.has(d)) {
+        lastFocus = document.activeElement;
+        const items = focusables(d);
+        if (items.length && !d.contains(document.activeElement)) items[0].focus();
+      }
+    });
+    seenOpen.forEach(d => {
+      if (!now.has(d) && lastFocus && document.contains(lastFocus)) lastFocus.focus();
+    });
+    seenOpen.clear();
+    now.forEach(d => seenOpen.add(d));
+  };
+  const start = () => {
+    enhance();
+    new MutationObserver(() => { queue(); watchDialogs(); }).observe(document.body, {
+      childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style'],
+    });
+  };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);
+  else start();
 })();

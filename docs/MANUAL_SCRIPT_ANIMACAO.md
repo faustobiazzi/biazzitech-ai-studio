@@ -64,3 +64,26 @@ f60 rot=360 scale=100 op=0
 ## Dicas
 - O script atua sempre na **camada selecionada** na Timeline (e não executa se a camada estiver travada 🔒).
 - Você pode combinar o **Script Manual** com **Rig 2D**, **Morph** ou **Desenho quadro a quadro** na mesma animação.
+
+---
+
+## Painel da Timeline: redimensionar e recolher
+
+O painel da **Timeline** (embaixo do palco, com a régua de frames e as
+camadas) pode ser **redimensionado**: arraste a **alça fina na borda
+superior** do painel, para cima (aumenta) ou para baixo (diminui).
+
+- **Altura mínima útil: 30 px.** Se arrastar a borda para **abaixo de
+  30 px**, o painel **colapsa** (some, deixando só a barra "Timeline"
+  com o botão ▾) — é só clicar no **▾** para expandir de volta, com a
+  altura de antes.
+- **Altura máxima: 70% da altura da janela** — o painel não cobre o
+  palco inteiro.
+- **Duplo clique na alça** volta à altura padrão (**236 px**).
+- A altura escolhida é **lembrada** ao reabrir o Studio (não vai para o
+  arquivo do projeto).
+- Redimensionar não muda nada nos frames, camadas, zoom, play ou
+  keyframes — só o tamanho do painel.
+
+Print pendente: `56-timeline-redimensionar.png` (alça na borda superior,
+painel mais alto e painel recolhido).

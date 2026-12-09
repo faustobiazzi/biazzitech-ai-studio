@@ -105,15 +105,21 @@ def _lerp(a, b, t):
     return a + (b - a) * t
 
 
-def _polygons(rows):
-    iw, ih = PAGE_W - 2 * MARGIN, PAGE_H - 2 * MARGIN
-    g = GUTTER / 2
+def _polygons(rows, page_w_px=PAGE_W, page_h_px=PAGE_H, margin_px=MARGIN, gutter_px=GUTTER):
+    """Polígonos dos quadros dentro da caixa (margem) da página-alvo.
+
+    Os padrões são a página legada 1600x2400 / margem 48 / sarjeta 28, então os
+    chamadores antigos não mudam. A grade fica sempre dentro da linha de corte
+    (papel); a sangria, quando há, fica fora desta caixa (ver layouts()).
+    """
+    iw, ih = page_w_px - 2 * margin_px, page_h_px - 2 * margin_px
+    g = gutter_px / 2
 
     def X(fx):
-        return MARGIN + fx * iw
+        return margin_px + fx * iw
 
     def Y(fy):
-        return MARGIN + fy * ih
+        return margin_px + fy * ih
 
     polys = []
     for r in rows:
@@ -137,7 +143,60 @@ def _polygons(rows):
     return polys
 
 
+def _poly_to_norm(poly, w, h):
+    """Polígono em px -> frações 0..1 da página (w, h)."""
+    return [[round(x / w, 6), round(y / h, 6)] for x, y in poly]
+
+
+def _norm_to_poly(poly_norm, w, h):
+    """Frações 0..1 -> polígono em px na página (w, h)."""
+    return [[round(fx * w), round(fy * h)] for fx, fy in poly_norm]
+
+
+def _extend_to_bleed(poly, trim_w, trim_h, margin_px, bleed_px):
+    """Estende um quadro até a borda da sangria (só os vértices na borda da caixa).
+
+    poly está em coordenadas do corte (trim); vértices encostados na margem da caixa
+    (x <= margin ou x >= trim_w - margin, idem y) vão para fora do corte, até
+    -bleed_px / trim + bleed_px. Vértices internos (sarjeta) não se mexem. Usado só
+    para painéis marcados com bleed_panel=True ("quadro com sangria").
+    """
+    if bleed_px <= 0:
+        return [list(p) for p in poly]
+    out = []
+    for x, y in poly:
+        if x <= margin_px:
+            x = -bleed_px
+        elif x >= trim_w - margin_px:
+            x = trim_w + bleed_px
+        if y <= margin_px:
+            y = -bleed_px
+        elif y >= trim_h - margin_px:
+            y = trim_h + bleed_px
+        out.append([round(x), round(y)])
+    return out
+
+
+# Tabela mínima de papel (mm, retrato) — espelho de doc_editor.PAPER_PRESETS, que é
+# a canônica. Usada só se doc_editor não puder ser importado (ver _paper_px).
+_PAPER_MM = {"A3": (297, 420), "A4": (210, 297), "A5": (148, 210), "Oficio": (216, 330)}
+
+
+def _paper_px(paper, dpi):
+    """(largura, altura) em px de um preset de papel; doc_editor é a fonte canônica."""
+    try:
+        import doc_editor
+
+        return doc_editor.paper_px(paper, dpi)
+    except Exception:
+        w_mm, h_mm = _PAPER_MM[paper]
+        return int(round(w_mm / 25.4 * dpi)), int(round(h_mm / 25.4 * dpi))
+
+
 def _aspect_of(poly):
+    xs, ys = [p[0] for p in poly], [p[1] for p in poly]
+    ratio = (max(xs) - min(xs)) / max(1, (max(ys) - min(ys)))
+    return min(ASPECTS, key=lambda k: abs(ASPECTS[k] - ratio) / ASPECTS[k])
     xs, ys = [p[0] for p in poly], [p[1] for p in poly]
     ratio = (max(xs) - min(xs)) / max(1, (max(ys) - min(ys)))
     return min(ASPECTS, key=lambda k: abs(ASPECTS[k] - ratio) / ASPECTS[k])
@@ -155,20 +214,49 @@ def _slug(name):
     return s or "modelo"
 
 
-def list_custom():
+def _read_custom_raw():
+    """Itens de custom_layouts.json exatamente como estão no disco (sem normalizar)."""
     try:
         with open(_custom_file(), "r", encoding="utf-8") as f:
             items = json.load(f).get("layouts", [])
         out = []
         for it in items:
             if isinstance(it, dict) and it.get("id") and isinstance(it.get("panels"), list) and it["panels"]:
-                it = dict(it)
-                it["custom"] = True
-                it["count"] = len(it["panels"])
                 out.append(it)
         return out
     except Exception:
         return []
+
+
+def _normalize_custom_item(it):
+    """Cópia de um modelo personalizado em version 2: poly_norm (frações 0..1) + page de origem.
+
+    Modelos antigos (sem version/poly_norm, poly em px 1600x2400) são convertidos na
+    leitura, sem reescrever o arquivo — o disco só muda quando o usuário salvar.
+    """
+    it = dict(it)
+    origin = it.get("page") if isinstance(it.get("page"), dict) else {}
+    ow = float(origin.get("width") or PAGE_W)
+    oh = float(origin.get("height") or PAGE_H)
+    panels = []
+    for p in (it.get("panels") or []):
+        if not isinstance(p, dict):
+            continue
+        p = dict(p)
+        if not p.get("poly_norm") and isinstance(p.get("poly"), list) and p["poly"]:
+            p["poly_norm"] = _poly_to_norm(p["poly"], ow, oh)
+        p.setdefault("bleed_panel", False)
+        panels.append(p)
+    it["panels"] = panels
+    it["version"] = 2
+    it["page"] = {"width": int(ow), "height": int(oh)}
+    it["custom"] = True
+    it["count"] = len(panels)
+    return it
+
+
+def list_custom():
+    return [_normalize_custom_item(it) for it in _read_custom_raw()]
 
 
 def _save_custom(items):
@@ -181,7 +269,7 @@ def _save_custom(items):
 
 def delete_custom(lid):
     with _lock:
-        items = list_custom()
+        items = _read_custom_raw()
         kept = [it for it in items if it["id"] != lid]
         if len(kept) == len(items):
             raise LayoutError("Modelo personalizado não encontrado.")
@@ -639,7 +727,8 @@ def parse_bw_image(png_bytes):
         pts = [[MARGIN + (x - bx0) / bw * iw, MARGIN + (y - by0) / bh * ih] for x, y in poly]
         scaled.append(_snap_straight(pts))
     ordered = _sort_reading_order(scaled)
-    return [{"n": i + 1, "poly": p, "aspect": _aspect_of(p)} for i, p in enumerate(ordered)]
+    return [{"n": i + 1, "poly": p, "poly_norm": _poly_to_norm(p, PAGE_W, PAGE_H),
+             "aspect": _aspect_of(p)} for i, p in enumerate(ordered)]
 
 
 def import_bw_layout(name, data_url_or_bytes):
@@ -662,31 +751,117 @@ def import_bw_layout(name, data_url_or_bytes):
     panels = parse_bw_image(raw)
     desc = f"custom {len(panels)}-panel layout ({', '.join(p['aspect'] for p in panels)})"
     with _lock:
-        items = list_custom()
+        items = _read_custom_raw()
         existing_ids = {l["id"] for l in _builtin_layouts()} | {l["id"] for l in items}
         base = lid = "custom_" + _slug(label)
         n = 2
         while lid in existing_ids:
             lid, n = f"{base}_{n}", n + 1
+        # escrita sempre em version 2: frações + página de origem (poly em px é mantido
+        # por compatibilidade com leitores antigos)
         entry = {"id": lid, "name": f"★ {label}", "description": desc, "count": len(panels),
-                 "panels": panels, "custom": True}
+                 "panels": panels, "custom": True, "version": 2,
+                 "page": {"width": PAGE_W, "height": PAGE_H}}
         items.append(entry)
         _save_custom(items)
     return entry
 
 
-def _builtin_layouts():
+def _builtin_layouts(page_w_px=None, page_h_px=None, margin_px=None, gutter_px=None, bleed_px=0):
+    """Modelos prontos. Sem argumentos: legado 1600x2400/48/28, exatamente como antes.
+
+    Com página-alvo: grade dentro da linha de corte (trim_w x trim_h), margem/sarjeta
+    proporcionais; se bleed_px > 0, a página final tem a sangria ao redor do corte e
+    cada painel ganha poly_norm em frações da página cheia. bleed_panel é False por
+    padrão (só vaza até a sangria o painel marcado — ver _extend_to_bleed).
+    """
+    if page_w_px is None:
+        out = []
+        for lid, name, desc, rows in _DEFS:
+            polys = _polygons(rows)
+            out.append({"id": lid, "name": name, "description": desc, "count": len(polys),
+                        "panels": [{"n": i + 1, "poly": p, "aspect": _aspect_of(p)} for i, p in enumerate(polys)]})
+        return out
+    full_w, full_h = page_w_px + 2 * bleed_px, page_h_px + 2 * bleed_px
     out = []
     for lid, name, desc, rows in _DEFS:
-        polys = _polygons(rows)
-        out.append({"id": lid, "name": name, "description": desc, "count": len(polys),
-                    "panels": [{"n": i + 1, "poly": p, "aspect": _aspect_of(p)} for i, p in enumerate(polys)]})
+        polys = _polygons(rows, page_w_px, page_h_px, margin_px, gutter_px)
+        panels = []
+        for i, p in enumerate(polys):
+            pp = [[x + bleed_px, y + bleed_px] for x, y in p]
+            panels.append({"n": i + 1, "poly": pp, "aspect": _aspect_of(pp),
+                           "poly_norm": _poly_to_norm(pp, full_w, full_h), "bleed_panel": False})
+        out.append({"id": lid, "name": name, "description": desc, "count": len(panels), "panels": panels})
     return out
 
 
-def layouts():
-    return {"page": {"width": PAGE_W, "height": PAGE_H, "margin": MARGIN},
-            "layouts": _builtin_layouts() + list_custom()}
+def _custom_layout_for_target(item, trim_w, trim_h, margin_px, bleed_px, full_w, full_h):
+    """Modelo personalizado re-escalado para a página-alvo (frações 0..1 -> px do corte).
+
+    A grade é mapeada para dentro da linha de corte; só o painel com bleed_panel=True
+    vaza até a borda da sangria. Não há objeto balão: balão continua sendo
+    desenho/texto cortado pelo quadro.
+    """
+    panels = []
+    for p in item.get("panels") or []:
+        norm = p.get("poly_norm")
+        if norm:
+            poly = [[round(bleed_px + fx * trim_w), round(bleed_px + fy * trim_h)] for fx, fy in norm]
+        elif isinstance(p.get("poly"), list) and p["poly"]:
+            ow = float((item.get("page") or {}).get("width") or PAGE_W)
+            oh = float((item.get("page") or {}).get("height") or PAGE_H)
+            poly = [[round(bleed_px + x / ow * trim_w), round(bleed_px + y / oh * trim_h)]
+                    for x, y in p["poly"]]
+        else:
+            continue
+        if p.get("bleed_panel") and bleed_px > 0:
+            trimmed = [[x - bleed_px, y - bleed_px] for x, y in poly]
+            extended = _extend_to_bleed(trimmed, trim_w, trim_h, margin_px, bleed_px)
+            poly = [[x + bleed_px, y + bleed_px] for x, y in extended]
+            out_norm = _poly_to_norm(poly, full_w, full_h)
+        else:
+            # sem sangria, as frações de origem são a grade canônica: preservá-las
+            # verbatim evita deriva por arredondamento px -> fração -> px
+            out_norm = norm if norm else _poly_to_norm(poly, full_w, full_h)
+        panels.append({"n": p.get("n") or len(panels) + 1, "poly": poly, "aspect": _aspect_of(poly),
+                       "poly_norm": out_norm,
+                       "bleed_panel": bool(p.get("bleed_panel"))})
+    out = dict(item)
+    out["panels"] = panels
+    out["count"] = len(panels)
+    return out
+
+
+def layouts(paper=None, dpi=None, bleed_mm=0):
+    """Modelos de página. Sem argumentos: resposta legada idêntica à atual
+    (página 1600x2400, margem 48, sarjeta 28).
+
+    Com paper ("A4", "A3", "A5", "Oficio"): página no papel a `dpi` (padrão 300),
+    margem/sarjeta proporcionais ao legado (margin = round(48/1600 * largura),
+    gutter = round(28/1600 * largura)) e sangria `bleed_mm` ao redor do corte.
+    A grade fica dentro da linha de corte; a página cheia (com sangria) é
+    width_px/height_px, e trim_width_px/trim_height_px é o corte.
+    """
+    if not paper:
+        return {"page": {"width": PAGE_W, "height": PAGE_H, "margin": MARGIN},
+                "layouts": _builtin_layouts() + list_custom()}
+    dpi = int(dpi or 300)
+    bleed_mm = float(bleed_mm or 0)
+    if bleed_mm < 0 or bleed_mm > 10:
+        raise LayoutError("Sangria fora do suportado (0 a 10 mm).")
+    trim_w, trim_h = _paper_px(paper, dpi)
+    margin_px = int(round(MARGIN / PAGE_W * trim_w))
+    gutter_px = int(round(GUTTER / PAGE_W * trim_w))
+    bleed_px = int(round(bleed_mm / 25.4 * dpi))
+    page = {"width": trim_w + 2 * bleed_px, "height": trim_h + 2 * bleed_px,
+            "width_px": trim_w + 2 * bleed_px, "height_px": trim_h + 2 * bleed_px,
+            "trim_width_px": trim_w, "trim_height_px": trim_h,
+            "paper": paper, "dpi": dpi, "margin_px": margin_px, "gutter_px": gutter_px,
+            "bleed_mm": bleed_mm}
+    customs = [_custom_layout_for_target(it, trim_w, trim_h, margin_px, bleed_px,
+                                         page["width_px"], page["height_px"])
+               for it in list_custom()]
+    return {"page": page, "layouts": _builtin_layouts(trim_w, trim_h, margin_px, gutter_px, bleed_px) + customs}
 
 
 def get(lid):

@@ -97,13 +97,21 @@
     if (current) sel.value = current;
   }
 
-  // Switch "Carregar fontes do sistema" + botão "Importar fonte", ao lado do <select> de fontes
+  // Switch "Carregar fontes do sistema" + botão "Importar fonte", ao lado do <select> de fontes.
+  // Empilhados (v1.10.14): o switch em cima e o botão "Importar fonte"
+  // embaixo, em vez de lado a lado — a barra da Formatação fica mais
+  // baixa. O número de fontes do sistema ("218 fontes do sistema") não
+  // fica visível na barra: vai para o mouseover do switch (sw.title).
+  // O <span> info só mostra mensagens transitórias (carregando,
+  // importando, erro) e fica escondido no estado normal.
   function controls(sel, base, onChange) {
     const wrap = document.createElement('div');
-    wrap.style.cssText = 'display:flex;gap:8px;align-items:center;flex-wrap:wrap;font-size:11.5px';
+    wrap.style.cssText = 'display:flex;flex-direction:column;gap:4px;align-items:flex-start;flex-wrap:wrap;font-size:11.5px';
     const sw = document.createElement('label');
     sw.style.cssText = 'display:inline-flex;align-items:center;gap:5px;cursor:pointer';
     sw.title = 'Lista as fontes instaladas neste computador/celular (Windows, Linux, Android/Termux). Fica salvo.';
+    const SYS_TITLE = sw.title;
+    const updateSysTitle = () => { sw.title = systemOn ? SYS_TITLE + ' (' + systemFonts.length + ' fontes do sistema)' : SYS_TITLE + ' (fontes do sistema desligadas)'; };
     const chk = document.createElement('input');
     chk.type = 'checkbox';
     chk.checked = systemOn;
@@ -120,26 +128,27 @@
     inp.style.display = 'none';
     imp.appendChild(inp);
     const info = document.createElement('span');
-    info.style.cssText = 'color:#8b949e';
+    info.style.cssText = 'color:#8b949e;display:none';
+    const setInfo = msg => { info.textContent = msg || ''; info.style.display = msg ? '' : 'none'; };
     wrap.append(sw, imp, info);
     const reload = () => { const cur = sel.value; fillSelect(sel, base, cur); };
     chk.onchange = async () => {
-      info.textContent = chk.checked ? 'carregando lista…' : '';
-      try { await setSystem(chk.checked); info.textContent = chk.checked ? `${systemFonts.length} fontes do sistema` : ''; }
-      catch (e) { info.textContent = 'reinicie o Studio para listar as fontes do sistema'; chk.checked = false; systemOn = false; }
+      setInfo(chk.checked ? 'carregando lista…' : '');
+      try { await setSystem(chk.checked); setInfo(''); updateSysTitle(); }
+      catch (e) { setInfo('reinicie o Studio para listar as fontes do sistema'); chk.checked = false; systemOn = false; updateSysTitle(); }
       reload();
     };
     inp.onchange = async () => {
       try {
-        info.textContent = 'importando…';
+        setInfo('importando…');
         const got = await importFiles(inp.files);
         reload();
         if (got.length) { sel.value = got[got.length - 1].family; if (onChange) onChange(sel.value); }
-        info.textContent = got.length ? `✔ ${got.map(f => f.family).join(', ')}` : '';
-      } catch (e) { info.textContent = ''; alert('Não foi possível importar a fonte: ' + e.message); }
+        setInfo(got.length ? `✔ ${got.map(f => f.family).join(', ')}` : '');
+      } catch (e) { setInfo(''); alert('Não foi possível importar a fonte: ' + e.message); }
       inp.value = '';
     };
-    init().then(() => { reload(); if (systemOn) info.textContent = `${systemFonts.length} fontes do sistema`; });
+    init().then(() => { reload(); updateSysTitle(); });
     sel.addEventListener('change', () => { ensure(sel.value).then(ok => { if (ok && onChange) onChange(sel.value); }); });
     return wrap;
   }

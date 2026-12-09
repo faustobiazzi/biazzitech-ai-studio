@@ -1,4 +1,4 @@
-# 🗿 Manual das Novidades — Modelador 3D, Guia 3D, Rig 2D e Seleção
+# 🗿 Manual das Novidades — Modelador 3D, Guia 3D, Rig 2D, Seleção e Máscara VTuber
 
 Guia rápido das novas ferramentas integradas entre o **Modelador 3D**, o **Editor de Imagens** e a aba **Animação / Vídeo** (v1.8.0).
 
@@ -10,7 +10,7 @@ Guia rápido das novas ferramentas integradas entre o **Modelador 3D**, o **Edit
 
 - **Ribbon separada por categorias:**
   - **📄 Arquivo:** `📄 Novo (Limpar Palco)`, `📂 Abrir .bt3d`, `📥 Importar .OBJ/.STL`, `💾 Salvar .bt3d`, `⬇ .OBJ` e `⬇ .STL`.
-  - **🧱 Objetos & Formas:** primitivas (`+Esfera`, `+Cubo`, `+Cilindro`, `+Dorso`, `+Mão`, `+Boneco`), opção **`Adicionar ao palco`** (empilha novas peças sem apagar as existentes), seletor de objetos, **`🔗 Agrupar`**, **`🔓 Desagrupar`** e **`🗑️`** (excluir selecionado).
+  - **🧱 Objetos & Formas:** primitivas (Esfera, Cubo, Cilindro, Pirâmide e Trapézio, cada botão com o ícone da sua forma em vez do “+” genérico — patch v1.10.23; `+Dorso`, `+Mão`, `+Boneco`), opção **`Adicionar ao palco`** (empilha novas peças sem apagar as existentes), seletor de objetos, **`🔗 Agrupar`**, **`🔓 Desagrupar`** e **`🗑️`** (excluir selecionado).
   - **🔨 Malha & Simetria:** `▦ Subdividir`, `Simetria X` e `Arame`.
   - **👁️ Vistas & Motor:** `⊞ 5 Vistas`, `↺ Restaurar 5` e alternância entre **Canvas 2D** e **WebGL2 (MatCap GPU)**.
 - **Ferramenta `📦 Sel./Mover`:**
@@ -44,10 +44,15 @@ Guia rápido das novas ferramentas integradas entre o **Modelador 3D**, o **Edit
 
 ## 4. Guia 3D no Editor de Imagens e Animação / Vídeo (Rascunho no 3D, Importação e Exportação)
 
+- **Guia 3D no Editor de Imagens e na Animação / Vídeo:** as primitivas (Cubo 3D, Esfera, Cilindro, Pirâmide e Trapézio) têm o ícone da forma no botão (patch v1.10.23), com o nome no tooltip; o comportamento de adicionar ao palco não muda.
+
 ![Guia 3D — Rascunhar no 3D e Controle de Exportação](img/16-guia3d-rascunho.png)
 
 - **Importar modelos externos:** clique em **`📥 .OBJ/.STL/.bt3d`** dentro de **Referência 3D** (Editor de Imagens) ou na aba **💡 Guia 3D** (Animação / Vídeo) para trazer esculturas do Modelador 3D ou arquivos externos.
 - **`🖌️ Rascunhar no 3D`:** com o modo ativo, use **Lápis/Pincel**, **Borracha**, **Cor** e **Tamanho** da barra de ferramentas para desenhar diretamente sobre a superfície do modelo 3D.
+- **Câmera: tipos de lente/projeção (patch v1.10.31):** na aba **📷 Câmera** da Guia 3D (Imagens e Vídeo), além de Yaw/Pitch/Dist/FOV, o seletor **Lente** troca a projeção: **Perspectiva** (padrão, como sempre foi), **Ortográfica** (paralelas não convergem, boa para isométrico e referência técnica, na mesma escala da perspectiva no alvo), **Fisheye** (grande-angular extrema, linhas curvam) e **Panorâmica** (cilíndrica, curva horizontal para cenário/fundo). O slider **Distorção** (0–100) controla a força nas duas últimas — em 0, volta à perspectiva. Arquivo antigo, sem esses campos, abre em Perspectiva.
+- **Efeitos de foco pré-definidos (patch v1.10.31):** o seletor **Foco**, na mesma aba, oferece **Sem foco** (padrão, tudo nítido), **Retrato** (fundo desfocado), **Macro** (plano de foco bem raso), **Paisagem** (quase tudo nítido, desfoque leve) e **Tilt-shift** (faixa nítida no meio, efeito miniatura). **Dist. foco** escolhe a profundidade nítida e **Intensidade** a força do desfoque; Retrato/Macro/Paisagem desfocam pela profundidade real da cena. Handles, gizmos de luz e seleção ficam sempre nítidos. No Vídeo, mudar a distância de foco entre keyframes faz **rack focus**; tipo de lente e preset de foco trocam no ponto médio entre keyframes.
+  - [PRINT: 63-guia3d-camera-foco.png — Guia 3D com Lente em Fisheye e Foco em Retrato (ou Tilt-shift), aba Câmera visível com os seletores e sliders, nos dois editores se der]
 - **Referência por padrão vs. Parte da cena:**
   - Por padrão, toda camada **Guia 3D** serve apenas de referência e **não sai** na exportação.
   - Marque **`Exportar na cena`** se quiser incluir o modelo 3D (e seus rascunhos) no arquivo exportado (`PNG`, `JPG`, `PDF`, `MP4`, `GIF`).
@@ -80,4 +85,61 @@ Guia rápido das novas ferramentas integradas entre o **Modelador 3D**, o **Edit
 - **Remover modelos customizados (`✕`):** cards customizados/externos exibem o botão `✕`, perguntando se deseja remover apenas da lista atual ou também apagar o arquivo do disco.
 - **Pastas de Rig por objeto e limites de rotação:** organize juntas em pastas/subpastas por objeto (`📁+ Pasta`) e restrinja os eixos de cada junta (**Vertical `Rot X`**, **Horizontal `Rot Z`**, **Giro `Rot Y`**) com presets (`🔓 Livre`, `↕ Só Vert.`, `↔ Só Horiz.`, `🔒 Travar`).
 - **Aba `💡 Luzes` e Painel de Pintura 3D:** adicione múltiplas luzes coloridas no Modelador 3D, use a paleta de cores/tamanho/opacidade/ponta na pintura, converta a malha em script com **`⇄ Modelo → Código`** e use **`Ctrl+Z` / `Ctrl+Y`** (até 25 ações).
+
+---
+
+## 8. Máscara VTuber pré-definida (mockup, patch v1.10.32)
+
+> **É um mockup/protótipo**, não um editor VTuber completo: a máscara é
+> pré-definida (âncoras fixas), o yaw/pitch é aproximação 2D, não há
+> câmera virtual e gravar para a timeline ainda é caminho futuro.
+
+- **Abrir:** editor de **Vídeo → Animação & Rig → 🎭 Máscara VTuber
+  (mockup)**. A prévia tem fundo transparente; o quadriculado é só
+  referência visual. O personagem de exemplo é uma lagartixa/gecko laranja de olhos grandes, sorrisão e crista (patch v1.10.35), desenhada por código,
+  sem asset externo e sem usar foto como textura; tronco e patas ficam fora da máscara transparente. As sobrancelhas do controle viram crista/cílios discretos sobre os olhos no exemplo.
+- **O que foi reaproveitado:** o modelo é um rig compatível com o
+  **Rig 2D** existente (bones, pai/filho, comprimento, ângulo,
+  `bone.part`, pose e âncoras calculadas pela mesma estrutura), com
+  partes em ordem de camada: cabelo de trás, rosto/base, olhos,
+  sobrancelhas, boca, cabelo da frente e acessório. O render usa o
+  canvas transparente do palco de Vídeo. O código novo é o modelo
+  facial pré-definido, a deformação das partes e o adaptador de face
+  mesh para parâmetros.
+- **Simulação sem webcam:** sliders de cabeça X/Y, inclinação, virar
+  rosto, cima/baixo, piscada esquerda/direita, olhar X/Y,
+  sobrancelhas, boca abrir e sorriso. **Calibrar neutro** usa a pose
+  atual como referência; **Sensibilidade** e **Suavização** ajustam a
+  resposta; **Mostrar âncoras/partes** exibe as caixas do modelo.
+- **Desenho próprio:** escolha a parte e use **📂 Imagem da parte**
+  (PNG/JPG/WebP, de preferência transparente), ou **🖼 Imagem única**
+  para recortar uma imagem pelas regiões pré-definidas.
+  **Restaurar exemplo** volta à lagartixa de código.
+  **💾 Exportar .btmask** / **📂 Importar .btmask** salvam e carregam
+  a configuração e as partes no formato versionado `.btmask` v1; uma
+  cópia leve também fica no navegador quando cabe. Isso não altera
+  `.btvideo` nem `.btpic`.
+- **Webcam opcional:** **📷 Rastreamento por webcam** abre uma janela
+  isolada. Nada é baixado e a webcam não liga até clicar em
+  **Baixar módulo e ligar webcam** nela. Esse clique baixa o módulo
+  externo **MediaPipe Face Landmarker**
+  (`@mediapipe/tasks-vision@1.2.3`, **Apache-2.0**; bundle/WASM de
+  `cdn.jsdelivr.net` e modelo de `storage.googleapis.com`) — por isso
+  essa etapa precisa de internet na primeira vez. O processamento é
+  local, em baixa resolução/FPS para hardware modesto; nenhum frame é
+  enviado ou gravado, só parâmetros numéricos de cabeça/olhos/boca
+  chegam ao Studio neste PC. **Desligar webcam** para as tracks;
+  fechar a janela também para. Sem internet/permissão, o modo
+  simulado continua funcionando.
+- **OBS:** **🟩 Página OBS transparente** abre `/vtuber-obs.html`.
+  No OBS, adicione uma **Browser Source** apontando para esse endereço
+  no mesmo PC/localhost (ex.: `http://127.0.0.1:9090/vtuber-obs.html`,
+  ajustando a porta do Studio). O fundo é transparente; a máscara e os
+  parâmetros sincronizam pelo estado local em memória. Não é uma
+  câmera virtual.
+- **Limites atuais:** máscara editável livre, física secundária,
+  gravação de keyframes para a timeline e câmera virtual não fazem
+  parte deste mockup. O botão **Gravar p/ timeline (futuro)** está
+  desabilitado de propósito.
+  - [PRINT: 64-mascara-vtuber-mockup.png — modal da Máscara VTuber (mockup) com a prévia transparente, sliders de simulação e botões de webcam/OBS; se der, a página OBS transparente ao lado]
 

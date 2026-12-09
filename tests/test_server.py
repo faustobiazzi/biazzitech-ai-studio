@@ -85,6 +85,58 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(self.call("/api/godot/export", {"image": "nao_existe.png", "frame_w": 8, "frame_h": 8})[0], 400)
         self.assertEqual(self.call("/api/godot/download", {"name": "../../users.json"})[0], 404)
 
+    def test_comic_layouts_with_paper_params_and_image_export_pdf(self):
+        import base64
+        import re
+
+        # sem query: resposta legada idêntica
+        st, _, raw = self.call("/api/comic/layouts")
+        self.assertEqual(st, 200)
+        legacy = json.loads(raw)
+        self.assertEqual(legacy["page"], {"width": 1600, "height": 2400, "margin": 48})
+        # com query: A4 300 dpi, margem/sarjeta proporcionais
+        st, _, raw = self.call("/api/comic/layouts?paper=A4&dpi=300&bleed_mm=0")
+        self.assertEqual(st, 200)
+        d = json.loads(raw)
+        self.assertEqual((d["page"]["width_px"], d["page"]["height_px"]), (2480, 3508))
+        self.assertEqual((d["page"]["margin_px"], d["page"]["gutter_px"]), (74, 43))
+        self.assertGreaterEqual(len(d["layouts"]), 20)
+        st, _, _ = self.call("/api/comic/layouts?paper=X9&dpi=300")
+        self.assertEqual(st, 400)
+
+        def page(color):
+            return {"merged_rgba_b64": base64.b64encode(color * 12).decode(),
+                    "width": 4, "height": 3, "paper": "A4", "dpi": 150}
+
+        # /api/image/export-pdf: 2 páginas, layout normal, MediaBox em pontos
+        st, h, raw = self.call("/api/image/export-pdf",
+                               {"name": "revista", "pages": [page(b"\xff\x00\x00\xff"), page(b"\x00\x00\xff\xff")]})
+        self.assertEqual(st, 200)
+        self.assertEqual(h["Content-Type"], "application/pdf")
+        self.assertIn("revista.pdf", h["Content-Disposition"])
+        self.assertTrue(raw.startswith(b"%PDF-1.4"))
+        self.assertIn(b"/MediaBox [0 0 595 842]", raw)
+        self.assertEqual(len(re.findall(rb"/Type /Page(?![a-zA-Z])", raw)), 2)
+        # brochura: sufixo no nome + Duplex no catálogo
+        st, h, raw = self.call("/api/image/export-pdf",
+                               {"name": "revista", "pages": [page(b"\x00\xff\x00\xff")] * 5,
+                                "options": {"layout": "booklet"}})
+        self.assertEqual(st, 200)
+        self.assertIn("revista_brochura.pdf", h["Content-Disposition"])
+        self.assertIn(b"/DuplexFlipShortEdge", raw)
+        # fiel via navegador: contrato 501 com hint (não implementado aqui)
+        st, _, raw = self.call("/api/image/export-pdf",
+                               {"pages": [page(b"\x00\xff\x00\xff")], "options": {"faithful": True}})
+        self.assertEqual(st, 501)
+        self.assertTrue(json.loads(raw)["message"])
+        # sem páginas: 400; rota antiga de página única continua funcionando
+        self.assertEqual(self.call("/api/image/export-pdf", {"pages": []})[0], 400)
+        st, _, raw = self.call("/api/editor/export-pdf",
+                               {"name": "pagina", "width": 4, "height": 3,
+                                "merged_rgba_b64": base64.b64encode(b"\xff\x00\x00\xff" * 12).decode()})
+        self.assertEqual(st, 200)
+        self.assertIn(b"/MediaBox [0 0 4 3]", raw)
+
     def test_providers_never_expose_full_keys(self):
         write_env(GROQ_API_KEY="gsk_segredo_muito_longo_123456")
         router.load_env()
