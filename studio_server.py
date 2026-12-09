@@ -532,12 +532,26 @@ MediaPipe Face Landmarker (Apache-2.0) de cdn.jsdelivr.net e o modelo de
 storage.googleapis.com. A webcam só liga após esse clique; o processamento é local,
 em baixa resolução/FPS, e nenhum frame é enviado ou gravado. Saem daqui apenas
 parâmetros numéricos (cabeça, olhos e boca) para o Studio neste PC.</p>
+<canvas id="vtuber-track-canvas" width="640" height="640" style="width:100%;max-height:380px;object-fit:contain;border-radius:10px;background:#0b0f17;display:block;margin-bottom:8px"></canvas>
+<label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;margin:0 0 8px"><input id="vtuber-track-show-cam" type="checkbox" checked> Mostrar câmera de conferência</label>
 <video id="vtuber-track-video" autoplay muted playsinline aria-label="Prévia local da webcam"></video>
 <p><button id="vtuber-track-start" type="button">📷 Baixar módulo e ligar webcam</button>
 <button id="vtuber-track-stop" type="button" disabled>Desligar webcam</button></p>
-<p id="vtuber-track-status" role="status" aria-live="polite">Webcam desligada.</p>
+<p style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+<button id="vtuber-track-rec-start" type="button">🔴 Gravar VTuber</button>
+<button id="vtuber-track-rec-stop" type="button" disabled>⏹ Parar e enviar p/ Editor</button>
+<span id="vtuber-track-rec-timer" style="font-size:12px;color:#fca5a5;font-variant-numeric:tabular-nums;display:none">00:00</span>
+<label style="display:inline-flex;align-items:center;gap:5px;font-size:12px"><input id="vtuber-track-rec-mic" type="checkbox"> 🎙 Incluir microfone</label>
+<a id="vtuber-track-rec-dl" style="display:none;color:#93c5fd;font-size:12px" download="vtuber_gravacao.webm">⬇ Baixar .webm</a>
+</p>
+<p style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+<button id="vtuber-track-back" type="button">← Voltar ao Editor de Vídeo</button>
+<a href="/vtuber-obs.html" target="_blank" rel="noopener" style="color:#93c5fd;font-size:12px">📺 Abrir saída Stream / OBS</a>
+</p>
+<p id="vtuber-track-status" role="status" aria-live="polite">Modo teste pronto. Ligue a webcam ou grave a tela do VTuber.</p>
 </main>
 <script src="/ui/video_rig2d.js"></script>
+<script src="/ui/lizandra_png.js"></script>
 <script src="/ui/vtuber_mask.js"></script>
 </body></html>""".encode("utf-8")
 
@@ -2801,6 +2815,9 @@ class StudioHandler(BaseHTTPRequestHandler):
                         _VTUBER_STATE["config"] = cfg
                         _VTUBER_STATE["configRev"] = int(
                             _VTUBER_STATE.get("configRev") or 0) + 1
+                if "pendingVideo" in req:
+                    pv = req.get("pendingVideo")
+                    _VTUBER_STATE["pendingVideo"] = pv if isinstance(pv, dict) and pv.get("video_url") else None
                 _VTUBER_STATE["updatedAt"] = int(time.time() * 1000)
                 snapshot = dict(_VTUBER_STATE)
             self._send_json(200, {"ok": True, "updatedAt": snapshot["updatedAt"]})

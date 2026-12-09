@@ -1634,6 +1634,11 @@
               <option value="lighter">Adicionar (brilho)</option>
             </select>
           </label>
+          <label id="vid-clip-x-wrap">X: <input id="vid-clip-x" type="number" step="1" value="0" style="width:52px" oninput="vidUpdateClipTrackProp('x', this.value)"></label>
+          <label id="vid-clip-y-wrap">Y: <input id="vid-clip-y" type="number" step="1" value="0" style="width:52px" oninput="vidUpdateClipTrackProp('y', this.value)"></label>
+          <label id="vid-clip-scale-wrap">Esc(%): <input id="vid-clip-scale" type="number" min="5" max="500" step="1" value="100" style="width:52px" oninput="vidUpdateClipTrackProp('scale', this.value)"></label>
+          <label id="vid-clip-rot-wrap">Rot(°): <input id="vid-clip-rot" type="number" min="-360" max="360" step="1" value="0" style="width:50px" oninput="vidUpdateClipTrackProp('rot', this.value)"></label>
+          <button class="mini-btn" id="vid-clip-reset-btn" onclick="vidResetClipTransform()" title="Centralizar vídeo e voltar escala/rotação ao padrão">↺ Centro</button>
           <button class="mini-btn" onclick="vidSplitSelected()" title="Cortar clipe no frame atual">✂️ Split</button>
           <button class="mini-btn" id="vid-clip-link-btn" onclick="vidToggleSelectedLink()" title="Vincular ou desincronizar camada irmã (vídeo ↔ áudio)">🔗 Vinculado</button>
           <button class="mini-btn" onclick="vidDeleteSelectedClip()" title="Remover clipe selecionado">🗑️ Deletar</button>
@@ -2162,7 +2167,10 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
         <h3 style="margin:0 0 10px 0;font-size:var(--fs-xl);color:var(--accent)">🗂 Datalog de Alterações (Majors &amp; Minors)</h3>
         <div style="display:flex;flex-direction:column;gap:8px;font-size:var(--fs-lg);line-height:1.5">
           <div>
-            <strong>v1.12.0 (Atual)</strong> — <b>Máscara VTuber &amp; .btmask:</b> criador próprio (<b>Novo</b>/<b>Wizard</b>), abertura e round-trip de <code>.btmask</code> em camadas e páginas de humor no Editor de Imagens (com associação no duplo clique), dropdown dinâmico <b>Humor</b> com pré-carregamento na prévia, <b>física secundária</b> selecionável por item (<code>bust</code> separado do torso estático, cauda, asas, mãos, acessório), franja/cauda à frente, rotação até 360°, exemplo <b>Coiso</b>, biblioteca local e keyframes na timeline. <b>Timeline &amp; Animação:</b> coluna de camadas redimensionável até 25% da tela, renomear camada com duplo clique/menu, seleção múltipla de frames para inserir/excluir em lote com aviso de interpolação/morph. <b>Editor de Imagens &amp; Modelador 3D:</b> botões sem ícone preservados na ribbon compacta, painel de Camadas colapsado alinhado ao canto direito e balão de ajuda de Pintura 3D sem corte. <b>Launcher:</b> opção <b>Abrir em janela dedicada (modo App)</b> isolada via <code>--app</code>.
+            <strong>v1.12.1 (Atual)</strong> — <b>VTuber no celular, gravação ao vivo e PiP no Editor de Vídeo:</b> permissão de câmera no manifesto do APK e prévia ao vivo em <code>/vtuber-track.html</code> (modo webcam ou teste simulado); novos botões <b>🔴 Gravar VTuber</b> (com opção <b>🎙 Incluir microfone</b> e cronômetro), download <code>.webm</code>, link para saída <b>Stream/OBS</b> e retorno direto ao Editor com importação automática na trilha (com fallback de duração para WebM). <b>Editor de Vídeo (PiP):</b> faixas de vídeo agora aceitam posição <code>X</code>/<code>Y</code>, escala (<code>5%–500%</code>), rotação e reset ao centro pela barra do clipe.
+          </div>
+          <div>
+            <strong>v1.12.0</strong> — <b>Máscara VTuber &amp; .btmask:</b> criador próprio (<b>Novo</b>/<b>Wizard</b>), abertura e round-trip de <code>.btmask</code> em camadas e páginas de humor no Editor de Imagens (com associação no duplo clique), dropdown dinâmico <b>Humor</b> com pré-carregamento na prévia, <b>física secundária</b> selecionável por item (<code>bust</code> separado do torso estático, cauda, asas, mãos, acessório), franja/cauda à frente, rotação até 360°, exemplo <b>Coiso</b>, biblioteca local e keyframes na timeline. <b>Timeline &amp; Animação:</b> coluna de camadas redimensionável até 25% da tela, renomear camada com duplo clique/menu, seleção múltipla de frames para inserir/excluir em lote com aviso de interpolação/morph. <b>Editor de Imagens &amp; Modelador 3D:</b> botões sem ícone preservados na ribbon compacta, painel de Camadas colapsado alinhado ao canto direito e balão de ajuda de Pintura 3D sem corte. <b>Launcher:</b> opção <b>Abrir em janela dedicada (modo App)</b> isolada via <code>--app</code>.
           </div>
           <div>
             <strong>v1.11.0</strong> — <b>Consolidação dos patches v1.10.1 a v1.10.35 abaixo:</b>

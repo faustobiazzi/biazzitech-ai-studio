@@ -905,9 +905,17 @@
       const vh = vt.videoEl.videoHeight || vidState.h;
       const sc = Math.min(vidState.w / vw, vidState.h / vh);
       const dw = vw * sc, dh = vh * sc;
-      const dx = (vidState.w - dw) / 2, dy = (vidState.h - dh) / 2;
+      const vx = Number(vt.x) || 0;
+      const vy = Number(vt.y) || 0;
+      const vScale = Math.max(0.05, Math.min(5, (vt.scale != null ? Number(vt.scale) : 100) / 100));
+      const vRot = (Number(vt.rot) || 0) * Math.PI / 180;
       drawClipWithTransitions(ctx, clip, vidState.curFrame, () => {
-        ctx.drawImage(vt.videoEl, dx, dy, dw, dh);
+        ctx.save();
+        ctx.translate(vidState.w / 2 + vx, vidState.h / 2 + vy);
+        if (vRot) ctx.rotate(vRot);
+        if (vScale !== 1) ctx.scale(vScale, vScale);
+        ctx.drawImage(vt.videoEl, -dw / 2, -dh / 2, dw, dh);
+        ctx.restore();
       }, (vt.opacity != null ? vt.opacity : 100) / 100, vt.blend || 'source-over');
     });
 
@@ -2120,12 +2128,21 @@
     if ($('vid-clip-tr-f-wrap')) $('vid-clip-tr-f-wrap').style.display = isVid ? '' : 'none';
     if ($('vid-clip-op-wrap')) $('vid-clip-op-wrap').style.display = isVid ? '' : 'none';
     if ($('vid-clip-blend-wrap')) $('vid-clip-blend-wrap').style.display = isVid ? '' : 'none';
+    if ($('vid-clip-x-wrap')) $('vid-clip-x-wrap').style.display = isVid ? '' : 'none';
+    if ($('vid-clip-y-wrap')) $('vid-clip-y-wrap').style.display = isVid ? '' : 'none';
+    if ($('vid-clip-scale-wrap')) $('vid-clip-scale-wrap').style.display = isVid ? '' : 'none';
+    if ($('vid-clip-rot-wrap')) $('vid-clip-rot-wrap').style.display = isVid ? '' : 'none';
+    if ($('vid-clip-reset-btn')) $('vid-clip-reset-btn').style.display = isVid ? '' : 'none';
     if (isVid) {
       if ($('vid-clip-tr-in')) $('vid-clip-tr-in').value = ref.clip.transitionIn || 'none';
       if ($('vid-clip-tr-out')) $('vid-clip-tr-out').value = ref.clip.transitionOut || 'none';
       if ($('vid-clip-tr-f')) $('vid-clip-tr-f').value = String(ref.clip.transFrames || 12);
       if ($('vid-clip-op')) $('vid-clip-op').value = String(ref.track.opacity != null ? Math.round(ref.track.opacity) : 100);
       if ($('vid-clip-blend')) $('vid-clip-blend').value = ref.track.blend || 'source-over';
+      if ($('vid-clip-x')) $('vid-clip-x').value = String(Math.round(ref.track.x || 0));
+      if ($('vid-clip-y')) $('vid-clip-y').value = String(Math.round(ref.track.y || 0));
+      if ($('vid-clip-scale')) $('vid-clip-scale').value = String(ref.track.scale != null ? Math.round(ref.track.scale) : 100);
+      if ($('vid-clip-rot')) $('vid-clip-rot').value = String(Math.round(ref.track.rot || 0));
     }
     const lb = $('vid-clip-link-btn');
     if (lb) {
@@ -2160,6 +2177,21 @@
     if (!ref || ref.kind !== 'video') return;
     if (prop === 'opacity') ref.track.opacity = Math.max(0, Math.min(100, Number(val) || 0));
     else if (prop === 'blend') ref.track.blend = String(val || 'source-over');
+    else if (prop === 'x') ref.track.x = Number(val) || 0;
+    else if (prop === 'y') ref.track.y = Number(val) || 0;
+    else if (prop === 'scale') ref.track.scale = Math.max(5, Math.min(500, Number(val) || 100));
+    else if (prop === 'rot') ref.track.rot = Math.max(-360, Math.min(360, Number(val) || 0));
+    renderStage();
+  };
+
+  window.vidResetClipTransform = function () {
+    const ref = getSelectedClipRef();
+    if (!ref || ref.kind !== 'video') return;
+    ref.track.x = 0;
+    ref.track.y = 0;
+    ref.track.scale = 100;
+    ref.track.rot = 0;
+    syncClipPropsBar();
     renderStage();
   };
 
@@ -3039,7 +3071,8 @@
       const d = await res.json();
       if (!d.ok) throw new Error(d.message || 'Erro ao importar vídeo');
       const vEl = await loadVideoElement(d.video_url);
-      const durSec = Math.max(0.2, vEl.duration || 5);
+      const rawDur = Number.isFinite(vEl.duration) && vEl.duration > 0 ? vEl.duration : 5;
+      const durSec = Math.max(0.2, rawDur);
       const asset = {
         id: d.asset_id || Math.random().toString(36).slice(2, 8),
         type: 'video',
@@ -3062,12 +3095,86 @@
     }
   };
 
+  const _importedVtuberUrls = new Set();
+  window.vidImportRecordedVtuberVideo = async function (meta) {
+    if (!meta || !meta.video_url || _importedVtuberUrls.has(meta.video_url)) return false;
+    _importedVtuberUrls.add(meta.video_url);
+    try {
+      const vEl = await loadVideoElement(meta.video_url);
+      const rawDur = Number.isFinite(vEl.duration) && vEl.duration > 0 ? vEl.duration : (Number(meta.durationSec) || 5);
+      const durSec = Math.max(0.2, rawDur);
+      const asset = {
+        id: meta.asset_id || ('vt_' + Math.random().toString(36).slice(2, 8)),
+        type: 'video',
+        name: meta.name || 'VTuber Gravação',
+        video_url: meta.video_url,
+        audio_url: meta.audio_url || '',
+        durationSec: durSec,
+      };
+      if (!vidState.assets.some(x => x.video_url === asset.video_url)) {
+        vidState.assets.push(asset);
+      }
+      renderAssetsList();
+      await window.vidInsertVideoAsset(asset.id, vEl);
+      if (window.setStatus) setStatus(`🎭 Vídeo VTuber adicionado à trilha: ${asset.name} (${durSec.toFixed(1)}s)`);
+      return true;
+    } catch (e) {
+      _importedVtuberUrls.delete(meta.video_url);
+      return false;
+    }
+  };
+
+  async function consumePendingVtuberVideo() {
+    let pending = null;
+    try {
+      const raw = localStorage.getItem('biazzitech.vtuber.pendingVideo');
+      if (raw) pending = JSON.parse(raw);
+    } catch (e) {}
+    if (!pending || !pending.video_url) {
+      try {
+        const res = await fetch('/api/vtuber/state?paramsOnly=1', { cache: 'no-store' });
+        if (res.ok) {
+          const d = await res.json();
+          if (d && d.pendingVideo && d.pendingVideo.video_url) pending = d.pendingVideo;
+        }
+      } catch (e) {}
+    }
+    if (pending && pending.video_url) {
+      try { localStorage.removeItem('biazzitech.vtuber.pendingVideo'); } catch (e) {}
+      fetch('/api/vtuber/state', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pendingVideo: null })
+      }).catch(() => {});
+      await window.vidImportRecordedVtuberVideo(pending);
+    }
+  }
+
+  try {
+    const vtCh = new BroadcastChannel('biazzitech-vtuber-mask-v1');
+    vtCh.addEventListener('message', ev => {
+      if (ev.data && ev.data.type === 'vtuber-video-ready' && ev.data.video) {
+        try { localStorage.removeItem('biazzitech.vtuber.pendingVideo'); } catch (e) {}
+        fetch('/api/vtuber/state', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pendingVideo: null })
+        }).catch(() => {});
+        window.vidImportRecordedVtuberVideo(ev.data.video);
+      }
+    });
+  } catch (e) {}
+  window.addEventListener('focus', () => { consumePendingVtuberVideo(); });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) consumePendingVtuberVideo();
+  });
+  setTimeout(consumePendingVtuberVideo, 900);
+
   window.vidInsertVideoAsset = async function (assetId, preloadedVideoEl) {
     const asset = vidState.assets.find(x => x.id === assetId && x.type === 'video');
     if (!asset) return;
     try {
       const vEl = preloadedVideoEl || await loadVideoElement(asset.video_url);
-      const durSec = Math.max(0.2, vEl.duration || asset.durationSec || 5);
+      const rawDur = Number.isFinite(vEl.duration) && vEl.duration > 0 ? vEl.duration : (Number(asset.durationSec) || 5);
+      const durSec = Math.max(0.2, rawDur);
       const startF = vidState.curFrame || 1;
       const neededTotal = startF + Math.ceil(durSec * vidState.fps);
       if (neededTotal > vidState.totalFrames && neededTotal <= 1200) {
@@ -3354,6 +3461,10 @@
         muted: !!vt.muted,
         opacity: vt.opacity != null ? vt.opacity : 100,
         blend: vt.blend || 'source-over',
+        x: Number(vt.x) || 0,
+        y: Number(vt.y) || 0,
+        scale: vt.scale != null ? Number(vt.scale) : 100,
+        rot: Number(vt.rot) || 0,
         linkGroupId: vt.linkGroupId || '',
         linked: vt.linked !== false,
         clips: (vt.clips || []).map(c => ({ ...c })),
@@ -3473,6 +3584,10 @@
           muted: !!vtData.muted,
           opacity: vtData.opacity != null ? vtData.opacity : 100,
           blend: vtData.blend || 'source-over',
+          x: Number(vtData.x) || 0,
+          y: Number(vtData.y) || 0,
+          scale: vtData.scale != null ? Number(vtData.scale) : 100,
+          rot: Number(vtData.rot) || 0,
           linkGroupId: vtData.linkGroupId || '',
           linked: vtData.linked !== false,
           videoEl: vEl,
