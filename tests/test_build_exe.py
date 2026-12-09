@@ -70,6 +70,9 @@ class BuildExeTest(unittest.TestCase):
         txt = read("publicar.ps1")
         self.assertIn("function Verificar-FerramentasExe", txt)
         self.assertIn("Verificar-FerramentasExe $limpo", txt)
+        self.assertIn("gh release upload", txt)
+        self.assertIn("gh release edit $tag --draft=false", txt)
+        self.assertIn("o rascunho $tag ja tem assets; nada foi sobrescrito.", txt)
         # o build dentro do publicar roda sem perguntar de novo
         self.assertIn('build_exe.ps1") -NaoInterativo', txt)
         for termo in ("pypdf", "tkinter", "UPX", "PyInstaller"):
