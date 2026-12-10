@@ -292,24 +292,45 @@ Guia rápido das novas ferramentas integradas entre o **Modelador 3D**, o **Edit
      (faltou reconstruir o escondido) e PNG pesado (reduza para
      ~512–1024 px por parte). O mesmo tutorial está dentro do modal,
      em **Tutorial: seu próprio modelo VTuber**.
-- **Webcam opcional:** **📷 Rastreamento por webcam** abre uma janela
-  isolada. Nada é baixado e a webcam não liga até clicar em
-  **Baixar módulo e ligar webcam** nela. Esse clique baixa o módulo
+- **Webcam opcional (PiP na prévia):** ligue o checkbox
+  **📷 Câmera / rastrear** na Máscara VTuber. A câmera aparece em PiP
+  pequeno no canto da prévia do modelo e o rastreamento facial dirige
+  a personagem ali mesmo, sem abrir outra tela; o botão 👁 oculta o
+  PiP sem desligar o rastreamento. Desligada por padrão: nada é
+  baixado e a webcam não liga até esse clique, que baixa o módulo
   externo **MediaPipe Face Landmarker**
   (`@mediapipe/tasks-vision@1.2.3`, **Apache-2.0**; bundle/WASM de
   `cdn.jsdelivr.net` e modelo de `storage.googleapis.com`) — por isso
   essa etapa precisa de internet na primeira vez. O processamento é
   local, em baixa resolução/FPS para hardware modesto; nenhum frame é
   enviado ou gravado, só parâmetros numéricos de cabeça/olhos/boca
-  chegam ao Studio neste PC. **Desligar webcam** para as tracks;
-  fechar a janela também para. Sem internet/permissão, o modo
-  simulado continua funcionando.
+  chegam à prévia neste PC. Desmarcar o checkbox ou fechar a janela
+  para as tracks; permissão negada desmarca o checkbox com aviso e o
+  modo simulado continua funcionando. A página separada
+  (**🎥 Gravar / página avançada**, `/vtuber-track.html`) fica para
+  gravação vídeo/microfone e uso avançado/OBS.
 - **OBS:** **🟩 Página OBS transparente** abre `/vtuber-obs.html`.
   No OBS, adicione uma **Browser Source** apontando para esse endereço
   no mesmo PC/localhost (ex.: `http://127.0.0.1:9090/vtuber-obs.html`,
   ajustando a porta do Studio). O fundo é transparente; a máscara e os
   parâmetros sincronizam pelo estado local em memória. Não é uma
   câmera virtual.
+- **Captura de vídeo (ribbon do Editor de Vídeo):** em
+  **Camadas & Mídia → 🎥 Capturar vídeo**, grave **tela/janela/aba**
+  ou **webcam** direto pelo navegador, com **🎙 Incluir microfone**
+  e **🔊 Incluir áudio da tela/aba** quando o navegador oferece.
+  Ao parar, o clipe `.webm` entra direto na trilha (com trilha de
+  áudio vinculada quando há áudio) e pode ser baixado. A captura
+  roda no navegador em contexto seguro (localhost/HTTPS) e nunca
+  é silenciosa: o navegador sempre pede para escolher a tela e
+  confirmar a permissão explicitamente, sem contorno desse
+  seletor — o caso de uso é tutorial, como gravar a tela
+  explicando cada função do Studio. Vale a tela do dispositivo
+  onde o navegador está
+  aberto — inclusive em acesso remoto pelo navegador. No
+  APK/WebView a captura de tela pode não existir; o painel avisa
+  e a webcam continua como opção quando oferecida. Fechar o painel
+  ou apertar Esc durante a gravação cancela e para as tracks.
 - **Limites atuais:** pseudo-3D é crossfade/parallax/deformação, não
   reconstrução 3D; recorte é por região retangular, sem remoção
   automática de fundo; gravação de keyframes para a timeline e câmera

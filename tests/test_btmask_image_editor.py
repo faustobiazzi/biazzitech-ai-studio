@@ -42,7 +42,7 @@ class BtmaskImageEditorTests(unittest.TestCase):
             self.assertIn(needle, mask, needle)
 
     def test_version_and_docs(self):
-        self.assertEqual(_load("VERSION").strip(), "1.12.1")
+        self.assertEqual(_load("VERSION").strip(), "1.12.4")
         for path in ("CHANGELOG.md", "docs/release_notes/v1.11.0.md",
                      "studio_ui.html", "docs/MANUAL_3D_E_EDICAO.md"):
             self.assertIn("v1.11.7", _load(path), path)

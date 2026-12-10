@@ -757,6 +757,24 @@ class TestVtuberMaskServer(unittest.TestCase):
         self.assertIn('id="vtuber-track-start"', text)
         self.assertIn('id="vtuber-track-stop"', text)
 
+    def test_tracking_embed_pip_compact_with_isolated_csp(self):
+        status, headers, body = self.call("/vtuber-track.html?embed=1")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("Content-Security-Policy"),
+                         studio_server.StudioHandler.VTUBER_TRACK_CSP)
+        text = body.decode("utf-8")
+        self.assertIn('data-vtuber-embed="1"', text)
+        self.assertIn('id="vtuber-track-video"', text)
+        self.assertNotIn('id="vtuber-track-canvas"', text)
+        self.assertNotIn('id="vtuber-track-rec-start"', text)
+        # Página completa continua com gravação/OBS.
+        status, headers, body = self.call("/vtuber-track.html")
+        self.assertEqual(status, 200)
+        text = body.decode("utf-8")
+        self.assertIn('id="vtuber-track-rec-start"', text)
+        self.assertIn('id="vtuber-track-rec-mic"', text)
+        self.assertIn("Gravar / página avançada", _load("studio_ui.html"))
+
     def test_state_clamps_params_and_sanitizes_config(self):
         cfg = {
             "format": "biazzitech-mask", "version": 1, "sensitivity": 99,
@@ -949,7 +967,7 @@ class TestVtuberMaskStatic(unittest.TestCase):
         self.assertIn("Tutorial: monte sua própria personagem VTuber", html)
         self.assertIn("Lizandra é apenas o exemplo", html)
         self.assertIn("folha de personagem anime", html)
-        self.assertEqual(_load("VERSION").strip(), "1.12.1")
+        self.assertEqual(_load("VERSION").strip(), "1.12.4")
         for path in ("CHANGELOG.md", "docs/release_notes/v1.11.0.md",
                      "studio_ui.html"):
             src = _load(path)
@@ -1034,6 +1052,72 @@ class TestVtuberMaskStatic(unittest.TestCase):
         for kw in ("Rig 2D", ".btmask", "MediaPipe", "Apache-2.0",
                    "OBS", "Browser Source", "64-mascara-vtuber-mockup.png"):
             self.assertIn(kw, manual)
+
+class TestVtuberCameraPip1122(unittest.TestCase):
+    def test_checkbox_pip_wiring_and_default_off(self):
+        html = _load("studio_ui.html")
+        js = _load("ui/vtuber_mask.js")
+        css = _load("ui/studio.css")
+        self.assertIn('id="vtuber-camera-toggle" type="checkbox"', html)
+        self.assertIn("📷 Câmera / rastrear", html)
+        self.assertIn('id="vtuber-camera-pip"', html)
+        self.assertIn('allow="camera"', html)
+        self.assertNotIn('allow="camera; microphone"', html)
+        self.assertIn("/vtuber-track.html?embed=1", js)
+        self.assertIn("setCameraPip(false)", js)  # abrir/fechar desliga
+        self.assertIn("bt-vtuber-camera-stop", js)
+        self.assertIn("bt-vtuber-camera-status", js)
+        self.assertIn("ev.origin !== location.origin", js)
+        self.assertIn("cameraPipHidden", js)
+        self.assertIn(".vtuber-camera-pip", css)
+        self.assertIn(".vtuber-camera-pip.is-hidden", css)
+        # Checkbox nasce desmarcado (sem checked no HTML).
+        m = re.search(r'id="vtuber-camera-toggle"[^>]*>', html)
+        self.assertIsNotNone(m)
+        self.assertNotIn("checked", m.group(0))
+
+    def test_no_duplicated_mood_or_recording_blocks(self):
+        js = _load("ui/vtuber_mask.js")
+        for name in ("function applyMoodPreset", "function preloadMoodAssets",
+                     "var MOOD_PRESETS", "function startRecording",
+                     "function pickRecMime", "function updateRecTimer"):
+            self.assertEqual(js.count(name), 1, name)
+        self.assertNotIn("refreshMoodSelect();\n    refreshMoodSelect();", js)
+
+    def test_android_mic_permission_only_what_was_requested(self):
+        manifest_path = os.path.join(ROOT, "android/app/src/main/AndroidManifest.xml")
+        if not os.path.exists(manifest_path):
+            self.skipTest("android/ excluido na copia publica (.publicignore)")
+        manifest = _load("android/app/src/main/AndroidManifest.xml")
+        kt = _load("android/app/src/main/java/br/com/biazzitech/studio/MainActivity.kt")
+        self.assertIn("android.permission.RECORD_AUDIO", manifest)
+        self.assertIn("RESOURCE_AUDIO_CAPTURE", kt)
+        self.assertIn("RESOURCE_VIDEO_CAPTURE", kt)
+        self.assertIn("pendingPermissionResources", kt)
+        self.assertIn("req.grant(wanted)", kt)
+        self.assertNotIn("grant(arrayOf(PermissionRequest.RESOURCE_VIDEO_CAPTURE))", kt)
+
+    def test_update_bat_warns_and_aborts_without_confirmation(self):
+        bat = _load("bat/Update_aplicativo.bat")
+        self.assertIn("Salve seu trabalho", bat)
+        self.assertIn("set /p", bat)
+        self.assertLess(bat.index("set /p"), bat.index("taskkill /F"))
+        self.assertIn("Atualizacao cancelada", bat)
+        self.assertIn("exit /b 1", bat)
+
+    def test_video_pip_labelled_per_track(self):
+        html = _load("studio_ui.html")
+        self.assertIn("PiP da faixa:", html)
+        self.assertIn("valem para todos os clipes desta faixa", html)
+        self.assertIn("vid-clip-pip-lbl", _load("ui/video_studio.js"))
+
+    def test_docs_1121_and_1122(self):
+        changelog = _load("CHANGELOG.md")
+        self.assertIn("## v1.12.2", changelog)
+        self.assertIn("## v1.12.1", changelog)
+        self.assertIn("v1.12.4 (Atual)", _load("studio_ui.html"))
+        self.assertIn("Câmera / rastrear", _load("docs/MANUAL_3D_E_EDICAO.md"))
+        self.assertIn("v1.12.2", _load("docs/release_notes/v1.12.2.md"))
 
 
 if __name__ == "__main__":

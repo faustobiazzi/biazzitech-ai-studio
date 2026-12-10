@@ -1639,6 +1639,8 @@
     lastFrame: 0,
     channel: null,
     wizard: { open: false, guided: true, step: 0, maxStep: 0, itemId: null },
+    cameraPipOn: false,
+    cameraPipHidden: false,
     aiDraft: null
   };
   try {
@@ -1945,57 +1947,49 @@
     setStatus('Humor selecionado: ' + lbl + '.');
   }
 
-  var MOOD_PRESETS = {
-    neutral: { smile: 0, brow: 0, mouthOpen: 0, blinkL: 0, blinkR: 0, gazeX: 0, gazeY: 0 },
-    happy: { smile: 0.9, brow: 0.2, mouthOpen: 0.65, blinkL: 0, blinkR: 0, gazeX: 0, gazeY: 0 },
-    angry: { smile: -0.2, brow: -0.85, mouthOpen: 0.55, blinkL: 0, blinkR: 0, gazeX: 0, gazeY: 0 },
-    sad: { smile: -0.1, brow: 0.85, mouthOpen: 0.1, blinkL: 0, blinkR: 0, gazeX: 0, gazeY: 0 },
-    surprised: { smile: 0, brow: 0.65, mouthOpen: 0.95, blinkL: 0, blinkR: 0, gazeX: 0, gazeY: 0 },
-    bored: { smile: 0, brow: 0, mouthOpen: 0, blinkL: 0.58, blinkR: 0.58, gazeX: 0, gazeY: 0 },
-    embarrassed: { smile: 0.5, brow: 0.75, mouthOpen: 0, blinkL: 0.5, blinkR: 0.5, gazeX: 0, gazeY: 0 },
-    pout: { smile: 0, brow: 0.3, mouthOpen: 0, blinkL: 0, blinkR: 0, gazeX: 0.45, gazeY: 0 },
-    wink: { smile: 0.75, brow: 0.1, mouthOpen: 0.1, blinkL: 0.95, blinkR: 0, gazeX: 0, gazeY: 0 },
-    mouthClosed: { smile: 0, brow: 0, mouthOpen: 0, blinkL: 0, blinkR: 0 },
-    mouthOpen: { smile: 0, brow: 0, mouthOpen: 0.85, blinkL: 0, blinkR: 0 }
-  };
 
-  function preloadMoodAssets() {
-    var onLd = function () { if (state.modalOpen) drawModal(); };
-    var liz = (typeof window !== 'undefined' && window.LIZANDRA_ASSETS) || null;
-    if (liz) {
-      Object.keys(liz).forEach(function (k) {
-        if (/^expr/i.test(k) && liz[k]) {
-          var im = getAsset(liz[k], onLd);
-          if (im) featherTopImage(im, onLd);
+  // Câmera na prévia principal: o PiP embute a página de rastreamento em
+  // modo compacto (mesmo motor MediaPipe e mesma CSP isolada da página
+  // separada, sem afrouxar a CSP global do Studio). Os parâmetros chegam
+  // pelo estado local que pollTracking() já consome; a página separada
+  // continua existindo para gravação vídeo/mic e OBS.
+  function setCameraPip(on) {
+    var pip = $('vtuber-camera-pip');
+    var frame = $('vtuber-camera-frame');
+    var toggle = $('vtuber-camera-toggle');
+    state.cameraPipOn = !!on;
+    if (toggle) toggle.checked = !!on;
+    if (!pip || !frame) return;
+    if (on) {
+      state.cameraPipHidden = false;
+      pip.classList.remove('is-hidden');
+      pip.hidden = false;
+      if (!frame.getAttribute('src')) {
+        frame.setAttribute('src', '/vtuber-track.html?embed=1');
+      }
+      setStatus('Ligando a câmera no PiP: baixando o módulo opcional ' +
+        'MediaPipe e pedindo a webcam...');
+    } else {
+      try {
+        if (frame.contentWindow) {
+          frame.contentWindow.postMessage(
+            { type: 'bt-vtuber-camera-stop' }, location.origin);
         }
-      });
+      } catch (e) { }
+      frame.removeAttribute('src');
+      pip.hidden = true;
+      pip.classList.remove('is-hidden');
+      state.cameraPipHidden = false;
+      var badge = $('vtuber-track-badge');
+      if (badge) badge.textContent = '○ Modo simulado';
     }
-    var exprs = state.config && state.config.model && state.config.model.expressions;
-    if (exprs && typeof exprs === 'object') {
-      Object.keys(exprs).forEach(function (ek) {
-        var comps = exprs[ek] && exprs[ek].components;
-        if (!comps) return;
-        Object.keys(comps).forEach(function (ck) {
-          if (comps[ck] && comps[ck].dataUrl) getAsset(comps[ck].dataUrl, onLd);
-        });
-      });
+    var hideBtn = $('vtuber-camera-pip-hide');
+    if (hideBtn) {
+      hideBtn.setAttribute('aria-pressed', 'false');
+      hideBtn.setAttribute('aria-label',
+        'Ocultar câmera sem desligar o rastreamento');
+      hideBtn.textContent = '👁';
     }
-  }
-
-  function applyMoodPreset(moodId) {
-    var preset = MOOD_PRESETS[moodId] || MOOD_PRESETS.neutral;
-    Object.keys(preset).forEach(function (k) {
-      state.target[k] = preset[k];
-      state.current[k] = preset[k];
-    });
-    state.target = normalizeParams(state.target);
-    state.current = normalizeParams(state.current);
-    syncSliders();
-    drawModal();
-    postState(false);
-    var def = EXPRESSION_DEFS.find(function (e) { return e.id === moodId; });
-    var lbl = (customExpr && customExpr.label) || (def && def.label) || moodId;
-    setStatus('Humor selecionado: ' + lbl + '.');
   }
 
   function open() {
@@ -2003,7 +1997,7 @@
     if (!overlay) return;
     overlay.style.display = 'flex';
     state.modalOpen = true;
-    refreshMoodSelect();
+    setCameraPip(false);
     refreshMoodSelect();
     syncControls();
     syncSliders();
@@ -2020,6 +2014,7 @@
   }
 
   function close() {
+    setCameraPip(false);
     var overlay = $('vtuber-overlay');
     if (overlay) overlay.style.display = 'none';
     state.modalOpen = false;
@@ -3504,11 +3499,51 @@
     var kfAdd = $('vtuber-keyframe-add');
     if (kfAdd) kfAdd.addEventListener('click', addCurrentKeyframe);
     refreshKeyframeList();
+
+    var cameraToggle = $('vtuber-camera-toggle');
+    if (cameraToggle) {
+      cameraToggle.addEventListener('change', function (ev) {
+        setCameraPip(!!ev.target.checked);
+        if (!ev.target.checked) {
+          setStatus('Câmera desligada. Modo simulado continua funcionando.');
+        }
+      });
+    }
+    var cameraHide = $('vtuber-camera-pip-hide');
+    if (cameraHide) {
+      cameraHide.addEventListener('click', function () {
+        state.cameraPipHidden = !state.cameraPipHidden;
+        var pip = $('vtuber-camera-pip');
+        if (pip) pip.classList.toggle('is-hidden', state.cameraPipHidden);
+        cameraHide.setAttribute('aria-pressed',
+          state.cameraPipHidden ? 'true' : 'false');
+        cameraHide.setAttribute('aria-label', state.cameraPipHidden
+          ? 'Mostrar câmera (rastreamento continua ligado)'
+          : 'Ocultar câmera sem desligar o rastreamento');
+        cameraHide.textContent = state.cameraPipHidden ? '🙈' : '👁';
+      });
+    }
+    window.addEventListener('message', function (ev) {
+      if (ev.origin !== location.origin || !ev.data ||
+          ev.data.type !== 'bt-vtuber-camera-status') return;
+      if (ev.data.status === 'error') {
+        setCameraPip(false);
+        setStatus(ev.data.message ||
+          'Não foi possível ligar a câmera. Confira a permissão da webcam.');
+      } else if (ev.data.status === 'active' && state.cameraPipOn) {
+        var badge = $('vtuber-track-badge');
+        if (badge) badge.textContent = '● Rastreamento ativo (câmera no PiP)';
+        setStatus('● Câmera ligada no PiP: rastreando localmente, ' +
+          'só parâmetros numéricos chegam à prévia.');
+      } else if (ev.data.status === 'starting' && state.cameraPipOn) {
+        setStatus(ev.data.message || 'Ligando a câmera...');
+      }
+    });
     $('vtuber-track-open').addEventListener('click', function () {
       var win = window.open('/vtuber-track.html', 'bt-vtuber-track',
         'width=520,height=760');
       setStatus(win
-        ? 'Janela de rastreamento aberta. O download do módulo e a webcam só começam após o clique nela.'
+        ? 'Página de gravação aberta. Para só rastrear, use o checkbox 📷 Câmera / rastrear aqui na prévia.'
         : 'O navegador bloqueou a janela de rastreamento; permita pop-ups para este site local.');
     });
     $('vtuber-obs-open').addEventListener('click', function () {
@@ -3569,8 +3604,9 @@
   }
 
   function initTrack() {
+    var embed = !!(document.body && document.body.dataset.vtuberEmbed);
     var startBtn = $('vtuber-track-start');
-    if (!startBtn) return;
+    if (!startBtn && !embed) return;
     var stopBtn = $('vtuber-track-stop');
     var recStartBtn = $('vtuber-track-rec-start');
     var recStopBtn = $('vtuber-track-rec-stop');
@@ -3578,16 +3614,11 @@
     var recTimerEl = $('vtuber-track-rec-timer');
     var recDl = $('vtuber-track-rec-dl');
     var backBtn = $('vtuber-track-back');
-    var recStartBtn = $('vtuber-track-rec-start');
-    var recStopBtn = $('vtuber-track-rec-stop');
-    var recDl = $('vtuber-track-rec-dl');
-    var backBtn = $('vtuber-track-back');
     var video = $('vtuber-track-video');
     var trackCanvas = $('vtuber-track-canvas');
     var showCam = $('vtuber-track-show-cam');
     var status = $('vtuber-track-status');
     var stream = null, landmarker = null, running = false, lastDetect = 0, lastPost = 0;
-    var mediaRecorder = null, recChunks = [], recStream = null, recMicStream = null, recRaf = 0, recTimerId = 0, recStartedAt = 0, recHasAudio = false, recBlobUrl = '';
     var mediaRecorder = null, recChunks = [], recStream = null, recMicStream = null, recRaf = 0, recTimerId = 0, recStartedAt = 0, recHasAudio = false, recBlobUrl = '';
     var mirror = true;
     var trackCfg = sanitizeConfig(state.config);
@@ -3606,6 +3637,13 @@
       showCam.addEventListener('change', function () {
         video.style.display = showCam.checked ? '' : 'none';
       });
+    }
+    function notifyParent(kind, msg) {
+      if (!embed || !window.parent || window.parent === window) return;
+      try {
+        window.parent.postMessage({ type: 'bt-vtuber-camera-status',
+          status: kind, message: msg }, location.origin);
+      } catch (e) { }
     }
     function say(msg) { if (status) status.textContent = msg; }
     function setMirror(value) {
@@ -3658,6 +3696,7 @@
       }).catch(function () { });
     }
     function stop() {
+      var wasRunning = running;
       running = false;
       if (stream) stream.getTracks().forEach(function (t) { t.stop(); });
       stream = null;
@@ -3666,13 +3705,17 @@
         try { landmarker.close(); } catch (e) { }
       }
       landmarker = null;
-      startBtn.disabled = false;
+      if (startBtn) startBtn.disabled = false;
       if (stopBtn) stopBtn.disabled = true;
       say('Webcam desligada. Nenhum frame foi enviado ou gravado.');
+      if (wasRunning) notifyParent('stopped', 'Webcam desligada.');
     }
     async function start() {
-      startBtn.disabled = true;
+      if (running) return;
+      if (startBtn) startBtn.disabled = true;
       say('Baixando o módulo opcional MediaPipe Face Landmarker e pedindo a webcam...');
+      notifyParent('starting',
+        'Ligando a câmera no PiP: baixando o módulo opcional MediaPipe e pedindo a webcam...');
       try {
         try {
           var stateRes = await fetch('/api/vtuber/state', { cache: 'no-store' });
@@ -3707,6 +3750,7 @@
         running = true;
         if (stopBtn) stopBtn.disabled = false;
         say('● Webcam ligada: rastreando localmente. Só parâmetros numéricos saem desta página.');
+        notifyParent('active', 'Webcam ligada e rastreando.');
         (function frame(now) {
           if (!running) return;
           if (video.readyState >= 2 && now - lastDetect >= 66) {
@@ -3721,9 +3765,11 @@
         })(performance.now());
       } catch (err) {
         stop();
-        say('Não foi possível iniciar o rastreamento (' +
+        var errMsg = 'Não foi possível iniciar o rastreamento (' +
           (err && err.name ? err.name : 'erro') +
-          '). Confira permissão da webcam, internet para o módulo opcional e tente de novo; o modo simulado continua funcionando.');
+          '). Confira permissão da webcam, internet para o módulo opcional e tente de novo; o modo simulado continua funcionando.';
+        say(errMsg);
+        notifyParent('error', errMsg);
       }
     }
     function pickRecMime(hasAudio) {
@@ -3846,127 +3892,7 @@
         try { mediaRecorder.stop(); } catch (e) { }
       }
     }
-    function pickRecMime(hasAudio) {
-      if (typeof MediaRecorder === 'undefined' || !MediaRecorder.isTypeSupported) return '';
-      var candidates = hasAudio
-        ? ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm']
-        : ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
-      for (var i = 0; i < candidates.length; i++) {
-        if (MediaRecorder.isTypeSupported(candidates[i])) return candidates[i];
-      }
-      return '';
-    }
-    function updateRecTimer() {
-      if (!recTimerEl) return;
-      var sec = Math.max(0, Math.floor((Date.now() - recStartedAt) / 1000));
-      var mm = String(Math.floor(sec / 60)).padStart(2, '0');
-      var ss = String(sec % 60).padStart(2, '0');
-      recTimerEl.textContent = mm + ':' + ss;
-    }
-    async function startRecording() {
-      if (!trackCanvas || !trackCanvas.captureStream || typeof MediaRecorder === 'undefined') {
-        say('Gravação direta do canvas não é suportada neste navegador.');
-        return;
-      }
-      if (mediaRecorder && mediaRecorder.state === 'recording') return;
-      try {
-        recChunks = [];
-        recHasAudio = false;
-        if (recBlobUrl) { try { URL.revokeObjectURL(recBlobUrl); } catch (e) { } recBlobUrl = ''; }
-        if (recDl) recDl.style.display = 'none';
-        var canvasStream = trackCanvas.captureStream(24);
-        var tracks = canvasStream.getVideoTracks().slice();
-        if (recMicChk && recMicChk.checked && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-          try {
-            recMicStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
-            recMicStream.getAudioTracks().forEach(function (t) { tracks.push(t); recHasAudio = true; });
-          } catch (micErr) {
-            recMicStream = null;
-          }
-        }
-        recStream = new MediaStream(tracks);
-        var mime = pickRecMime(recHasAudio);
-        mediaRecorder = mime ? new MediaRecorder(recStream, { mimeType: mime }) : new MediaRecorder(recStream);
-        mediaRecorder.ondataavailable = function (ev) {
-          if (ev.data && ev.data.size > 0) recChunks.push(ev.data);
-        };
-        mediaRecorder.onstop = async function () {
-          if (recRaf) { cancelAnimationFrame(recRaf); recRaf = 0; }
-          if (recTimerId) { clearInterval(recTimerId); recTimerId = 0; }
-          if (recTimerEl) recTimerEl.style.display = 'none';
-          if (recStream) { recStream.getTracks().forEach(function (t) { t.stop(); }); recStream = null; }
-          if (recMicStream) { recMicStream.getTracks().forEach(function (t) { t.stop(); }); recMicStream = null; }
-          if (recStartBtn) recStartBtn.disabled = false;
-          if (recStopBtn) recStopBtn.disabled = true;
-          var blob = new Blob(recChunks, { type: mime || 'video/webm' });
-          if (!blob.size) { say('Gravação vazia — tente gravar por pelo menos 1 segundo.'); return; }
-          var fileName = 'vtuber_' + Date.now() + '.webm';
-          if (recDl) {
-            recBlobUrl = URL.createObjectURL(blob);
-            recDl.href = recBlobUrl;
-            recDl.download = fileName;
-            recDl.style.display = 'inline-block';
-          }
-          say('Enviando gravação para o Editor de Vídeo...');
-          try {
-            var res = await fetch('/api/video/import-video', {
-              method: 'POST',
-              headers: {
-                'X-File-Name': encodeURIComponent(fileName),
-                'X-Separate-Audio': recHasAudio ? '1' : '0'
-              },
-              body: blob
-            });
-            var d = await res.json();
-            if (!d || !d.ok || !d.video_url) throw new Error((d && d.message) || 'Falha ao importar vídeo');
-            var meta = {
-              asset_id: d.asset_id,
-              name: d.name || fileName,
-              video_url: d.video_url,
-              audio_url: d.audio_url || '',
-              durationSec: Math.max(0.5, (Date.now() - recStartedAt) / 1000),
-              createdAt: Date.now()
-            };
-            try { localStorage.setItem('biazzitech.vtuber.pendingVideo', JSON.stringify(meta)); } catch (e) { }
-            try {
-              var ch = new BroadcastChannel(CHANNEL);
-              ch.postMessage({ type: 'vtuber-video-ready', video: meta });
-              ch.close();
-            } catch (e) { }
-            fetch('/api/vtuber/state', {
-              method: 'POST', headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ pendingVideo: meta })
-            }).catch(function () { });
-            say('✅ Gravação salva (' + fileName + ') e enviada para o Editor de Vídeo! Clique em "← Voltar ao Editor de Vídeo".');
-          } catch (err) {
-            say('Gravação salva localmente (baixe o .webm acima), mas falhou ao enviar ao Editor: ' + (err && err.message ? err.message : err));
-          }
-        };
-        mediaRecorder.start(500);
-        recStartedAt = Date.now();
-        if (recTimerEl) { recTimerEl.style.display = 'inline'; updateRecTimer(); }
-        recTimerId = setInterval(updateRecTimer, 500);
-        if (recStartBtn) recStartBtn.disabled = true;
-        if (recStopBtn) recStopBtn.disabled = false;
-        say('🔴 Gravando VTuber' + (recHasAudio ? ' + microfone' : '') + '... clique em "Parar e enviar p/ Editor" ao terminar.');
-        (function recLoop(now) {
-          if (!mediaRecorder || mediaRecorder.state !== 'recording') return;
-          drawTrackPreview(now);
-          recRaf = requestAnimationFrame(recLoop);
-        })(performance.now());
-      } catch (err) {
-        if (recTimerId) { clearInterval(recTimerId); recTimerId = 0; }
-        if (recTimerEl) recTimerEl.style.display = 'none';
-        if (recMicStream) { recMicStream.getTracks().forEach(function (t) { t.stop(); }); recMicStream = null; }
-        say('Não foi possível iniciar a gravação: ' + (err && err.message ? err.message : err));
-      }
-    }
-    function stopRecording() {
-      if (mediaRecorder && mediaRecorder.state === 'recording') {
-        try { mediaRecorder.stop(); } catch (e) { }
-      }
-    }
-    startBtn.addEventListener('click', start);
+    if (startBtn) startBtn.addEventListener('click', start);
     if (stopBtn) stopBtn.addEventListener('click', stop);
     if (recStartBtn) recStartBtn.addEventListener('click', startRecording);
     if (recStopBtn) recStopBtn.addEventListener('click', stopRecording);
@@ -3977,17 +3903,13 @@
       if (window.history.length > 1) { window.history.back(); return; }
       window.location.href = '/';
     });
-    if (recStartBtn) recStartBtn.addEventListener('click', startRecording);
-    if (recStopBtn) recStopBtn.addEventListener('click', stopRecording);
-    if (backBtn) backBtn.addEventListener('click', function () {
-      if (window.opener && !window.opener.closed) {
-        try { window.opener.focus(); window.close(); return; } catch (e) {}
-      }
-      if (window.history.length > 1) { window.history.back(); return; }
-      window.location.href = '/';
+    window.addEventListener('message', function (ev) {
+      if (ev.origin !== location.origin || !ev.data) return;
+      if (ev.data.type === 'bt-vtuber-camera-stop') stop();
     });
     window.addEventListener('beforeunload', stop);
     window.addEventListener('pagehide', stop);
+    if (embed) start();
   }
 
   // Geometria neutra para o Editor de Imagens abrir o .btmask em

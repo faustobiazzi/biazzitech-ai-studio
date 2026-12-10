@@ -1359,6 +1359,7 @@
         <button class="mini-btn" onclick="vidSendKfToFullEditor()" title="Opcional: editar este Keyframe no Editor de Imagens completo (camadas, laço magnético, vetorizador)">🎨 Editor Completo</button>
         <span class="ed-sep"></span>
         <label class="mini-btn" style="cursor:pointer" title="Importar vídeo (.mp4, .avi, .wmv, .webm) como camada de vídeo + trilha de áudio vinculada">🎬 +Vídeo<input type="file" accept=".mp4,.avi,.wmv,.webm,.mov,video/*" style="display:none" onchange="vidImportVideoFile(this)"></label>
+        <button class="mini-btn" id="vid-capture-btn" onclick="vidOpenCapturePanel()" title="Capturar tela/janela/aba ou webcam pelo navegador e enviar o clipe direto para a trilha">🎥 Capturar vídeo</button>
         <label class="mini-btn" style="cursor:pointer" title="Adicionar trilha de áudio (.mp3, .wav, .ogg)">🔊 +Áudio<input type="file" accept="audio/*" style="display:none" onchange="vidAddAudioTrack(this)"></label>
         <button class="mini-btn" onclick="vidSplitSelected()" title="Cortar (Split) o clipe de vídeo/áudio selecionado no frame atual">✂️ Split</button>
         <button class="mini-btn" onclick="vidDeleteSelectedClip()" title="Remover clipe selecionado (e camada irmã se vinculada)">🗑️ Clipe</button>
@@ -1634,11 +1635,12 @@
               <option value="lighter">Adicionar (brilho)</option>
             </select>
           </label>
-          <label id="vid-clip-x-wrap">X: <input id="vid-clip-x" type="number" step="1" value="0" style="width:52px" oninput="vidUpdateClipTrackProp('x', this.value)"></label>
-          <label id="vid-clip-y-wrap">Y: <input id="vid-clip-y" type="number" step="1" value="0" style="width:52px" oninput="vidUpdateClipTrackProp('y', this.value)"></label>
-          <label id="vid-clip-scale-wrap">Esc(%): <input id="vid-clip-scale" type="number" min="5" max="500" step="1" value="100" style="width:52px" oninput="vidUpdateClipTrackProp('scale', this.value)"></label>
-          <label id="vid-clip-rot-wrap">Rot(°): <input id="vid-clip-rot" type="number" min="-360" max="360" step="1" value="0" style="width:50px" oninput="vidUpdateClipTrackProp('rot', this.value)"></label>
-          <button class="mini-btn" id="vid-clip-reset-btn" onclick="vidResetClipTransform()" title="Centralizar vídeo e voltar escala/rotação ao padrão">↺ Centro</button>
+          <span id="vid-clip-pip-lbl" title="PiP por faixa: posição, escala e rotação valem para todos os clipes desta faixa, não só o clipe selecionado">PiP da faixa:</span>
+          <label id="vid-clip-x-wrap" title="PiP por faixa (vale para todos os clipes da faixa)">X: <input id="vid-clip-x" type="number" step="1" value="0" style="width:52px" oninput="vidUpdateClipTrackProp('x', this.value)"></label>
+          <label id="vid-clip-y-wrap" title="PiP por faixa (vale para todos os clipes da faixa)">Y: <input id="vid-clip-y" type="number" step="1" value="0" style="width:52px" oninput="vidUpdateClipTrackProp('y', this.value)"></label>
+          <label id="vid-clip-scale-wrap" title="PiP por faixa (vale para todos os clipes da faixa)">Esc(%): <input id="vid-clip-scale" type="number" min="5" max="500" step="1" value="100" style="width:52px" oninput="vidUpdateClipTrackProp('scale', this.value)"></label>
+          <label id="vid-clip-rot-wrap" title="PiP por faixa (vale para todos os clipes da faixa)">Rot(°): <input id="vid-clip-rot" type="number" min="-360" max="360" step="1" value="0" style="width:50px" oninput="vidUpdateClipTrackProp('rot', this.value)"></label>
+          <button class="mini-btn" id="vid-clip-reset-btn" onclick="vidResetClipTransform()" title="Centralizar o PiP da faixa e voltar escala/rotação ao padrão (vale para todos os clipes da faixa)">↺ Centro</button>
           <button class="mini-btn" onclick="vidSplitSelected()" title="Cortar clipe no frame atual">✂️ Split</button>
           <button class="mini-btn" id="vid-clip-link-btn" onclick="vidToggleSelectedLink()" title="Vincular ou desincronizar camada irmã (vídeo ↔ áudio)">🔗 Vinculado</button>
           <button class="mini-btn" onclick="vidDeleteSelectedClip()" title="Remover clipe selecionado">🗑️ Deletar</button>
@@ -1727,6 +1729,37 @@
       </div>
       <div id="vid-assets-list" class="vid-assets-list"></div>
     </aside>
+  </div>
+</div>
+
+<!-- MODAL: CAPTURA DE VÍDEO (tela/webcam pelo navegador) -->
+<div id="vid-capture-modal" class="overlay" style="display:none;z-index:130" onclick="if (event.target === this) vidCloseCapturePanel()">
+  <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="vid-capture-title" style="width:min(640px,94vw)">
+    <div class="modal-head">
+      <h2 id="vid-capture-title">🎥 Capturar vídeo</h2>
+      <button class="mini-btn" onclick="vidCloseCapturePanel()">Fechar</button>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:10px;padding:4px">
+      <div style="display:flex;gap:14px;flex-wrap:wrap" role="radiogroup" aria-label="Fonte da captura">
+        <label class="ed-chk" style="font-size:var(--fs-md)"><input type="radio" name="vid-capture-source" id="vid-capture-src-screen" value="screen" checked> 🖥 Tela / janela / aba</label>
+        <label class="ed-chk" style="font-size:var(--fs-md)"><input type="radio" name="vid-capture-source" id="vid-capture-src-webcam" value="webcam"> 📷 Webcam</label>
+      </div>
+      <div style="display:flex;gap:14px;flex-wrap:wrap">
+        <label class="ed-chk" style="font-size:var(--fs-md)"><input type="checkbox" id="vid-capture-mic" checked> 🎙 Incluir microfone</label>
+        <label class="ed-chk" style="font-size:var(--fs-md)"><input type="checkbox" id="vid-capture-display-audio" checked> 🔊 Incluir áudio da tela/aba (se o navegador oferecer)</label>
+      </div>
+      <video id="vid-capture-preview" playsinline muted style="width:100%;max-height:46vh;background:#000;border-radius:8px;display:none"></video>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+        <button class="mini-btn key-save" id="vid-capture-start" onclick="vidCaptureStart()">🔴 Gravar</button>
+        <button class="mini-btn" id="vid-capture-stop" onclick="vidCaptureStop()" disabled>⏹ Parar e enviar p/ trilha</button>
+        <span id="vid-capture-timer" style="font-variant-numeric:tabular-nums;display:none">00:00</span>
+        <a id="vid-capture-dl" class="mini-btn" href="#" download style="display:none">⬇ Baixar .webm</a>
+      </div>
+      <div id="vid-capture-status" class="ref-name" role="status" aria-live="polite" style="font-size:var(--fs-md);line-height:1.5"></div>
+      <div class="ref-name" style="font-size:var(--fs-sm);line-height:1.5">
+        A captura roda <strong>no navegador</strong>, em contexto seguro (localhost ou HTTPS), e <strong>nunca é silenciosa</strong>: o navegador sempre pede para você escolher a tela/janela/aba e confirmar a permissão explicitamente — nenhum site grava sua tela sem isso, e o Studio não tenta contornar esse seletor. Pensado para tutoriais (ex.: gravar a tela explicando uma função do Studio). Vale a tela do dispositivo onde o navegador está aberto, inclusive em acesso remoto pelo navegador. No APK/WebView a captura de tela (<code>getDisplayMedia</code>) pode não existir; nesse caso o Studio avisa e nada quebra. Ao parar, o clipe (.webm) vai direto para a trilha do editor e também fica disponível para baixar.
+      </div>
+    </div>
   </div>
 </div>
 
@@ -2167,7 +2200,16 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
         <h3 style="margin:0 0 10px 0;font-size:var(--fs-xl);color:var(--accent)">🗂 Datalog de Alterações (Majors &amp; Minors)</h3>
         <div style="display:flex;flex-direction:column;gap:8px;font-size:var(--fs-lg);line-height:1.5">
           <div>
-            <strong>v1.12.1 (Atual)</strong> — <b>VTuber no celular, gravação ao vivo e PiP no Editor de Vídeo:</b> permissão de câmera no manifesto do APK e prévia ao vivo em <code>/vtuber-track.html</code> (modo webcam ou teste simulado); novos botões <b>🔴 Gravar VTuber</b> (com opção <b>🎙 Incluir microfone</b> e cronômetro), download <code>.webm</code>, link para saída <b>Stream/OBS</b> e retorno direto ao Editor com importação automática na trilha (com fallback de duração para WebM). <b>Editor de Vídeo (PiP):</b> faixas de vídeo agora aceitam posição <code>X</code>/<code>Y</code>, escala (<code>5%–500%</code>), rotação e reset ao centro pela barra do clipe.
+            <strong>v1.12.4 (Atual)</strong> — <b>Canais de atualização:</b> em <b>Sobre/Atualizações</b>, checkbox opt-in <b>Canal de desenvolvedor</b> (desmarcado por padrão). O canal normal só recebe <b>stable</b>; com o opt-in, recebe também não-stable/prerelease, que podem ser instáveis. A escolha fica salva, o cartão mostra o canal atual e desmarcar nunca faz downgrade. Release/manifesto antigo sem canal declarado conta como stable.
+          </div>
+          <div>
+            <strong>v1.12.3</strong> — <b>Captura de vídeo na ribbon:</b> botão <b>🎥 Capturar vídeo</b> no Editor de Vídeo (aba <b>Camadas &amp; Mídia</b>) abre painel de captura pelo navegador — <b>tela/janela/aba</b>, <b>webcam</b>, microfone e áudio da tela/aba quando o navegador oferece — com prévia e cronômetro; ao parar, o clipe vai direto para a trilha e pode ser baixado em <code>.webm</code>. Só em contexto seguro (localhost/HTTPS), com escolha/permissão sempre pedidas pelo navegador, valendo a tela do dispositivo onde ele está (inclusive acesso remoto); no APK/WebView a captura de tela pode não existir e o Studio avisa sem quebrar. Corrigido também o nome do canal do envio da gravação VTuber, que agora entra ao vivo com o editor aberto.
+          </div>
+          <div>
+            <strong>v1.12.2</strong> — <b>Câmera em PiP na prévia VTuber e correções:</b> checkbox <b>📷 Câmera / rastrear</b> liga a webcam na própria Máscara VTuber, com a câmera em PiP no canto do modelo (👁 oculta sem desligar) dirigindo a personagem sem abrir a tela separada; desligada por padrão, só no clique, tracks paradas ao desmarcar/fechar. A página separada fica para <b>🎥 Gravar / página avançada</b> (vídeo/microfone e OBS). Corrigido o dropdown <b>Humor</b> (blocos duplicados removidos), microfone no APK (<code>RECORD_AUDIO</code>, concedendo só o recurso pedido), update pedindo confirmação para salvar antes de encerrar o Studio e rótulo <b>PiP da faixa</b> no Editor de Vídeo deixando claro que X/Y/escala/rotação valem para a faixa inteira.
+          </div>
+          <div>
+            <strong>v1.12.1</strong> — <b>VTuber no celular, gravação ao vivo e PiP no Editor de Vídeo:</b> permissão de câmera no manifesto do APK e prévia ao vivo em <code>/vtuber-track.html</code> (modo webcam ou teste simulado); novos botões <b>🔴 Gravar VTuber</b> (com opção <b>🎙 Incluir microfone</b> e cronômetro), download <code>.webm</code>, link para saída <b>Stream/OBS</b> e retorno direto ao Editor com importação automática na trilha (com fallback de duração para WebM). <b>Editor de Vídeo (PiP):</b> faixas de vídeo agora aceitam posição <code>X</code>/<code>Y</code>, escala (<code>5%–500%</code>), rotação e reset ao centro pela barra do clipe.
           </div>
           <div>
             <strong>v1.12.0</strong> — <b>Máscara VTuber &amp; .btmask:</b> criador próprio (<b>Novo</b>/<b>Wizard</b>), abertura e round-trip de <code>.btmask</code> em camadas e páginas de humor no Editor de Imagens (com associação no duplo clique), dropdown dinâmico <b>Humor</b> com pré-carregamento na prévia, <b>física secundária</b> selecionável por item (<code>bust</code> separado do torso estático, cauda, asas, mãos, acessório), franja/cauda à frente, rotação até 360°, exemplo <b>Coiso</b>, biblioteca local e keyframes na timeline. <b>Timeline &amp; Animação:</b> coluna de camadas redimensionável até 25% da tela, renomear camada com duplo clique/menu, seleção múltipla de frames para inserir/excluir em lote com aviso de interpolação/morph. <b>Editor de Imagens &amp; Modelador 3D:</b> botões sem ícone preservados na ribbon compacta, painel de Camadas colapsado alinhado ao canto direito e balão de ajuda de Pintura 3D sem corte. <b>Launcher:</b> opção <b>Abrir em janela dedicada (modo App)</b> isolada via <code>--app</code>.
@@ -2874,11 +2916,15 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
       <h2 id="vtuber-title">🎭 Máscara VTuber <small>(mockup)</small></h2>
       <button type="button" class="mini-btn" id="vtuber-close" aria-label="Fechar máscara VTuber">✕ Fechar</button>
     </div>
-    <p class="ref-name"><strong>Áudio/voz:</strong> o Studio ainda <strong>não gera áudio nem voz</strong> da personagem (sem TTS e sem lip-sync automático). Para narradora, forneça/grave o áudio externamente e sincronize na timeline ou no OBS. Protótipo sobre as camadas/partes e âncoras do <strong>Rig 2D</strong>. A prévia é transparente; o quadriculado é só fundo de conferência. Webcam é opcional, local e só liga na janela própria após clique. Keyframes da pose podem ir para a timeline do vídeo sem fechar esta janela.</p>
+    <p class="ref-name"><strong>Áudio/voz:</strong> o Studio ainda <strong>não gera áudio nem voz</strong> da personagem (sem TTS e sem lip-sync automático). Para narradora, forneça/grave o áudio externamente e sincronize na timeline ou no OBS. Protótipo sobre as camadas/partes e âncoras do <strong>Rig 2D</strong>. A prévia é transparente; o quadriculado é só fundo de conferência. Webcam é opcional e local: ligue no checkbox <strong>📷 Câmera / rastrear</strong> e ela aparece em PiP no canto da prévia, dirigindo o modelo aqui mesmo. Keyframes da pose podem ir para a timeline do vídeo sem fechar esta janela.</p>
     <div class="vtuber-layout vtuber-main-layout">
       <div class="vtuber-left-column">
         <div class="vtuber-preview-wrap">
           <canvas id="vtuber-canvas" width="640" height="640" role="img" aria-label="Prévia transparente da máscara VTuber"></canvas>
+          <div id="vtuber-camera-pip" class="vtuber-camera-pip" hidden>
+            <iframe id="vtuber-camera-frame" title="Câmera de conferência do rastreamento VTuber" allow="camera" loading="lazy"></iframe>
+            <button type="button" id="vtuber-camera-pip-hide" aria-pressed="false" aria-label="Ocultar câmera sem desligar o rastreamento" title="Ocultar/mostrar a câmera sem desligar o rastreamento">👁</button>
+          </div>
           <div id="vtuber-track-badge" class="vtuber-badge">○ Modo simulado</div>
         </div>
         <fieldset>
@@ -2892,7 +2938,7 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
               <li><strong>Reconstrua o que fica escondido</strong>: pinte/preencha a pele sob olhos e boca no rosto base e o que está atrás do cabelo/roupa, para não abrir buraco quando a parte mexer. Expressões recortadas da folha entram como sprites alinhados aos olhos/sobrancelhas/boca do rosto base.</li>
               <li><strong>Importe aqui</strong>: use <strong>➕ Novo (editor livre)</strong> para montar em qualquer ordem ou <strong>🧭 Wizard (guiado)</strong> para seguir etapa por etapa com checklist; suba a frontal de busto e, se tiver, vistas esquerda/direita/cima/baixo para o pseudo-3D simplificado; depois monte olhos, expressões completas (olhos/sobrancelhas/boca), orelhas, cauda, busto, mãos/antebraços, asas/acessório de costas, brincos/colares e itens customizados com rig próprio. Ligue <strong>Franja sempre à frente</strong> se a franja quebrar sobre o rosto/expressão e <strong>Cauda à frente</strong> se a personagem tiver cauda na frente do corpo. Em cada item/parte, <strong>✨ Gerar via IA</strong> cria um rascunho para aceitar, regenerar ou descartar (some se a IA estiver desabilitada). Ligue <strong>Mostrar âncoras/partes</strong> e ajuste posição/escala/rotação/ordem/âncora.</li>
               <li><strong>Teste a simulação</strong>: cabeça, piscar, olhar, sobrancelhas, boca e sorriso; confira o balanço de física secundária selecionável em cabelo/crista/busto/cauda/acessório/asas/mãos (preset e intensidade na etapa Física). Ajuste <strong>Calibrar neutro</strong>, sensibilidade, suavização e espelho.</li>
-              <li><strong>Salve e use ao vivo</strong>: <strong>💾 Exportar .btmask</strong> guarda configuração e partes; reabra com <strong>📂 Importar .btmask</strong>. Para live, <strong>🟩 Página OBS transparente</strong> como Browser Source e <strong>📷 Rastreamento por webcam</strong> (local, só após clique).</li>
+              <li><strong>Salve e use ao vivo</strong>: <strong>💾 Exportar .btmask</strong> guarda configuração e partes; reabra com <strong>📂 Importar .btmask</strong>. Para live, ligue <strong>📷 Câmera / rastrear</strong> aqui na prévia (PiP no canto, local, só após o clique) e use <strong>🟩 Página OBS transparente</strong> como Browser Source; a página separada fica para gravação vídeo/mic.</li>
               <li><strong>Áudio/voz da narradora</strong>: o Studio ainda não gera áudio/voz da personagem — não há TTS nem lip-sync automático. Grave/forneça o áudio externamente e sincronize na timeline do vídeo ou no OBS; a boca segue os parâmetros/keyframes que você animar.</li>
               <li><strong>Erros comuns</strong>: partes juntas numa imagem só (não animam separadas), fundo branco virando retângulo, expressão desalinhada dos olhos/boca base, buraco ao mover (faltou reconstruir o escondido) e PNG pesado demais (reduza para ~512–1024 px por parte).</li>
             </ol>
@@ -2900,8 +2946,10 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
         </fieldset>
         <fieldset>
           <legend>Live</legend>
+          <label class="ed-chk" title="Liga a webcam aqui na prévia: a câmera aparece em PiP no canto do modelo e o rastreamento facial dirige a personagem. Desligada por padrão; só liga neste clique e baixa o módulo opcional MediaPipe."><input id="vtuber-camera-toggle" type="checkbox"> 📷 Câmera / rastrear</label>
+          <p class="ref-name">Com o checkbox ligado, a câmera fica em PiP ao lado do modelo (👁 oculta sem desligar). Processamento local; nenhum frame é enviado ou gravado.</p>
           <div class="vtuber-actions">
-            <button type="button" class="mini-btn key-save" id="vtuber-track-open" title="Abre janela isolada; nela você autoriza baixar o módulo MediaPipe e ligar a webcam">📷 Rastreamento por webcam</button>
+            <button type="button" class="mini-btn" id="vtuber-track-open" title="Abre a página separada de gravação vídeo/microfone e uso avançado; para só rastrear, use o checkbox acima">🎥 Gravar / página avançada</button>
             <button type="button" class="mini-btn" id="vtuber-obs-open" title="Abre a página transparente para conferir e usar como Browser Source no OBS">🟩 Página OBS transparente</button>
           </div>
           <div class="vtuber-keyframe-box">
@@ -2915,7 +2963,7 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
             <p class="ref-name">Hold mantém a pose exata; depois os parâmetros interpolam suavemente até o próximo keyframe. Adicionar não fecha esta janela.</p>
             <div id="vtuber-keyframe-list" aria-label="Keyframes VTuber adicionados"></div>
           </div>
-          <p class="ref-name">OBS Browser Source: <code>/vtuber-obs.html</code> no mesmo PC/localhost. Só parâmetros e a máscara sincronizam; frames da webcam nunca saem da janela de rastreamento.</p>
+          <p class="ref-name">OBS Browser Source: <code>/vtuber-obs.html</code> no mesmo PC/localhost. Só parâmetros e a máscara sincronizam; frames da webcam nunca saem do PiP/página de rastreamento.</p>
         </fieldset>
         <p id="vtuber-status" class="ref-name" role="status" aria-live="polite"></p>
       </div>

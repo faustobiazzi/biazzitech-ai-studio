@@ -51,7 +51,7 @@
     const b = document.createElement('div');
     b.id = 'bt-update-banner';
     b.className = 'bt-update-banner';
-    b.innerHTML = `<span>🔄 <b>Nova versão ${esc(st.latest)}</b> do BiazziTech Studio (você tem a ${esc(st.current)}).</span>
+    b.innerHTML = `<span>🔄 <b>Nova versão ${esc(st.latest)}</b> do BiazziTech Studio (você tem a ${esc(st.current)}${st.latest_channel ? ' · canal ' + esc(st.latest_channel) : ''}).</span>
       <button class="mini-btn" data-a="notes">Ver novidades</button>
       ${st.is_admin && st.can_apply ? `<button class="mini-btn key-save" data-a="apply">${st.kind === 'deb' ? 'Baixar e conferir' : 'Atualizar agora'}</button>` : ''}
       ${st.is_admin ? '<button class="mini-btn" data-a="skip" title="Não avisar mais desta versão">Pular esta versão</button>' : ''}
@@ -74,7 +74,8 @@
     const canApply = st.is_admin && st.can_apply;
     ov.innerHTML = `<div class="modal-box bt-upd-box">
       <div class="modal-head"><strong>🔄 BiazziTech Studio ${esc(st.latest)}</strong><button class="mini-btn" data-a="x">✕</button></div>
-      <div class="bt-upd-meta">Você tem a versão <b>${esc(st.current)}</b> · ${esc(st.kind_label || '')}${st.published_at ? ' · publicada em ' + esc(new Date(st.published_at).toLocaleDateString()) : ''}</div>
+      <div class="bt-upd-meta">Você tem a versão <b>${esc(st.current)}</b> · ${esc(st.kind_label || '')}${st.latest_channel ? ' · canal <b>' + esc(st.latest_channel) + '</b>' : ''}${st.published_at ? ' · publicada em ' + esc(new Date(st.published_at).toLocaleDateString()) : ''}</div>
+      ${st.latest_channel === 'dev' ? '<div class="bt-upd-warn">⚠ Versão do canal de desenvolvedor (não-stable): pode ser instável.</div>' : ''}
       <div class="bt-upd-notes">${md(st.notes)}</div>
       <div class="bt-upd-how">${howText(st)}</div>
       ${st.assets_ok === false && st.kind !== 'dev' ? '<div class="bt-upd-warn">⚠ Este release não tem os arquivos de conferência (SHA256SUMS.txt) ou o pacote para esta instalação, então a atualização automática não está disponível. Baixe pela página de releases.</div>' : ''}
@@ -152,8 +153,11 @@
       <h3 style="margin:0 0 6px;font-size:15px">🔄 Atualizações</h3>
       <div class="bt-upd-meta">Versão instalada: <b>${esc(st.current)}</b> · ${esc(st.kind_label || st.kind || '')}</div>
       <div class="bt-upd-meta">${status}</div>
+      <div class="bt-upd-meta">Canal atual: <b>${st.dev_channel ? 'desenvolvedor' : 'normal (só stable)'}</b></div>
       <label class="bt-upd-toggle"><input type="checkbox" data-a="auto" ${st.auto_check ? 'checked' : ''} ${st.is_admin ? '' : 'disabled'}>
         Procurar atualizações automaticamente (ao abrir e a cada 6 horas)</label>
+      <label class="bt-upd-toggle"><input type="checkbox" data-a="dev-channel" ${st.dev_channel ? 'checked' : ''} ${st.is_admin ? '' : 'disabled'}>
+        Canal de desenvolvedor (receber também versões não-stable/prerelease; podem ser instáveis)</label>
       <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:6px">
         ${st.is_admin ? '<button class="mini-btn" data-a="check">Procurar agora</button>' : ''}
         ${st.available ? '<button class="mini-btn key-save" data-a="notes">Ver novidades / atualizar</button>' : ''}
@@ -174,6 +178,17 @@
       await post('/api/update/settings', { auto_check: auto.checked });
       if (!auto.checked) hideBanner();
       renderCard();
+    };
+    const devCh = box.querySelector('[data-a="dev-channel"]');
+    if (devCh) devCh.onchange = async () => {
+      if (devCh.checked) {
+        const ok = confirm('Ligar o canal de desenvolvedor?\n\nVocê passa a receber também versões não-stable/prerelease, que podem ser instáveis. ' +
+          'O canal normal só recebe stable. Dá para desligar aqui a qualquer momento; desligar não faz downgrade, só volta a oferecer stable nas próximas.');
+        if (!ok) { devCh.checked = false; return; }
+      }
+      await post('/api/update/settings', { dev_channel: devCh.checked });
+      hideBanner();
+      renderCard(true).then(() => showBanner(last));
     };
     box.querySelector('[data-a="check"]')?.addEventListener('click', () => renderCard(true).then(() => showBanner(last)));
     box.querySelector('[data-a="notes"]')?.addEventListener('click', () => openNotes(last));

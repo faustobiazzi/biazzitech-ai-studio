@@ -63,6 +63,34 @@ class ManifestTests(unittest.TestCase):
         m = bt_update.parse_manifest(_manifest())
         self.assertEqual(m["version"], "1.11.0")
         self.assertTrue(m["url"].startswith("https://"))
+        # manifesto legado sem channel conta como stable
+        self.assertEqual(m["channel"], "stable")
+
+    def test_manifest_channel_filter(self):
+        dev = bt_update.parse_manifest(_manifest(channel="dev"))
+        self.assertEqual(dev["channel"], "dev")
+        self.assertFalse(bt_update.channel_allowed(dev["channel"], False))
+        self.assertTrue(bt_update.channel_allowed(dev["channel"], True))
+        self.assertTrue(bt_update.channel_allowed("stable", False))
+        self.assertEqual(
+            bt_update.parse_manifest(_manifest(channel="qualquer"))["channel"], "dev")
+
+    def test_select_release_manifest_by_channel_no_downgrade(self):
+        def rel(tag, pre=False):
+            return {"tag_name": tag, "draft": False, "prerelease": pre,
+                    "published_at": "2026-12-09T00:00:00Z",
+                    "assets": [{"name": "update-manifest.json",
+                                "browser_download_url": "https://x/" + tag}]}
+        releases = json.dumps([rel("v1.13.0", pre=True), rel("v1.12.4")])
+        self.assertEqual(
+            bt_update.select_release_manifest(releases, False, "1.12.3")["version"],
+            "1.12.4")
+        self.assertEqual(
+            bt_update.select_release_manifest(releases, True, "1.12.3")["version"],
+            "1.13.0")
+        # sair do dev já numa versão maior: nada elegível, sem downgrade
+        self.assertEqual(
+            bt_update.select_release_manifest(releases, False, "1.13.0"), {})
 
     def test_rejects_bad_manifests(self):
         for bad in ("não é json", "[]", _manifest(format="outro"),

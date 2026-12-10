@@ -51,8 +51,8 @@ class AutoUpdateTests(unittest.TestCase):
                "prerelease": False, "assets": [{"name": n, "browser_download_url": "https://d/" + n} for n in assets]}
 
         def fetch(url):
-            self.assertTrue(url.endswith("/releases/latest"), url)
-            return json.dumps(rel).encode()
+            self.assertIn("/releases?per_page=", url)
+            return json.dumps([rel]).encode()
         return fetch
 
     def test_check_finds_latest_and_respects_skip_and_disable(self):

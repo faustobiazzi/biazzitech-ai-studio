@@ -2128,6 +2128,7 @@
     if ($('vid-clip-tr-f-wrap')) $('vid-clip-tr-f-wrap').style.display = isVid ? '' : 'none';
     if ($('vid-clip-op-wrap')) $('vid-clip-op-wrap').style.display = isVid ? '' : 'none';
     if ($('vid-clip-blend-wrap')) $('vid-clip-blend-wrap').style.display = isVid ? '' : 'none';
+    if ($('vid-clip-pip-lbl')) $('vid-clip-pip-lbl').style.display = isVid ? '' : 'none';
     if ($('vid-clip-x-wrap')) $('vid-clip-x-wrap').style.display = isVid ? '' : 'none';
     if ($('vid-clip-y-wrap')) $('vid-clip-y-wrap').style.display = isVid ? '' : 'none';
     if ($('vid-clip-scale-wrap')) $('vid-clip-scale-wrap').style.display = isVid ? '' : 'none';
@@ -3124,6 +3125,219 @@
     }
   };
 
+  // ---- Captura de vídeo pelo navegador (tela/janela/aba ou webcam) ----
+  // Roda 100% no navegador (getDisplayMedia/getUserMedia + MediaRecorder)
+  // e reaproveita o mesmo caminho de envio da gravação VTuber:
+  // POST /api/video/import-video -> vidImportRecordedVtuberVideo -> trilha.
+  let _capStream = null, _capMicStream = null, _capRecorder = null;
+  let _capChunks = [], _capStartedAt = 0, _capTimerId = 0, _capBlobUrl = '';
+  let _capHasAudio = false, _capDiscard = false;
+
+  function capSay(msg) {
+    const el = $('vid-capture-status');
+    if (el) el.textContent = msg;
+  }
+  function capPickMime(hasAudio) {
+    if (typeof MediaRecorder === 'undefined' || !MediaRecorder.isTypeSupported) return '';
+    const candidates = hasAudio
+      ? ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm']
+      : ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
+    for (const c of candidates) if (MediaRecorder.isTypeSupported(c)) return c;
+    return '';
+  }
+  function capStopTracks() {
+    if (_capStream) { _capStream.getTracks().forEach(t => { try { t.stop(); } catch (e) {} }); _capStream = null; }
+    if (_capMicStream) { _capMicStream.getTracks().forEach(t => { try { t.stop(); } catch (e) {} }); _capMicStream = null; }
+    const prev = $('vid-capture-preview');
+    if (prev) { prev.srcObject = null; prev.style.display = 'none'; }
+  }
+  function capSetButtons(recording) {
+    if ($('vid-capture-start')) $('vid-capture-start').disabled = !!recording;
+    if ($('vid-capture-stop')) $('vid-capture-stop').disabled = !recording;
+    const timer = $('vid-capture-timer');
+    if (timer) timer.style.display = recording ? 'inline' : 'none';
+  }
+  function capSupport() {
+    const md = navigator.mediaDevices || {};
+    return {
+      secure: !!window.isSecureContext,
+      recorder: typeof MediaRecorder !== 'undefined',
+      display: typeof md.getDisplayMedia === 'function',
+      webcam: typeof md.getUserMedia === 'function',
+    };
+  }
+
+  window.vidOpenCapturePanel = function () {
+    const modal = $('vid-capture-modal');
+    if (!modal) return;
+    modal.style.display = 'flex';
+    const sup = capSupport();
+    const startBtn = $('vid-capture-start');
+    if (!sup.secure) {
+      capSay('⚠ Captura só funciona em contexto seguro (localhost ou HTTPS). Abra o Studio por http://127.0.0.1 ou https para gravar.');
+      if (startBtn) startBtn.disabled = true;
+    } else if (!sup.recorder || (!sup.display && !sup.webcam)) {
+      capSay('⚠ Este navegador/WebView não oferece captura de tela/webcam (getDisplayMedia/getUserMedia). Tente no navegador do PC/celular; o restante do editor continua funcionando.');
+      if (startBtn) startBtn.disabled = true;
+    } else {
+      if (startBtn) startBtn.disabled = false;
+      capSay(sup.display
+        ? 'Escolha a fonte e clique em 🔴 Gravar. O navegador vai pedir para selecionar a tela/janela/aba e confirmar a permissão.'
+        : '⚠ Captura de tela não é oferecida aqui (comum no APK/WebView); a webcam continua disponível.');
+    }
+    if (startBtn && !startBtn.disabled) startBtn.focus();
+  };
+
+  window.vidCloseCapturePanel = function () {
+    // Fechar durante a gravação cancela: para as tracks e descarta o clipe.
+    if (_capRecorder && _capRecorder.state === 'recording') {
+      _capDiscard = true;
+      try { _capRecorder.stop(); } catch (e) {}
+    }
+    capStopTracks();
+    if (_capTimerId) { clearInterval(_capTimerId); _capTimerId = 0; }
+    capSetButtons(false);
+    const modal = $('vid-capture-modal');
+    if (modal) modal.style.display = 'none';
+  };
+
+  window.vidCaptureStart = async function () {
+    if (_capRecorder && _capRecorder.state === 'recording') return;
+    const sup = capSupport();
+    const source = ($('vid-capture-src-webcam') && $('vid-capture-src-webcam').checked) ? 'webcam' : 'screen';
+    if (!sup.secure) { capSay('⚠ Captura só funciona em contexto seguro (localhost ou HTTPS).'); return; }
+    if (!sup.recorder) { capSay('⚠ Este navegador não suporta MediaRecorder; não dá para gravar aqui.'); return; }
+    if (source === 'screen' && !sup.display) {
+      capSay('⚠ Captura de tela (getDisplayMedia) não é oferecida neste navegador/WebView. Use a webcam ou abra o Studio no navegador do PC/celular.');
+      return;
+    }
+    if (source === 'webcam' && !sup.webcam) {
+      capSay('⚠ Webcam (getUserMedia) não é oferecida neste navegador/WebView.');
+      return;
+    }
+    try {
+      _capChunks = [];
+      _capHasAudio = false;
+      _capDiscard = false;
+      if (_capBlobUrl) { try { URL.revokeObjectURL(_capBlobUrl); } catch (e) {} _capBlobUrl = ''; }
+      if ($('vid-capture-dl')) $('vid-capture-dl').style.display = 'none';
+      capSay(source === 'screen'
+        ? 'Escolha a tela/janela/aba no seletor do navegador...'
+        : 'Pedindo permissão da webcam...');
+      if (source === 'screen') {
+        _capStream = await navigator.mediaDevices.getDisplayMedia({
+          video: { frameRate: { ideal: 30, max: 30 } },
+          audio: !!($('vid-capture-display-audio') && $('vid-capture-display-audio').checked),
+        });
+      } else {
+        _capStream = await navigator.mediaDevices.getUserMedia({
+          video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
+          audio: false,
+        });
+      }
+      const tracks = _capStream.getTracks().slice();
+      if (tracks.some(t => t.kind === 'audio')) _capHasAudio = true;
+      let micWarn = '';
+      if ($('vid-capture-mic') && $('vid-capture-mic').checked && sup.webcam) {
+        try {
+          _capMicStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+          _capMicStream.getAudioTracks().forEach(t => { tracks.push(t); _capHasAudio = true; });
+        } catch (micErr) {
+          _capMicStream = null;
+          micWarn = ' (microfone negado/indisponível: gravando sem ele)';
+        }
+      }
+      const prev = $('vid-capture-preview');
+      if (prev) {
+        prev.srcObject = _capStream;
+        prev.style.display = 'block';
+        try { await prev.play(); } catch (e) {}
+      }
+      // Usuário parou o compartilhamento pelo navegador: encerra e envia.
+      _capStream.getVideoTracks().forEach(t => {
+        t.addEventListener('ended', () => window.vidCaptureStop());
+      });
+      const mime = capPickMime(_capHasAudio);
+      const recStream = new MediaStream(tracks);
+      _capRecorder = mime ? new MediaRecorder(recStream, { mimeType: mime }) : new MediaRecorder(recStream);
+      _capRecorder.ondataavailable = ev => { if (ev.data && ev.data.size > 0) _capChunks.push(ev.data); };
+      _capRecorder.onstop = async () => {
+        if (_capTimerId) { clearInterval(_capTimerId); _capTimerId = 0; }
+        capSetButtons(false);
+        const elapsed = Math.max(0.5, (Date.now() - _capStartedAt) / 1000);
+        capStopTracks();
+        if (_capDiscard) { _capDiscard = false; capSay('Captura cancelada.'); return; }
+        const blob = new Blob(_capChunks, { type: mime || 'video/webm' });
+        if (!blob.size) { capSay('Gravação vazia — grave por pelo menos 1 segundo.'); return; }
+        const fileName = 'captura_' + Date.now() + '.webm';
+        const dl = $('vid-capture-dl');
+        if (dl) {
+          _capBlobUrl = URL.createObjectURL(blob);
+          dl.href = _capBlobUrl;
+          dl.download = fileName;
+          dl.style.display = 'inline-block';
+        }
+        capSay('Enviando captura para a trilha do editor...');
+        try {
+          const res = await fetch('/api/video/import-video', {
+            method: 'POST',
+            headers: {
+              'X-File-Name': encodeURIComponent(fileName),
+              'X-Separate-Audio': _capHasAudio ? '1' : '0',
+            },
+            body: blob,
+          });
+          const d = await res.json();
+          if (!d || !d.ok || !d.video_url) throw new Error((d && d.message) || 'Falha ao importar vídeo');
+          const ok = await window.vidImportRecordedVtuberVideo({
+            asset_id: d.asset_id,
+            name: d.name || fileName,
+            video_url: d.video_url,
+            audio_url: d.audio_url || '',
+            durationSec: elapsed,
+          });
+          capSay(ok
+            ? '✅ Captura salva (' + fileName + ') e adicionada à trilha do editor!'
+            : 'Captura salva (' + fileName + '), mas não entrou na trilha — baixe o .webm acima ou importe com 🎬 +Vídeo.');
+        } catch (err) {
+          capSay('Captura gravada (baixe o .webm acima), mas falhou ao enviar ao editor: ' + (err && err.message ? err.message : err));
+        }
+      };
+      _capRecorder.start(500);
+      _capStartedAt = Date.now();
+      capSetButtons(true);
+      const timerEl = $('vid-capture-timer');
+      const tick = () => {
+        if (!timerEl) return;
+        const sec = Math.max(0, Math.floor((Date.now() - _capStartedAt) / 1000));
+        timerEl.textContent = String(Math.floor(sec / 60)).padStart(2, '0') + ':' + String(sec % 60).padStart(2, '0');
+      };
+      tick();
+      _capTimerId = setInterval(tick, 500);
+      capSay('🔴 Gravando' + (source === 'screen' ? ' a tela' : ' a webcam') +
+        (_capHasAudio ? ' + áudio' : '') + micWarn + '... clique em "Parar e enviar p/ trilha" ao terminar.');
+    } catch (err) {
+      capStopTracks();
+      capSetButtons(false);
+      const denied = err && (err.name === 'NotAllowedError' || err.name === 'AbortError');
+      capSay(denied
+        ? 'Captura cancelada ou permissão negada no navegador. Nada foi gravado; tente de novo e confirme a escolha/permissão.'
+        : 'Não foi possível iniciar a captura: ' + (err && err.message ? err.message : err));
+    }
+  };
+
+  window.vidCaptureStop = function () {
+    if (_capRecorder && _capRecorder.state === 'recording') {
+      try { _capRecorder.stop(); } catch (e) {}
+    }
+  };
+
+  document.addEventListener('keydown', ev => {
+    if (ev.key !== 'Escape') return;
+    const modal = $('vid-capture-modal');
+    if (modal && modal.style.display !== 'none') window.vidCloseCapturePanel();
+  });
+
   async function consumePendingVtuberVideo() {
     let pending = null;
     try {
@@ -3150,7 +3364,7 @@
   }
 
   try {
-    const vtCh = new BroadcastChannel('biazzitech-vtuber-mask-v1');
+    const vtCh = new BroadcastChannel('bt-vtuber-mask');
     vtCh.addEventListener('message', ev => {
       if (ev.data && ev.data.type === 'vtuber-video-ready' && ev.data.video) {
         try { localStorage.removeItem('biazzitech.vtuber.pendingVideo'); } catch (e) {}

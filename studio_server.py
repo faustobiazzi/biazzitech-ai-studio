@@ -515,7 +515,28 @@ def _vtuber_obs_html():
 </body></html>""".encode("utf-8")
 
 
-def _vtuber_track_html():
+def _vtuber_track_html(embed=False):
+    if embed:
+        # Modo PiP embutido na prévia principal: só a câmera de
+        # conferência + status, reaproveitando o mesmo motor/CSP da
+        # página separada. Gravação/OBS continuam na página completa.
+        return """<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BiazziTech VTuber - câmera PiP</title>
+<style>
+html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#000}
+video{width:100%;height:100%;object-fit:cover;display:block;transform:scaleX(-1)}
+#vtuber-track-status{position:absolute;left:6px;right:6px;bottom:6px;margin:0;
+padding:3px 8px;border-radius:999px;background:rgba(0,0,0,.68);color:#fff;
+font:12px system-ui,sans-serif;text-align:center}
+</style></head><body data-vtuber-track="1" data-vtuber-embed="1">
+<video id="vtuber-track-video" autoplay muted playsinline aria-label="Prévia local da webcam"></video>
+<p id="vtuber-track-status" role="status" aria-live="polite">Ligando a câmera...</p>
+<script src="/ui/video_rig2d.js"></script>
+<script src="/ui/lizandra_png.js"></script>
+<script src="/ui/vtuber_mask.js"></script>
+</body></html>""".encode("utf-8")
     return """<!doctype html>
 <html lang="pt-BR"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -526,12 +547,12 @@ main{max-width:560px;margin:0 auto} video{width:100%;max-height:360px;background
 button{min-height:40px;padding:8px 14px;border-radius:8px;border:1px solid #4b5563;background:#1f2937;color:#fff;cursor:pointer}
 button:disabled{opacity:.45;cursor:not-allowed} .warn{border:1px solid #f59e0b;border-radius:10px;padding:12px}
 </style></head><body data-vtuber-track="1"><main>
-<h1>🎭 Rastreamento VTuber (mockup)</h1>
+<h1>🎭 Rastreamento VTuber — gravação e uso avançado</h1>
 <p class="warn"><strong>Módulo opcional externo:</strong> ao clicar em ligar, esta página baixa
 MediaPipe Face Landmarker (Apache-2.0) de cdn.jsdelivr.net e o modelo de
 storage.googleapis.com. A webcam só liga após esse clique; o processamento é local,
 em baixa resolução/FPS, e nenhum frame é enviado ou gravado. Saem daqui apenas
-parâmetros numéricos (cabeça, olhos e boca) para o Studio neste PC.</p>
+parâmetros numéricos (cabeça, olhos e boca) para o Studio neste PC. Para só rastrear, o checkbox <strong>📷 Câmera / rastrear</strong> na prévia principal mostra a câmera em PiP ao lado do modelo; esta página separada fica para gravação vídeo/microfone e OBS.</p>
 <canvas id="vtuber-track-canvas" width="640" height="640" style="width:100%;max-height:380px;object-fit:contain;border-radius:10px;background:#0b0f17;display:block;margin-bottom:8px"></canvas>
 <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;margin:0 0 8px"><input id="vtuber-track-show-cam" type="checkbox" checked> Mostrar câmera de conferência</label>
 <video id="vtuber-track-video" autoplay muted playsinline aria-label="Prévia local da webcam"></video>
@@ -2196,7 +2217,10 @@ class StudioHandler(BaseHTTPRequestHandler):
             return
 
         if parsed_path == "/vtuber-track.html":
-            self._send_vtuber_page(_vtuber_track_html(), self.VTUBER_TRACK_CSP)
+            query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            self._send_vtuber_page(
+                _vtuber_track_html(embed=query.get("embed") == ["1"]),
+                self.VTUBER_TRACK_CSP)
             return
 
         if parsed_path == "/api/vtuber/state":
@@ -4058,10 +4082,15 @@ class StudioHandler(BaseHTTPRequestHandler):
                     ch = {}
                     if "auto_check" in req:
                         ch["auto_check"] = bool(req.get("auto_check"))
+                    if "dev_channel" in req:
+                        ch["dev_channel"] = bool(req.get("dev_channel"))
                     if "skip" in req:
                         ch["skip"] = str(req.get("skip") or "")[:40]
                     s = auto_update.save_settings(**ch)
-                    self._send_json(200, {"ok": True, "auto_check": s["auto_check"], "skip": s["skip"]})
+                    self._send_json(200, {"ok": True, "auto_check": s["auto_check"],
+                                          "dev_channel": bool(s.get("dev_channel")),
+                                          "channel": "dev" if s.get("dev_channel") else "stable",
+                                          "skip": s["skip"]})
                 elif parsed_path.endswith("/apply"):
                     auto_update.apply(req.get("version"), restart=lambda: schedule_restart(1.2))
                     self._send_json(200, {"ok": True, "started": True})

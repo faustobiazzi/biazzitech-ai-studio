@@ -1,5 +1,37 @@
 # Registro de alterações — BiazziTech AI Studio
 
+## v1.12.4 — 2026-12-09
+
+- **Canais de atualização stable × desenvolvedor**: em **Sobre/Atualizações**, checkbox opt-in **Canal de desenvolvedor** (desmarcado por padrão, texto sempre visível, escolha persistida em `update.json`). O canal normal só recebe atualização **stable**; com o opt-in ligado, recebe também não-stable/prerelease, com aviso de que podem ser instáveis. O cartão mostra o canal atual e o aviso/modal mostra o canal da versão oferecida. Desmarcar nunca faz downgrade: só volta a oferecer stable nas próximas.
+- **Cliente**: a verificação passa a listar os releases públicos e filtrar pelo canal (pré-release, sufixo de versão ou marcador `biazzitech-channel` nas notas = dev; release/manifesto legado sem canal declarado = stable). No Android, o manifesto ganha o campo opcional `channel` (`stable`/`dev`), a casca escolhe o manifesto elegível mais novo pelo mesmo filtro e preserva o opt-in ao preparar o ambiente.
+- **publicar.ps1**: `-Canal stable|dev` declara o canal do release; sem declaração, pergunta “Esta atualização é stable? [s/N]” e, em modo não interativo, o padrão seguro é **dev** (stable só quando declarado). Release dev sai como prerelease, stable como latest, as notas ganham o marcador de canal e o release anexa `update-manifest.json` com `channel` explícito. Branch que não é a `main` continua forçada para dev/prerelease.
+- **AGENTS.md do repo**: depois de commit, são **duas perguntas diferentes e separadas** — (1) quer mandar para o repositório público? (2) é uma atualização stable ou não? Mesmo com resposta stable, o agente checa o sistema e roda os testes; havendo teste quebrado ou recurso relevante não testado, lista e pede segunda confirmação (“tem certeza que deseja?”) antes de tratar como stable.
+- **Testes**: novo `tests/test_update_channels.py` (filtro stable/dev, legado, marcador, opt-in persistido, sem downgrade, fiação UI/servidor/publicar/AGENTS/docs) e testes de canal do manifesto Android.
+
+## v1.12.3 — 2026-12-09
+
+- **Editor de Vídeo: 🎥 Capturar vídeo na ribbon** (aba **Camadas & Mídia**) — painel de captura rodando no navegador: **tela/janela/aba** via `getDisplayMedia`, **webcam** via `getUserMedia`, checkboxes **🎙 Incluir microfone** e **🔊 Incluir áudio da tela/aba (se o navegador oferecer)**, prévia, cronômetro e **⏹ Parar e enviar p/ trilha**. Ao parar, o clipe `.webm` entra direto na trilha pelo mesmo caminho testado da gravação VTuber (`/api/video/import-video` + importação com fallback de duração para WebM `Infinity`) e fica disponível para baixar. Limites explicados na própria tela: só em contexto seguro (localhost/HTTPS), o navegador sempre pede escolha/permissão da tela, a captura é da tela do dispositivo onde o navegador está (inclusive acesso remoto pelo navegador) e no APK/WebView `getDisplayMedia` pode não existir — nesse caso avisa sem quebrar. Fechar/Esc durante a gravação cancela e para as tracks; permissão negada mostra aviso claro.
+- **Correção do envio ao vivo da gravação VTuber**: o `BroadcastChannel` do Editor de Vídeo ouvia `biazzitech-vtuber-mask-v1`, mas a página de gravação publica em `bt-vtuber-mask` — o clipe só entrava ao voltar o foco/recarregar o editor (fallback por `localStorage`/estado). Nomes alinhados; o envio agora também chega ao vivo com o editor aberto.
+- **Testes**: novo `tests/test_video_capture.py` (fiação ribbon/painel, limites getDisplayMedia/WebView/contexto seguro, envio pela trilha, nome do canal alinhado e docs 1.12.3).
+
+## v1.12.2 — 2026-12-09
+
+- **VTuber: câmera em PiP na prévia principal** — checkbox **📷 Câmera / rastrear** na Máscara VTuber liga a webcam ali mesmo: a visão da câmera aparece em PiP pequeno no canto da prévia do modelo (👁 oculta sem desligar o rastreamento) e o rastreamento facial dirige a personagem sem abrir a tela separada. Desligada por padrão, só liga no clique do checkbox (que baixa o módulo opcional MediaPipe), para as tracks ao desmarcar/fechar e erro de permissão desmarca o checkbox com aviso claro. Reaproveita o mesmo motor da página de rastreamento em modo compacto embutido (`/vtuber-track.html?embed=1`), mantendo a CSP global do Studio intacta e a exceção mínima isolada; a página separada fica para **gravação vídeo/microfone** e OBS (**🎥 Gravar / página avançada**), sem preview/controles duplicados para o uso comum.
+- **Correção do dropdown Humor e deduplicação** (`ui/vtuber_mask.js`): removidos os blocos duplicados de humor (`MOOD_PRESETS`/`preloadMoodAssets`/`applyMoodPreset`, cuja segunda cópia lançava `ReferenceError` ao selecionar humor) e de gravação (`startRecording`/`pickRecMime`/`updateRecTimer` e listeners duplicados).
+- **Android: microfone** — `RECORD_AUDIO` no manifesto e `onPermissionRequest` concedendo câmera e/ou áudio conforme o pedido da página, sem conceder recurso não pedido (câmera aceita e microfone negado concede só vídeo). O checkbox **🎙 Incluir microfone** da gravação passa a funcionar no APK.
+- **Update não mata o Studio sem aviso** (`bat/Update_aplicativo.bat`): se o Studio estiver rodando, avisa para salvar o trabalho e pede confirmação antes de encerrar; sem confirmação, aborta sem encerrar nem atualizar.
+- **Editor de Vídeo: PiP por faixa explícito** — a barra do clipe rotula **PiP da faixa:** com tooltip deixando claro que X/Y/escala/rotação valem para todos os clipes da faixa, não só o selecionado. Comportamento inalterado.
+- **Testes**: novos em `tests/test_vtuber_mask.py` (fiação checkbox/PiP, modo embed com CSP isolada, ausência de duplicações, microfone Android, confirmação do update, rótulo PiP por faixa e docs 1.12.1/1.12.2).
+
+## v1.12.1 — 2026-12-09
+
+- **VTuber no celular e gravação ao vivo**: permissão de câmera no manifesto do APK com `onPermissionRequest` na WebView, prévia ao vivo do modelo em `/vtuber-track.html` (webcam ou teste simulado) e **🔴 Gravar VTuber** direto na página de rastreamento, com opção **🎙 Incluir microfone**, cronômetro, download `.webm`, link para saída Stream/OBS e envio/importação automática na trilha do Editor de Vídeo.
+- **Editor de Vídeo (PiP por faixa)**: faixas de vídeo aceitam posição X/Y, escala 5%–500%, rotação e reset ao centro pela barra do clipe; fallback de duração quando o WebM gravado retorna `Infinity`.
+- **Biblioteca VTuber**: botão **Usar** também para Lizandra/Coiso, limpando partes ao trocar de exemplo.
+- **Dropdown Humor** dinâmico na prévia, com presets e humores customizados do modelo pré-carregados.
+- **publicar.ps1**: prioriza JDK real 17/21 com `javac.exe`, ignorando JRE antigo e JBR Java 25; `VERSION` sem BOM e asserções de versão dos testes ajustadas.
+- **Update**: `bat/Update_aplicativo.bat` detecta o Studio rodando, encerra, atualiza e reabre (confirmação para salvar entrou na v1.12.2).
+
 ## v1.12.0 — 2026-12-09
 
 > Release que consolida as evoluções técnicas de VTuber/`.btmask`, Timeline/Animação, Editor de Imagens, Modelador 3D e modo App desde a `1.11.0` (ignorando patches intermediários):

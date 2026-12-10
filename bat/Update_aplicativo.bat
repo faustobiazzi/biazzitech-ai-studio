@@ -20,17 +20,32 @@ tasklist /FI "IMAGENAME eq BiazziTechStudio.exe" 2>nul | find /I "BiazziTechStud
 powershell -NoProfile -Command "$p = Get-CimInstance Win32_Process | Where-Object { ($_.Name -eq 'python.exe' -or $_.Name -eq 'pythonw.exe') -and ($_.CommandLine -match 'biazzitech_studio.py') }; if ($p) { exit 1 }"
 if errorlevel 1 set "ESTAVA_RODANDO=1"
 
-if "%ESTAVA_RODANDO%"=="1" (
-    echo [INFO] BiazziTech Studio esta rodando. Encerrando para atualizar...
-    taskkill /F /IM "BiazziTech Studio.exe" >nul 2>&1
-    taskkill /F /IM "biazzitechStudio.exe" >nul 2>&1
-    taskkill /F /IM "BiazziTechStudio.exe" >nul 2>&1
-    powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { ($_.Name -eq 'python.exe' -or $_.Name -eq 'pythonw.exe') -and ($_.CommandLine -match 'biazzitech_studio.py') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
-    echo [INFO] Aguardando o processo liberar os arquivos...
-    timeout /t 3 /nobreak >nul
-) else (
-    echo [INFO] BiazziTech Studio fechado. So atualizando, sem abrir depois.
-)
+if "%ESTAVA_RODANDO%"=="1" goto :confirmar_encerrar
+echo [INFO] BiazziTech Studio fechado. So atualizando, sem abrir depois.
+goto :atualizar
+
+:confirmar_encerrar
+echo [AVISO] BiazziTech Studio esta rodando e sera encerrado para atualizar.
+echo [AVISO] Salve seu trabalho no Studio antes de continuar: o encerramento
+echo         e forcado e trabalho nao salvo sera perdido.
+set "CONFIRMA="
+set /p "CONFIRMA=Ja salvou e quer encerrar o Studio para atualizar? [S/N] "
+if /I "%CONFIRMA%"=="S" goto :encerrar
+if /I "%CONFIRMA%"=="SIM" goto :encerrar
+echo [INFO] Atualizacao cancelada. Nada foi encerrado nem atualizado.
+pause
+exit /b 1
+
+:encerrar
+echo [INFO] Encerrando o BiazziTech Studio para atualizar...
+taskkill /F /IM "BiazziTech Studio.exe" >nul 2>&1
+taskkill /F /IM "biazzitechStudio.exe" >nul 2>&1
+taskkill /F /IM "BiazziTechStudio.exe" >nul 2>&1
+powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { ($_.Name -eq 'python.exe' -or $_.Name -eq 'pythonw.exe') -and ($_.CommandLine -match 'biazzitech_studio.py') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"
+echo [INFO] Aguardando o processo liberar os arquivos...
+timeout /t 3 /nobreak >nul
+
+:atualizar
 
 echo.
 
