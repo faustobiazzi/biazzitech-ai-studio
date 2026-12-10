@@ -2261,12 +2261,107 @@
   }
   function sanitizeVtuberKeyframe(input) {
     if (!input || typeof input !== 'object') return null;
-    return {
+    var out = {
       params: normalizeParams(input.params || {}),
-      config: input.config ? sanitizeConfig(input.config) : sanitizeConfig(null),
+      // Keyframe gerado só de boca não duplica a config (que pode ter
+      // imagens do modelo próprio): a pose base vem do keyframe manual.
+      config: input.lipSync && !input.config ? null
+        : (input.config ? sanitizeConfig(input.config) : sanitizeConfig(null)),
       holdFrames: Math.round(clamp(input.holdFrames == null ? 12 : input.holdFrames, 1, 3600)),
       transitionFrames: Math.round(clamp(input.transitionFrames == null ? 6 : input.transitionFrames, 0, 3600))
     };
+    if (input.lipSync) out.lipSync = true;
+    if (input.lipSyncMouth != null && isFinite(Number(input.lipSyncMouth))) {
+      out.lipSyncMouth = clamp(Number(input.lipSyncMouth), 0, 1);
+    }
+    return out;
+  }
+  // Envelope de boca por amplitude (lip-sync nível 1, sem TTS/fonemas):
+  // channels = [Float32Array|Array, ...], sampleRate, fps do projeto.
+  // RMS por quadro, normalizado pelo pico robusto (percentil 95 dos RMS)
+  // com teto, limiar de silêncio e suavização ataque/soltura.
+  function mouthEnvelopeFromSamples(channels, sampleRate, fps, opts) {
+    opts = opts || {};
+    var chans = (channels || []).filter(function (c) { return c && c.length; });
+    var sr = Number(sampleRate) || 0;
+    var rate = clamp(Number(fps) || 12, 1, 60);
+    if (!chans.length || sr <= 0) return [];
+    var total = Math.max.apply(null, chans.map(function (c) { return c.length; }));
+    var frames = Math.max(1, Math.ceil(total / sr * rate));
+    var rms = [];
+    for (var f = 0; f < frames; f++) {
+      var i0 = Math.floor(f * sr / rate);
+      var i1 = Math.min(total, Math.max(i0 + 1, Math.floor((f + 1) * sr / rate)));
+      var sum = 0, n = 0;
+      // Amostragem com passo: envelope não precisa de cada amostra.
+      var step = Math.max(1, Math.floor((i1 - i0) / 256));
+      for (var c = 0; c < chans.length; c++) {
+        for (var i = i0; i < i1 && i < chans[c].length; i += step) {
+          var v = Number(chans[c][i]) || 0;
+          sum += v * v; n++;
+        }
+      }
+      rms.push(n ? Math.sqrt(sum / n) : 0);
+    }
+    var sorted = rms.slice().sort(function (a, b) { return a - b; });
+    var ref = sorted[Math.min(sorted.length - 1,
+      Math.floor(sorted.length * 0.95))] || 0;
+    if (ref <= 0) return rms.map(function () { return 0; });
+    var sensitivity = clamp(opts.sensitivity == null ? 1 : Number(opts.sensitivity), 0.1, 4);
+    var smoothing = clamp(opts.smoothing == null ? 0.45 : Number(opts.smoothing), 0, 0.95);
+    var silence = clamp(opts.silence == null ? 0.045 : Number(opts.silence), 0, 0.5);
+    var attack = 1 - smoothing * 0.75;
+    var release = 1 - smoothing * 0.92;
+    var cur = 0, out = [];
+    rms.forEach(function (r) {
+      var rel = r / ref;
+      var target = rel <= silence ? 0
+        : clamp(Math.sqrt((rel - silence) / (1 - silence)) * sensitivity, 0, 1);
+      cur += (target - cur) * (target > cur ? attack : release);
+      if (target === 0 && cur < 0.02) cur = 0;
+      out.push(Math.round(clamp(cur, 0, 1) * 1000) / 1000);
+    });
+    return out;
+  }
+  // Aplica valores de boca como keyframes marcados, sem tocar nos
+  // manuais: refazer remove só os gerados (lipSync/lipSyncMouth).
+  // Decima por variação para não gerar um keyframe por quadro.
+  function applyLipSyncToEntries(entries, startFrame, values, opts) {
+    opts = opts || {};
+    var tolerance = opts.tolerance == null ? 0.04 : Number(opts.tolerance);
+    var start = Math.max(1, Math.round(startFrame || 1));
+    var manual = [];
+    (entries || []).forEach(function (e) {
+      if (!e || !e.vtuber || e.vtuber.lipSync) return;
+      var vt = sanitizeVtuberKeyframe(e.vtuber);
+      delete vt.lipSyncMouth;
+      manual.push({ frame: Math.max(1, Math.round(e.frame || 1)), vtuber: vt, kf: e.kf });
+    });
+    manual.sort(function (a, b) { return a.frame - b.frame; });
+    var byFrame = {};
+    manual.forEach(function (e) { byFrame[e.frame] = e; });
+    var vals = values || [];
+    var keep = [];
+    vals.forEach(function (v, i) {
+      var value = clamp(Number(v) || 0, 0, 1);
+      if (!keep.length || i === vals.length - 1 ||
+          Math.abs(value - keep[keep.length - 1].value) >= tolerance ||
+          (value === 0) !== (keep[keep.length - 1].value === 0)) {
+        keep.push({ frame: start + i, value: value });
+      }
+    });
+    var generated = [];
+    keep.forEach(function (p) {
+      if (byFrame[p.frame]) {
+        byFrame[p.frame].vtuber.lipSyncMouth = p.value;
+      } else {
+        generated.push({ frame: p.frame, vtuber: sanitizeVtuberKeyframe({
+          params: { mouthOpen: p.value }, config: null,
+          holdFrames: 1, transitionFrames: 0,
+          lipSync: true, lipSyncMouth: p.value }) });
+      }
+    });
+    return manual.concat(generated).sort(function (a, b) { return a.frame - b.frame; });
   }
   function interpolateVtuberParams(a, b, t) {
     var pa = normalizeParams(a), pb = normalizeParams(b), out = {};
@@ -2278,40 +2373,64 @@
   }
   // entries: [{frame, vtuber}] ordenados. Hold = pose exata por
   // holdFrames; depois interpola por transitionFrames até o próximo.
+  // Keyframes gerados de lip-sync (vtuber.lipSync) não são pose: só
+  // sobrescrevem mouthOpen, interpolado entre os pontos gerados.
   function vtuberPoseAtFrame(entries, frame) {
     var list = (entries || []).filter(function (e) { return e && e.vtuber; })
       .slice().sort(function (a, b) { return a.frame - b.frame; });
     if (!list.length) return null;
     frame = Math.max(1, Math.round(frame || 1));
-    var cur = list[0], next = null;
-    for (var i = 0; i < list.length; i++) {
-      if (list[i].frame <= frame) cur = list[i];
-      else { next = list[i]; break; }
+    var manual = list.filter(function (e) { return !e.vtuber.lipSync; });
+    var baseList = manual.length ? manual : list;
+    var cur = baseList[0], next = null;
+    for (var i = 0; i < baseList.length; i++) {
+      if (baseList[i].frame <= frame) cur = baseList[i];
+      else { next = baseList[i]; break; }
     }
-    if (frame < cur.frame) return {
-      params: normalizeParams(cur.vtuber.params),
-      config: cur.vtuber.config, t: 0, phase: 'hold'
-    };
-    var hold = Math.max(1, cur.vtuber.holdFrames || 12);
-    var trans = Math.max(0, cur.vtuber.transitionFrames == null ? 6 : cur.vtuber.transitionFrames);
-    if (!next || frame < cur.frame + hold || trans === 0) {
-      return {
-        params: normalizeParams(cur.vtuber.params),
-        config: cur.vtuber.config, t: 0, phase: 'hold'
-      };
+    var pose;
+    if (frame < cur.frame) {
+      pose = { params: normalizeParams(cur.vtuber.params),
+        config: cur.vtuber.config, t: 0, phase: 'hold' };
+    } else {
+      var hold = Math.max(1, cur.vtuber.holdFrames || 12);
+      var trans = Math.max(0, cur.vtuber.transitionFrames == null ? 6 : cur.vtuber.transitionFrames);
+      if (!next || frame < cur.frame + hold || trans === 0) {
+        pose = { params: normalizeParams(cur.vtuber.params),
+          config: cur.vtuber.config, t: 0, phase: 'hold' };
+      } else {
+        var elapsed = frame - (cur.frame + hold) + 1;
+        var tt = clamp(elapsed / (trans + 1), 0, 1);
+        pose = { params: interpolateVtuberParams(cur.vtuber.params, next.vtuber.params, tt),
+          config: tt < 0.5 ? cur.vtuber.config : next.vtuber.config,
+          t: tt, phase: 'transition' };
+      }
     }
-    var elapsed = frame - (cur.frame + hold) + 1;
-    var t = clamp(elapsed / (trans + 1), 0, 1);
-    return {
-      params: interpolateVtuberParams(cur.vtuber.params, next.vtuber.params, t),
-      config: t < 0.5 ? cur.vtuber.config : next.vtuber.config,
-      t: t, phase: 'transition'
-    };
+    var points = list.filter(function (e) { return e.vtuber.lipSyncMouth != null; });
+    if (points.length && frame >= points[0].frame &&
+        frame <= points[points.length - 1].frame) {
+      var a = points[0], b = null;
+      for (var j = 0; j < points.length; j++) {
+        if (points[j].frame <= frame) a = points[j];
+        else { b = points[j]; break; }
+      }
+      var mouth = a.vtuber.lipSyncMouth;
+      if (b && b.frame > a.frame) {
+        mouth += (b.vtuber.lipSyncMouth - mouth) *
+          ((frame - a.frame) / (b.frame - a.frame));
+      }
+      pose.params.mouthOpen = clamp(mouth, 0, 1);
+      pose.lipSync = true;
+    }
+    return pose;
   }
   function layoutVtuberKeyframes(entries, firstFrame) {
     var frame = Math.max(1, Math.round(firstFrame || 1));
     return (entries || []).map(function (entry) {
       var vt = sanitizeVtuberKeyframe(entry.vtuber || entry);
+      if (vt.lipSync) {
+        // Gerado de boca: frame absoluto, não entra na fila hold/transição.
+        return { frame: Math.max(1, Math.round(entry.frame || frame)), vtuber: vt };
+      }
       var out = { frame: frame, vtuber: vt };
       frame += vt.holdFrames + vt.transitionFrames;
       return out;
@@ -4126,6 +4245,8 @@
     interpolateVtuberParams: interpolateVtuberParams,
     vtuberPoseAtFrame: vtuberPoseAtFrame,
     layoutVtuberKeyframes: layoutVtuberKeyframes,
+    mouthEnvelopeFromSamples: mouthEnvelopeFromSamples,
+    applyLipSyncToEntries: applyLipSyncToEntries,
     refreshKeyframeList: refreshKeyframeList,
     creatorGuidance: creatorGuidance, creatorChecklist: creatorChecklist,
     creatorStepBlocker: creatorStepBlocker,

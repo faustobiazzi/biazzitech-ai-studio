@@ -65,9 +65,9 @@ class VideoCaptureTests(unittest.TestCase):
         self.assertNotIn("biazzitech-vtuber-mask-v1", video)
 
     def test_docs_1123(self):
-        self.assertEqual(_load("VERSION").strip(), "1.12.5")
+        self.assertEqual(_load("VERSION").strip(), "1.12.7")
         self.assertIn("## v1.12.3", _load("CHANGELOG.md"))
-        self.assertIn("v1.12.5 (Atual)", _load("studio_ui.html"))
+        self.assertIn("v1.12.7 (Atual)", _load("studio_ui.html"))
         self.assertIn("Capturar vídeo", _load("docs/MANUAL_3D_E_EDICAO.md"))
         self.assertIn("v1.12.3", _load("docs/release_notes/v1.12.3.md"))
 

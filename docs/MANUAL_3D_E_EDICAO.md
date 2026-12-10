@@ -284,9 +284,12 @@ Guia rápido das novas ferramentas integradas entre o **Modelador 3D**, o **Edit
      .btmask**; OBS Browser Source em `/vtuber-obs.html` e
      rastreamento por webcam local após clique.
   7. **Áudio/voz da narradora**: o Studio ainda não gera áudio/voz da
-     personagem — não há TTS nem lip-sync automático. Grave/forneça o
-     áudio externamente e sincronize na timeline do vídeo ou no OBS; a
-     boca segue os parâmetros/keyframes animados.
+     personagem — não há TTS. Grave/forneça o áudio externamente,
+     coloque na trilha do Editor de Vídeo, selecione o clipe e use
+     **👄 Sincronizar boca com o áudio** (aba Camadas & Mídia) para
+     gerar keyframes editáveis de boca pela amplitude na camada
+     VTuber, com Sensibilidade/Suavização. Refazer substitui só os
+     keyframes gerados.
   8. **Erros comuns**: partes juntas numa imagem só, fundo branco
      virando retângulo, expressão desalinhada, buraco ao mover
      (faltou reconstruir o escondido) e PNG pesado (reduza para
@@ -369,3 +372,26 @@ Guia rápido das novas ferramentas integradas entre o **Modelador 3D**, o **Edit
   rig dentro do `.btvideo`, desligado por padrão. Projeto antigo sem o
   campo abre e anima como antes; valores fora da faixa são clampados.
   - [PRINT: 66-fisica-secundaria-rig.png — wizard do Rig 2D com o modelo orelha/cauda, painel de Física secundária aberto e a cauda deslocada num quadro do meio da animação]
+
+
+## Legendas SRT (v1.12.7)
+
+No Editor de Vídeo (aba **Camadas & Mídia**), **📝 Gerar SRT** transcreve
+o áudio dos clipes da timeline e desloca os timestamps pelo ponto de
+cada clipe, gerando e baixando o `.srt`. Gere o SRT **só ao final do
+trabalho**, quando não for realizar mais edições: editar a timeline
+depois dessincroniza as legendas (o Studio confirma isso ao clicar).
+
+O reconhecimento não exige dependência nova: se houver Whisper local
+instalado, ele roda na sua máquina; senão, usa provedor já configurado
+com transcrição (Groq/OpenAI), só com clique explícito e aviso de que
+o áudio é enviado ao provedor. Com a IA desabilitada nas Configurações,
+a transcrição fica bloqueada. Sem nenhum reconhecedor disponível, o
+Studio explica o que falta e oferece gerar o SRT das camadas de
+texto/legenda da timeline, com os tempos da timeline.
+
+O SRT gerado pode abrir direto no Editor de Texto para revisão. Lá,
+**📝 Abrir .SRT** preserva numeração e timestamps, e **📝 Salvar como
+SRT** valida o formato ao salvar: erro de sintaxe é avisado sem
+destruir o arquivo. **Salvar como SRT** também está nas opções de
+saída/exportação do Editor de Vídeo.

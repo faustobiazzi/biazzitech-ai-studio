@@ -974,6 +974,7 @@
         <label class="mini-btn" style="cursor:pointer" title="Importar arquivo .docx ou projeto .btdoc">📥 Importar .DOCX/.BTDOC<input type="file" accept=".docx,.btdoc" style="display:none" onchange="docUploadDocx(this)"></label>
         <label class="mini-btn" style="cursor:pointer" title="Importar PDF para texto editável com visor lado a lado">📕 Importar .PDF<input type="file" accept=".pdf" style="display:none" onchange="docImportPdf(this)"></label>
         <label class="mini-btn" style="cursor:pointer" title="Abrir e visualizar/editar arquivo Markdown (.md, .markdown)">📝 Importar .MD<input type="file" accept=".md,.markdown" style="display:none" onchange="docImportMd(this)"></label>
+        <label class="mini-btn" style="cursor:pointer" title="Abrir legenda .srt para revisar/editar preservando numeração e timestamps">📝 Abrir .SRT<input type="file" accept=".srt" style="display:none" onchange="docImportSrt(this)"></label>
         <button class="mini-btn" id="doc-btn-pdfref" style="display:none" onclick="docTogglePdfPane()" title="Mostrar/ocultar PDF original lado a lado">👁 PDF ref.</button>
         <button class="mini-btn" id="doc-btn-aireflow" style="display:none" onclick="docAiReflowPage()" title="Opcional: usa IA para refluir parágrafos da página ativa sem alterar palavras">✨ Refluir (IA)</button>
         <button class="mini-btn" onclick="docCloseFile()" title="Fecha o documento atual e inicia um novo em branco">✖ Fechar</button>
@@ -984,6 +985,7 @@
         <button class="mini-btn" onclick="docSaveDocx(false, false, 'docx')" title="Baixar cópia .docx (sem a capa)">⬇ .DOCX</button>
         <button class="mini-btn" onclick="docSaveDocx(false, false, 'btdoc')" title="Baixar o projeto .btdoc (texto + capa + notas)">⬇ .BTDOC</button>
         <button class="mini-btn" onclick="docExportMd()" title="Exportar documento como Markdown (.md)">⬇ .MD</button>
+        <button class="mini-btn" onclick="docSaveAsSrt()" title="Salvar como legenda .srt validando numeração e timestamps (erro de sintaxe não destrói o arquivo)">📝 Salvar como SRT</button>
         <button class="mini-btn" onclick="docExportPdf()" title="Exportar PDF: normal, brochura (livreto para grampear no centro) ou 2 por folha; compactação, tons de cinza, marcadores e metadados">📄 Exportar PDF…</button>
       </div>
       <div id="doc-rib-edit" class="toolbar ed-toolbar doc-ribbon-pane" style="display:none">
@@ -1316,6 +1318,7 @@
         <button class="mini-btn" onclick="vidExportWebm(false)" title="Exportar vídeo com áudio em .WEBM (nativo)">🎥 Exportar .WEBM</button>
         <button class="mini-btn key-save" onclick="vidExportWebm(true)" title="Exportar .MP4 (requer FFmpeg no PC)">🎞 Exportar .MP4</button>
         <button class="mini-btn" onclick="vidExportGif()" title="Exportar animação em GIF animado (100% offline)">🖼 Exportar .GIF</button>
+        <button class="mini-btn" onclick="vidSaveAsSrt()" title="Salvar legenda .srt (último SRT gerado ou camadas de texto da timeline)">📝 Salvar como SRT</button>
       </div>
       <div id="vid-rib-anim" class="toolbar ed-toolbar doc-ribbon-pane vid-rib-pane" style="gap:6px;flex-wrap:wrap">
         <button class="mini-btn" id="vid-onion-btn" onclick="vidToggleOnion()" title="Papel vegetal: mostra frame anterior e próximo translúcidos">🧅 Onion Skin</button>
@@ -1361,6 +1364,10 @@
         <label class="mini-btn" style="cursor:pointer" title="Importar vídeo (.mp4, .avi, .wmv, .webm) como camada de vídeo + trilha de áudio vinculada">🎬 +Vídeo<input type="file" accept=".mp4,.avi,.wmv,.webm,.mov,video/*" style="display:none" onchange="vidImportVideoFile(this)"></label>
         <button class="mini-btn" id="vid-capture-btn" onclick="vidOpenCapturePanel()" title="Capturar tela/janela/aba ou webcam pelo navegador e enviar o clipe direto para a trilha">🎥 Capturar vídeo</button>
         <label class="mini-btn" style="cursor:pointer" title="Adicionar trilha de áudio (.mp3, .wav, .ogg)">🔊 +Áudio<input type="file" accept="audio/*" style="display:none" onchange="vidAddAudioTrack(this)"></label>
+        <button class="mini-btn" id="vid-lipsync-btn" onclick="vidSyncMouthWithAudio()" title="Gera keyframes editáveis de abertura de boca na camada VTuber a partir da amplitude do áudio selecionado (sem gerar voz)">👄 Sincronizar boca com o áudio</button>
+        <label class="mini-btn" title="Sensibilidade do sincronismo de boca">Sensibilidade <input type="range" id="vid-lipsync-sens" min="20" max="200" value="100" style="width:64px;vertical-align:middle"></label>
+        <label class="mini-btn" title="Suavização do sincronismo de boca">Suavização <input type="range" id="vid-lipsync-smooth" min="0" max="90" value="45" style="width:64px;vertical-align:middle"></label>
+        <button class="mini-btn" id="vid-srt-btn" onclick="vidGenerateSrt()" title="Transcreve o áudio da timeline (Whisper local opcional ou provedor configurado) e gera legenda .srt com os tempos dos clipes; sem reconhecedor, usa camadas de texto. Gere só ao final das edições">📝 Gerar SRT</button>
         <button class="mini-btn" onclick="vidSplitSelected()" title="Cortar (Split) o clipe de vídeo/áudio selecionado no frame atual">✂️ Split</button>
         <button class="mini-btn" onclick="vidDeleteSelectedClip()" title="Remover clipe selecionado (e camada irmã se vinculada)">🗑️ Clipe</button>
       </div>
@@ -2200,7 +2207,11 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
         <h3 style="margin:0 0 10px 0;font-size:var(--fs-xl);color:var(--accent)">🗂 Datalog de Alterações (Majors &amp; Minors)</h3>
         <div style="display:flex;flex-direction:column;gap:8px;font-size:var(--fs-lg);line-height:1.5">
           <div>
-            <strong>v1.12.5 (Atual)</strong> — <b>Câmera endurecida para hardware modesto:</b> rastreamento VTuber usa delegate <b>CPU</b> do MediaPipe primeiro (GPU em iGPU antiga pode derrubar a máquina), inferência ~10 fps com pausa em aba oculta, uma abertura de câmera por vez com travas contra clique duplo/liga-desliga rápido, timeouts e cleanup total ao fechar/desmarcar/errar, e captura de vídeo × rastreamento não abrem segunda câmera ao mesmo tempo (avisa para desligar o outro). Encode VP8 antes do VP9, mais leve em CPU antiga.
+            <strong>v1.12.7 (Atual)</strong> — <b>Gerar SRT:</b> no Editor de Vídeo, <b>📝 Gerar SRT</b> transcreve o áudio da timeline (Whisper local opcional ou provedor já configurado, com aviso de privacidade e bloqueio com IA desabilitada), desloca os tempos pelos clipes e baixa o <code>.srt</code> — gere só ao final das edições. Sem reconhecedor, usa camadas de texto. <b>Abrir .SRT</b>/<b>Salvar como SRT</b> no Editor de Texto com validação de sintaxe.<br>
+            <strong>v1.12.6</strong> — <b>Sincronismo de boca por amplitude:</b> no Editor de Vídeo (aba <b>Camadas &amp; Mídia</b>), <b>👄 Sincronizar boca com o áudio</b> lê o clipe de áudio selecionado, mede a amplitude quadro a quadro e gera keyframes editáveis de abertura de boca na camada VTuber, com <b>Sensibilidade</b> e <b>Suavização</b>. Refazer substitui só os keyframes gerados, sem apagar poses manuais; desfazer funciona. O Studio ainda não gera voz/TTS — a narração continua externa.
+          </div>
+          <div>
+            <strong>v1.12.5</strong> — <b>Câmera endurecida para hardware modesto:</b> rastreamento VTuber usa delegate <b>CPU</b> do MediaPipe primeiro (GPU em iGPU antiga pode derrubar a máquina), inferência ~10 fps com pausa em aba oculta, uma abertura de câmera por vez com travas contra clique duplo/liga-desliga rápido, timeouts e cleanup total ao fechar/desmarcar/errar, e captura de vídeo × rastreamento não abrem segunda câmera ao mesmo tempo (avisa para desligar o outro). Encode VP8 antes do VP9, mais leve em CPU antiga.
           </div>
           <div>
             <strong>v1.12.4</strong> — <b>Canais de atualização:</b> em <b>Sobre/Atualizações</b>, checkbox opt-in <b>Canal de desenvolvedor</b> (desmarcado por padrão). O canal normal só recebe <b>stable</b>; com o opt-in, recebe também não-stable/prerelease, que podem ser instáveis. A escolha fica salva, o cartão mostra o canal atual e desmarcar nunca faz downgrade. Release/manifesto antigo sem canal declarado conta como stable.
@@ -2919,7 +2930,7 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
       <h2 id="vtuber-title">🎭 Máscara VTuber <small>(mockup)</small></h2>
       <button type="button" class="mini-btn" id="vtuber-close" aria-label="Fechar máscara VTuber">✕ Fechar</button>
     </div>
-    <p class="ref-name"><strong>Áudio/voz:</strong> o Studio ainda <strong>não gera áudio nem voz</strong> da personagem (sem TTS e sem lip-sync automático). Para narradora, forneça/grave o áudio externamente e sincronize na timeline ou no OBS. Protótipo sobre as camadas/partes e âncoras do <strong>Rig 2D</strong>. A prévia é transparente; o quadriculado é só fundo de conferência. Webcam é opcional e local: ligue no checkbox <strong>📷 Câmera / rastrear</strong> e ela aparece em PiP no canto da prévia, dirigindo o modelo aqui mesmo. Keyframes da pose podem ir para a timeline do vídeo sem fechar esta janela.</p>
+    <p class="ref-name"><strong>Áudio/voz:</strong> o Studio ainda <strong>não gera áudio nem voz</strong> da personagem (sem TTS). Para narradora, forneça/grave o áudio externamente; no Editor de Vídeo, <strong>👄 Sincronizar boca com o áudio</strong> gera keyframes de boca pela amplitude desse áudio na camada VTuber. Protótipo sobre as camadas/partes e âncoras do <strong>Rig 2D</strong>. A prévia é transparente; o quadriculado é só fundo de conferência. Webcam é opcional e local: ligue no checkbox <strong>📷 Câmera / rastrear</strong> e ela aparece em PiP no canto da prévia, dirigindo o modelo aqui mesmo. Keyframes da pose podem ir para a timeline do vídeo sem fechar esta janela.</p>
     <div class="vtuber-layout vtuber-main-layout">
       <div class="vtuber-left-column">
         <div class="vtuber-preview-wrap">
@@ -2942,7 +2953,7 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
               <li><strong>Importe aqui</strong>: use <strong>➕ Novo (editor livre)</strong> para montar em qualquer ordem ou <strong>🧭 Wizard (guiado)</strong> para seguir etapa por etapa com checklist; suba a frontal de busto e, se tiver, vistas esquerda/direita/cima/baixo para o pseudo-3D simplificado; depois monte olhos, expressões completas (olhos/sobrancelhas/boca), orelhas, cauda, busto, mãos/antebraços, asas/acessório de costas, brincos/colares e itens customizados com rig próprio. Ligue <strong>Franja sempre à frente</strong> se a franja quebrar sobre o rosto/expressão e <strong>Cauda à frente</strong> se a personagem tiver cauda na frente do corpo. Em cada item/parte, <strong>✨ Gerar via IA</strong> cria um rascunho para aceitar, regenerar ou descartar (some se a IA estiver desabilitada). Ligue <strong>Mostrar âncoras/partes</strong> e ajuste posição/escala/rotação/ordem/âncora.</li>
               <li><strong>Teste a simulação</strong>: cabeça, piscar, olhar, sobrancelhas, boca e sorriso; confira o balanço de física secundária selecionável em cabelo/crista/busto/cauda/acessório/asas/mãos (preset e intensidade na etapa Física). Ajuste <strong>Calibrar neutro</strong>, sensibilidade, suavização e espelho.</li>
               <li><strong>Salve e use ao vivo</strong>: <strong>💾 Exportar .btmask</strong> guarda configuração e partes; reabra com <strong>📂 Importar .btmask</strong>. Para live, ligue <strong>📷 Câmera / rastrear</strong> aqui na prévia (PiP no canto, local, só após o clique) e use <strong>🟩 Página OBS transparente</strong> como Browser Source; a página separada fica para gravação vídeo/mic.</li>
-              <li><strong>Áudio/voz da narradora</strong>: o Studio ainda não gera áudio/voz da personagem — não há TTS nem lip-sync automático. Grave/forneça o áudio externamente e sincronize na timeline do vídeo ou no OBS; a boca segue os parâmetros/keyframes que você animar.</li>
+              <li><strong>Áudio/voz da narradora</strong>: o Studio ainda não gera áudio/voz da personagem — não há TTS. Grave/forneça o áudio externamente e, no Editor de Vídeo, use <strong>👄 Sincronizar boca com o áudio</strong> para gerar keyframes de boca pela amplitude na camada VTuber (editáveis, sem apagar poses manuais).</li>
               <li><strong>Erros comuns</strong>: partes juntas numa imagem só (não animam separadas), fundo branco virando retângulo, expressão desalinhada dos olhos/boca base, buraco ao mover (faltou reconstruir o escondido) e PNG pesado demais (reduza para ~512–1024 px por parte).</li>
             </ol>
           </details>
@@ -3399,6 +3410,7 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
 <script src="/ui/pixel_editor.js"></script>
 <script src="/ui/spritesheet_studio.js"></script>
 <script src="/ui/lore_studio.js"></script>
+<script src="/ui/srt_tools.js"></script>
 <script src="/ui/doc_editor.js"></script>
 <script src="/ui/project_ide.js"></script>
 <script src="/ui/project_transfer.js"></script>

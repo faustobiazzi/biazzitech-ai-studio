@@ -3,6 +3,16 @@
 <!-- changelog-publico-resumido -->
 > Versao resumida: inclusoes de recursos e correcoes de usabilidade e desempenho.
 
+## v1.12.7 — 2026-12-10
+- **Correção do Gerar SRT**
+- **Editor de Vídeo: 📝 Gerar SRT**
+- **Reconhecimento sem dependência obrigatória nova**
+- **SRT editável no Editor de Texto**
+
+## v1.12.6 — 2026-12-10
+- **Sincronismo de boca por amplitude (lip-sync nível 1)**
+- **Disclaimer atualizado**
+
 ## v1.12.5 — 2026-12-09
 - **Correção bloqueadora de publicação**
 - **Câmera endurecida para hardware modesto**

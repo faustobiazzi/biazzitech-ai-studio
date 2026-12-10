@@ -666,11 +666,11 @@ class TestVtuberMaskNode(unittest.TestCase):
         self.assertIn('id="vtuber-part-rot" type="range" min="-360" max="360"', html)
         self.assertIn('id="vtuber-item-rot" type="range" min="-360" max="360"', html)
         self.assertIn("não gera áudio nem voz", html)
-        self.assertIn("sem TTS e sem lip-sync automático", html)
+        self.assertIn("sem TTS", html)
         manual = _load("docs/MANUAL_3D_E_EDICAO.md")
         self.assertIn("Franja sempre à frente", manual)
         self.assertIn("animação em geral", manual)
-        self.assertIn("não há TTS nem lip-sync automático", manual)
+        self.assertIn("não há TTS", manual)
 
     def test_render_is_transparent_canvas(self):
         self.assertIn([0, 0, 640, 640], self.r["render"]["clearRect"])
@@ -967,7 +967,7 @@ class TestVtuberMaskStatic(unittest.TestCase):
         self.assertIn("Tutorial: monte sua própria personagem VTuber", html)
         self.assertIn("Lizandra é apenas o exemplo", html)
         self.assertIn("folha de personagem anime", html)
-        self.assertEqual(_load("VERSION").strip(), "1.12.5")
+        self.assertEqual(_load("VERSION").strip(), "1.12.7")
         for path in ("CHANGELOG.md", "docs/release_notes/v1.11.0.md",
                      "studio_ui.html"):
             src = _load(path)
@@ -1115,7 +1115,7 @@ class TestVtuberCameraPip1122(unittest.TestCase):
         changelog = _load("CHANGELOG.md")
         self.assertIn("## v1.12.2", changelog)
         self.assertIn("## v1.12.1", changelog)
-        self.assertIn("v1.12.5 (Atual)", _load("studio_ui.html"))
+        self.assertIn("v1.12.7 (Atual)", _load("studio_ui.html"))
         self.assertIn("Câmera / rastrear", _load("docs/MANUAL_3D_E_EDICAO.md"))
         self.assertIn("v1.12.2", _load("docs/release_notes/v1.12.2.md"))
 

@@ -35,6 +35,7 @@ import access_control as access
 import rate_limit
 import doc_extract
 import prompt_assist
+import transcribe
 import characters
 import comic_layouts
 import godot_export
@@ -596,6 +597,7 @@ UI_FILES = {"studio.css": "text/css; charset=utf-8", "studio.js": "application/j
             "pixel_editor.js": "application/javascript; charset=utf-8",
             "spritesheet_studio.js": "application/javascript; charset=utf-8",
             "lore_studio.js": "application/javascript; charset=utf-8",
+            "srt_tools.js": "application/javascript; charset=utf-8",
             "doc_editor.js": "application/javascript; charset=utf-8",
             "project_ide.js": "application/javascript; charset=utf-8",
             "project_transfer.js": "application/javascript; charset=utf-8",
@@ -2813,6 +2815,33 @@ class StudioHandler(BaseHTTPRequestHandler):
         # Nenhum POST aceito de outros sites (protege suas chaves e configurações de páginas maliciosas)
         if not self._origin_ok():
             self._send_json(403, {"ok": False, "error": "Origem não permitida", "message": "Origem não permitida"})
+            return
+
+        if parsed_path == "/api/video/transcribe":
+            # Transcrição opcional p/ Gerar SRT: Whisper local se
+            # instalado ou provedor já configurado (Groq/OpenAI).
+            # Só por clique explícito; IA desabilitada bloqueia.
+            if not self._guard("imagens", check_origin=True):
+                return
+            req = self._read_json(body)
+            if req.get("ai_disabled"):
+                self._send_json(403, {"ok": False, "message": "Recursos de IA desativados nas Configurações do Studio — a transcrição fica bloqueada. Gere o SRT das camadas de texto da timeline ou reative a IA."})
+                return
+            data = req.get("audio_wav_base64") or ""
+            if not isinstance(data, str) or not data or len(data) > 64 * 1024 * 1024:
+                self._send_json(400, {"ok": False, "message": "Áudio inválido ou grande demais para transcrever."})
+                return
+            try:
+                wav = base64.b64decode(data, validate=True)
+            except Exception:
+                self._send_json(400, {"ok": False, "message": "Áudio inválido (base64)."})
+                return
+            try:
+                cues, recognizer = transcribe.transcribe_wav(wav)
+            except transcribe.TranscribeError as e:
+                self._send_json(502, {"ok": False, "message": str(e)})
+                return
+            self._send_json(200, {"ok": True, "cues": cues, "recognizer": recognizer})
             return
 
         if parsed_path == "/api/vtuber/state":

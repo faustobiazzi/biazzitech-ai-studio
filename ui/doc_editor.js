@@ -1899,6 +1899,80 @@
     input.value = '';
   };
 
+
+  // ---- SRT (legenda): abrir/editar/salvar preservando numeração e
+  // timestamps; validar ao salvar sem destruir o arquivo ----
+  function srtTextFromDoc() {
+    const model = buildDocModel();
+    const parts = [];
+    (model.blocks || []).forEach(b => {
+      if (b.type === 'paragraph') {
+        const txt = (b.runs || []).map(r => r.text || '').join('');
+        if (txt.trim()) parts.push(txt.trim());
+      } else if (b.type === 'heading' && (b.text || '').trim()) {
+        parts.push(String(b.text).trim());
+      }
+    });
+    return parts.join('\n\n') + '\n';
+  }
+  window.docOpenSrtText = function (srt, name) {
+    if (!window.BtSrt) { alert('Módulo SRT não carregado.'); return false; }
+    const parsed = window.BtSrt.parseSrt(srt);
+    if (parsed.errors.length) {
+      alert('SRT com erro de sintaxe (nada foi aberto):\n' +
+        parsed.errors.map(e => (e.line ? 'Linha ' + e.line + ': ' : '') + e.message).join('\n'));
+      return false;
+    }
+    const blocks = parsed.cues.map(c => ({
+      type: 'paragraph', align: 'left',
+      runs: [{ text: (c.index != null ? c.index : '') + '\n' +
+        c.startRaw + ' --> ' + c.endRaw + '\n' + c.text }],
+    }));
+    docShowPdfPane(false);
+    docState.pdfRefUrl = '';
+    docState.diskPath = '';
+    docState.name = (name || 'legendas.srt').replace(/\.srt$/i, '') + '.docx';
+    docState.srtName = name || 'legendas.srt';
+    docState.notes = { universe_id: '', work_id: '', priority_refs: [], refs: [] };
+    loadModelIntoPages({
+      page_size: 'A4', page_orientation: 'portrait',
+      font_family: 'Georgia', font_size: 12,
+      header: { text: '', align: 'center' },
+      footer: { text: '', align: 'center', show_page_num: true },
+      blocks, footnotes: [],
+    });
+    if (window.setStatus) setStatus(
+      `SRT aberto para revisão: ${docState.srtName} (${blocks.length} legenda(s)). ` +
+      'Edite o texto sem mexer na numeração/timestamps e use Salvar como SRT.');
+    return true;
+  };
+  window.docImportSrt = async function (input) {
+    const file = input.files && input.files[0];
+    if (!file) return;
+    try {
+      window.docOpenSrtText(await file.text(), file.name);
+    } catch (e) { alert('Erro ao abrir .SRT: ' + e.message); }
+    input.value = '';
+  };
+  window.docSaveAsSrt = function () {
+    if (!window.BtSrt) { alert('Módulo SRT não carregado.'); return; }
+    const text = srtTextFromDoc();
+    const v = window.BtSrt.validateSrt(text);
+    if (!v.ok) {
+      alert('SRT não salvo — erro de sintaxe (o arquivo original não foi tocado):\n' +
+        v.errors.map(e => (e.line ? 'Linha ' + e.line + ': ' : '') + e.message).join('\n'));
+      return;
+    }
+    const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = docState.srtName ||
+      (docState.name || 'legendas').replace(/\.(docx|btdoc|md)$/i, '') + '.srt';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    if (window.setStatus) setStatus(`📝 SRT salvo: ${a.download} (${v.cues.length} legenda(s)).`);
+  };
+
   window.docExportMd = async function () {
     try {
       const docPayload = await prepareDocForExport();

@@ -2399,8 +2399,17 @@
       const kf = entries[i].kf || makeKfCanvas();
       kf.vtuber = entry.vtuber;
       kf.tween = true;
-      next[entry.frame] = kf;
-      end = entry.frame + entry.vtuber.holdFrames + entry.vtuber.transitionFrames;
+      const clash = next[entry.frame];
+      if (clash && clash.vtuber && entry.vtuber.lipSync && !clash.vtuber.lipSync) {
+        clash.vtuber.lipSyncMouth = entry.vtuber.lipSyncMouth;
+      } else if (clash && clash.vtuber && clash.vtuber.lipSync && !entry.vtuber.lipSync) {
+        kf.vtuber.lipSyncMouth = clash.vtuber.lipSyncMouth;
+        next[entry.frame] = kf;
+      } else {
+        next[entry.frame] = kf;
+      }
+      end = Math.max(end, entry.frame + (entry.vtuber.lipSync ? 1
+        : entry.vtuber.holdFrames + entry.vtuber.transitionFrames));
     });
     layer.keyframes = next;
     vidState.totalFrames = Math.max(vidState.totalFrames, end);
@@ -2415,7 +2424,7 @@
   function vtuberLayerKeyOf(layer) {
     if (!layer || !layer.isVtuber) return '';
     if (layer.vtuberKey) return layer.vtuberKey;
-    const first = vtuberEntries(layer)[0];
+    const first = vtuberEntries(layer).find(e => !e.vtuber.lipSync) || vtuberEntries(layer)[0];
     if (first && window.BtVtuberMask) {
       return window.BtVtuberMask.vtuberLayerIdentity(first.vtuber.config).key;
     }
@@ -2450,7 +2459,7 @@
       return { fps: vidState.fps, totalFrames: vidState.totalFrames,
         curFrame: vidState.curFrame, layerName: layer ? layer.name : '',
         targetLayerName: identity.layerName,
-        keyframes: vtuberEntries(layer).map(e => ({
+        keyframes: vtuberEntries(layer).filter(e => !e.vtuber.lipSync).map(e => ({
           frame: e.frame, holdFrames: e.vtuber.holdFrames,
           transitionFrames: e.vtuber.transitionFrames,
           params: { ...(e.vtuber.params || {}) } })) };
@@ -2458,14 +2467,15 @@
     add(input) {
       const layer = ensureVtuberLayer(input && input.config);
       const entries = vtuberEntries(layer);
-      const first = entries.length ? entries[0].frame : vidState.curFrame;
+      const manual = entries.filter(e => !e.vtuber.lipSync);
+      const first = manual.length ? manual[0].frame : vidState.curFrame;
       const kf = makeKfCanvas();
       kf.vtuber = window.BtVtuberMask
         ? window.BtVtuberMask.sanitizeVtuberKeyframe(input) : input;
       kf.tween = true;
       entries.push({ frame: 0, kf, vtuber: kf.vtuber });
       const laid = rebuildVtuberLayer(layer, entries, first);
-      const last = laid[laid.length - 1];
+      const last = laid.filter(e => !e.vtuber.lipSync).pop() || laid[laid.length - 1];
       if (window.setStatus) setStatus('🎭 Keyframe VTuber no frame ' + last.frame + ' da timeline.');
       return { frame: last.frame, layerName: layer.name,
                holdFrames: last.vtuber.holdFrames,
@@ -2474,30 +2484,271 @@
     update(index, patch, config) {
       const layer = ensureVtuberLayer(config);
       const entries = vtuberEntries(layer);
-      if (!entries[index]) return false;
-      entries[index].vtuber = window.BtVtuberMask.sanitizeVtuberKeyframe(
-        { ...entries[index].vtuber, ...patch });
-      rebuildVtuberLayer(layer, entries, entries[0].frame, entries[index].frame);
+      const manual = entries.filter(e => !e.vtuber.lipSync);
+      if (!manual[index]) return false;
+      manual[index].vtuber = window.BtVtuberMask.sanitizeVtuberKeyframe(
+        { ...manual[index].vtuber, ...patch });
+      rebuildVtuberLayer(layer, entries, manual[0].frame, manual[index].frame);
       return true;
     },
     remove(index, config) {
       const layer = ensureVtuberLayer(config);
       const entries = vtuberEntries(layer);
-      if (!entries[index]) return false;
-      const first = entries[0].frame;
-      entries.splice(index, 1);
+      const manual = entries.filter(e => !e.vtuber.lipSync);
+      if (!manual[index]) return false;
+      const first = manual[0].frame;
+      entries.splice(entries.indexOf(manual[index]), 1);
       rebuildVtuberLayer(layer, entries, first, first);
       return true;
     },
     move(index, dir, config) {
       const layer = ensureVtuberLayer(config);
       const entries = vtuberEntries(layer);
+      const manual = entries.filter(e => !e.vtuber.lipSync);
       const other = index + dir;
-      if (!entries[index] || !entries[other]) return false;
-      [entries[index], entries[other]] = [entries[other], entries[index]];
-      rebuildVtuberLayer(layer, entries, entries[0].frame);
+      if (!manual[index] || !manual[other]) return false;
+      const a = entries.indexOf(manual[index]);
+      const b = entries.indexOf(manual[other]);
+      [entries[a], entries[b]] = [entries[b], entries[a]];
+      rebuildVtuberLayer(layer, entries, manual[0].frame);
       return true;
     },
+  };
+
+
+  // Lip-sync por amplitude: snapshot da camada p/ desfazer/refazer.
+  function captureVtuberLayerSnapshot(layer) {
+    return { kind: 'vtuber-layer', layer: vidState.layers.indexOf(layer),
+      frame: vidState.curFrame, totalFrames: vidState.totalFrames,
+      entries: vtuberEntries(layer).map(e => [e.frame,
+        JSON.parse(JSON.stringify(e.vtuber))]) };
+  }
+  function applyVtuberLayerSnapshot(item) {
+    const layer = vidState.layers[item.layer];
+    if (!layer) return;
+    const wanted = new Map(item.entries);
+    Object.keys(layer.keyframes).map(Number).forEach(f => {
+      const kf = layer.keyframes[f];
+      if (kf.vtuber && kf.vtuber.lipSync && !wanted.has(f)) delete layer.keyframes[f];
+      else if (kf.vtuber && !wanted.has(f)) delete kf.vtuber;
+    });
+    wanted.forEach((vtuber, f) => {
+      if (!layer.keyframes[f]) layer.keyframes[f] = makeKfCanvas();
+      layer.keyframes[f].vtuber = JSON.parse(JSON.stringify(vtuber));
+      layer.keyframes[f].tween = true;
+    });
+    vidState.totalFrames = Math.max(vidState.totalFrames, item.totalFrames || 1);
+    vidState.activeLayer = item.layer;
+    vidState.curFrame = Math.max(1, Math.min(vidState.totalFrames, item.frame || 1));
+    renderTimeline();
+    renderStage();
+  }
+  function pushVtuberLayerUndo(layer) {
+    vidState.undoStack.push(captureVtuberLayerSnapshot(layer));
+    if (vidState.undoStack.length > 35) vidState.undoStack.shift();
+    vidState.redoStack = [];
+    syncUndoRedoButtons();
+  }
+
+  window.vidSyncMouthWithAudio = async function () {
+    const fail = msg => { if (window.setStatus) setStatus(msg); alert(msg); };
+    if (!window.BtVtuberMask || !window.BtVtuberMask.mouthEnvelopeFromSamples) {
+      fail('Módulo VTuber não carregado.'); return;
+    }
+    const layer = vidState.layers.find(l => l.isVtuber &&
+      vtuberEntries(l).some(e => !e.vtuber.lipSync));
+    if (!layer) {
+      fail('Sem camada VTuber com pose na timeline. Adicione um keyframe VTuber primeiro (🎭 Máscara VTuber).');
+      return;
+    }
+    if (isTrackLocked(layer)) return;
+    let ref = getSelectedClipRef();
+    if (ref && ref.kind === 'video') {
+      const sib = findSiblingTrack('video', ref.track);
+      const sibClip = sib && findMatchingSiblingClip(sib, ref.clip);
+      ref = sibClip ? { kind: 'audio', track: sib, clip: sibClip } : null;
+    }
+    if (!ref || ref.kind !== 'audio') {
+      const tr = vidState.audioTracks.find(t => ensureAudioClips(t).length);
+      if (tr) ref = { kind: 'audio', track: tr, clip: ensureAudioClips(tr)[0] };
+    }
+    if (!ref) {
+      fail('Sem áudio na timeline. Adicione uma trilha com 🔊 +Áudio e selecione o clipe.');
+      return;
+    }
+    const ctx = ensureAudioCtx();
+    if (!ctx) { fail('Web Audio não suportado neste navegador.'); return; }
+    let buffer = ref.track.buffer;
+    if (!buffer) {
+      const src = ref.track.audioUrl || ref.track.data_url;
+      if (!src) { fail('Áudio sem dados decodificáveis na trilha selecionada.'); return; }
+      try {
+        const resp = await fetch(src);
+        buffer = await ctx.decodeAudioData(await resp.arrayBuffer());
+        ref.track.buffer = buffer;
+      } catch (e) {
+        fail('Não foi possível decodificar o áudio: ' + e.message); return;
+      }
+    }
+    const inSec = Math.max(0, ref.clip.inSec || 0);
+    const outSec = Math.min(buffer.duration, ref.clip.outSec || buffer.duration);
+    if (outSec <= inSec) { fail('Clipe de áudio vazio.'); return; }
+    const i0 = Math.floor(inSec * buffer.sampleRate);
+    const i1 = Math.ceil(outSec * buffer.sampleRate);
+    const channels = [];
+    for (let c = 0; c < buffer.numberOfChannels; c++) {
+      channels.push(buffer.getChannelData(c).subarray(i0, i1));
+    }
+    const sensEl = $('vid-lipsync-sens');
+    const smoothEl = $('vid-lipsync-smooth');
+    const values = window.BtVtuberMask.mouthEnvelopeFromSamples(
+      channels, buffer.sampleRate, vidState.fps, {
+        sensitivity: sensEl ? (Number(sensEl.value) || 100) / 100 : 1,
+        smoothing: smoothEl ? (Number(smoothEl.value) || 45) / 100 : 0.45,
+      });
+    if (!values.length) { fail('Áudio sem amostras para sincronizar.'); return; }
+    pushVtuberLayerUndo(layer);
+    const entries = window.BtVtuberMask.applyLipSyncToEntries(
+      vtuberEntries(layer), ref.clip.startFrame || 1, values);
+    // Preserva os canvas dos keyframes que já existiam.
+    const oldKfs = layer.keyframes;
+    entries.forEach(e => { if (!e.kf && oldKfs[e.frame]) e.kf = oldKfs[e.frame]; });
+    const firstManual = entries.find(e => !e.vtuber.lipSync);
+    rebuildVtuberLayer(layer, entries,
+      firstManual ? firstManual.frame : (ref.clip.startFrame || 1),
+      ref.clip.startFrame || 1);
+    const generated = entries.filter(e => e.vtuber.lipSync ||
+      e.vtuber.lipSyncMouth != null).length;
+    if (window.setStatus) setStatus(
+      '👄 Boca sincronizada com "' + ref.track.name + '": ' + generated +
+      ' keyframe(s) de boca gerados (editáveis; refazer substitui só eles).');
+  };
+
+
+  // ---- Gerar SRT (legenda) ----
+  var _lastSrtCues = null;
+  var SRT_FINAL_WARNING = 'Gere o SRT só ao final do trabalho, quando não for realizar mais edições: editar a timeline depois dessincroniza as legendas.\n\nContinuar e gerar agora?';
+  function downloadSrt(cues) {
+    var srt = window.BtSrt.buildSrt(cues);
+    if (!srt) { alert('Nenhuma legenda para salvar.'); return null; }
+    _lastSrtCues = cues;
+    var blob = new Blob([srt], { type: 'text/plain;charset=utf-8' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'legendas.srt';
+    a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 4000);
+    return srt;
+  }
+  function offerOpenSrtInTextEditor(srt) {
+    if (srt && window.docOpenSrtText &&
+        confirm('SRT gerado e baixado. Abrir direto no Editor de Texto para revisar?')) {
+      window.docOpenSrtText(srt, 'legendas.srt');
+      if (window.switchEditorTab) switchEditorTab('doc');
+    }
+  }
+  function encodeWavMono16k(buffer, inSec, outSec) {
+    var rate = 16000;
+    var dur = Math.max(0, outSec - inSec);
+    var n = Math.max(1, Math.floor(dur * rate));
+    var chans = [];
+    for (var c = 0; c < buffer.numberOfChannels; c++) chans.push(buffer.getChannelData(c));
+    var bytes = new DataView(new ArrayBuffer(44 + n * 2));
+    function wstr(off, s) { for (var i = 0; i < s.length; i++) bytes.setUint8(off + i, s.charCodeAt(i)); }
+    wstr(0, 'RIFF'); bytes.setUint32(4, 36 + n * 2, true); wstr(8, 'WAVEfmt ');
+    bytes.setUint32(16, 16, true); bytes.setUint16(20, 1, true);
+    bytes.setUint16(22, 1, true); bytes.setUint32(24, rate, true);
+    bytes.setUint32(28, rate * 2, true); bytes.setUint16(32, 2, true);
+    bytes.setUint16(34, 16, true); wstr(36, 'data');
+    bytes.setUint32(40, n * 2, true);
+    for (var i = 0; i < n; i++) {
+      var srcIdx = Math.floor((inSec + i / rate) * buffer.sampleRate);
+      var v = 0;
+      for (var ch = 0; ch < chans.length; ch++) v += chans[ch][Math.min(srcIdx, chans[ch].length - 1)] || 0;
+      v = Math.max(-1, Math.min(1, v / chans.length));
+      bytes.setInt16(44 + i * 2, Math.round(v * 32767), true);
+    }
+    var bin = '';
+    var u8 = new Uint8Array(bytes.buffer);
+    for (var j = 0; j < u8.length; j += 32768) {
+      bin += String.fromCharCode.apply(null, u8.subarray(j, j + 32768));
+    }
+    return btoa(bin);
+  }
+  async function audioBufferOf(track) {
+    if (track.buffer) return track.buffer;
+    var ctx = ensureAudioCtx();
+    var src = track.audioUrl || track.data_url;
+    if (!ctx || !src) return null;
+    var resp = await fetch(src);
+    track.buffer = await ctx.decodeAudioData(await resp.arrayBuffer());
+    return track.buffer;
+  }
+  window.vidGenerateSrt = async function () {
+    if (!window.BtSrt) { alert('Módulo SRT não carregado.'); return; }
+    if (!confirm(SRT_FINAL_WARNING)) return;
+    var textCues = window.BtSrt.cuesFromTextLayers(
+      vidState.layers, vidState.fps, vidState.totalFrames);
+    var jobs = [];
+    vidState.audioTracks.forEach(function (tr) {
+      ensureAudioClips(tr).forEach(function (clip) { jobs.push({ track: tr, clip: clip }); });
+    });
+    if (!jobs.length) {
+      if (textCues.length) { offerOpenSrtInTextEditor(downloadSrt(textCues)); return; }
+      alert('Sem áudio nem camadas de texto na timeline para gerar o SRT.');
+      return;
+    }
+    var aiOff = !!(window.btAiDisabled && window.btAiDisabled());
+    if (aiOff) {
+      if (textCues.length &&
+          confirm('Recursos de IA desativados: a transcrição fica bloqueada.\n\nGerar o SRT das camadas de texto da timeline?')) {
+        offerOpenSrtInTextEditor(downloadSrt(textCues));
+      } else {
+        alert('Recursos de IA desativados nas Configurações do Studio — a transcrição fica bloqueada.');
+      }
+      return;
+    }
+    if (!confirm('Transcrever o áudio da timeline?\n\nSe houver Whisper local instalado, ele roda na sua máquina. Senão, o áudio dos clipes é enviado ao provedor já configurado (Groq/OpenAI) só para transcrição.')) return;
+    var cues = [];
+    try {
+      for (var k = 0; k < jobs.length; k++) {
+        var buffer = await audioBufferOf(jobs[k].track);
+        if (!buffer) throw new Error('Áudio sem dados decodificáveis: ' + jobs[k].track.name);
+        var inSec = Math.max(0, jobs[k].clip.inSec || 0);
+        var outSec = Math.min(buffer.duration, jobs[k].clip.outSec || buffer.duration);
+        if (outSec <= inSec) continue;
+        var r = await fetch('/api/video/transcribe', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ai_disabled: aiOff,
+            audio_wav_base64: encodeWavMono16k(buffer, inSec, outSec),
+          }),
+        }).then(function (resp) { return resp.json(); });
+        if (!r.ok) throw new Error(r.message || 'Transcrição falhou.');
+        cues = cues.concat(window.BtSrt.offsetCuesForClip(
+          r.cues || [], jobs[k].clip, vidState.fps));
+      }
+    } catch (e) {
+      if (textCues.length &&
+          confirm(e.message + '\n\nGerar o SRT das camadas de texto da timeline?')) {
+        offerOpenSrtInTextEditor(downloadSrt(textCues));
+      } else alert(e.message);
+      return;
+    }
+    if (!cues.length) { alert('A transcrição não retornou falas.'); return; }
+    offerOpenSrtInTextEditor(downloadSrt(cues));
+    if (window.setStatus) setStatus('📝 SRT gerado: ' + cues.length + ' legenda(s).');
+  };
+  window.vidSaveAsSrt = function () {
+    if (!window.BtSrt) { alert('Módulo SRT não carregado.'); return; }
+    if (!confirm(SRT_FINAL_WARNING)) return;
+    var cues = _lastSrtCues || window.BtSrt.cuesFromTextLayers(
+      vidState.layers, vidState.fps, vidState.totalFrames);
+    if (!cues.length) {
+      alert('Nada para salvar como SRT: gere o SRT ou adicione camadas de texto/legenda na timeline.');
+      return;
+    }
+    offerOpenSrtInTextEditor(downloadSrt(cues));
   };
 
   window.vidSetTotalFrames = function (v) {
@@ -4235,6 +4486,7 @@
       transFrames: kf.transFrames != null ? kf.transFrames : 10,
       rigPose: kf.rigPose ? JSON.parse(JSON.stringify(kf.rigPose)) : null,
       guide3d: kf.guide3d ? JSON.parse(JSON.stringify(kf.guide3d)) : null,
+      vtuber: kf.vtuber ? JSON.parse(JSON.stringify(kf.vtuber)) : null,
       objects: Array.isArray(kf.objects) ? kf.objects.map(cloneKfObject) : [],
       textData: (vidState.layers[vidState.activeLayer] || {}).textData ? JSON.parse(JSON.stringify(vidState.layers[vidState.activeLayer].textData)) : null,
     };
@@ -4253,6 +4505,7 @@
     kf.transFrames = item.transFrames;
     kf.rigPose = item.rigPose ? JSON.parse(JSON.stringify(item.rigPose)) : null;
     kf.guide3d = item.guide3d ? JSON.parse(JSON.stringify(item.guide3d)) : null;
+    if ('vtuber' in item) kf.vtuber = item.vtuber ? JSON.parse(JSON.stringify(item.vtuber)) : null;
     kf.objects = Array.isArray(item.objects) ? item.objects.map(cloneKfObject) : [];
     const tl = vidState.layers[item.layer];
     if (tl && 'textData' in item) {
@@ -4272,6 +4525,15 @@
   window.vidUndo = function () {
     const item = vidState.undoStack.pop();
     if (!item) return;
+    if (item.kind === 'vtuber-layer') {
+      const layer = vidState.layers[item.layer];
+      if (layer) {
+        vidState.redoStack.push(captureVtuberLayerSnapshot(layer));
+        applyVtuberLayerSnapshot(item);
+      }
+      syncUndoRedoButtons();
+      return;
+    }
     const l = vidState.layers[item.layer];
     const kf = l && l.keyframes[item.frame];
     if (kf) {
@@ -4289,6 +4551,15 @@
   window.vidRedo = function () {
     const item = vidState.redoStack.pop();
     if (!item) return;
+    if (item.kind === 'vtuber-layer') {
+      const layer = vidState.layers[item.layer];
+      if (layer) {
+        vidState.undoStack.push(captureVtuberLayerSnapshot(layer));
+        applyVtuberLayerSnapshot(item);
+      }
+      syncUndoRedoButtons();
+      return;
+    }
     const l = vidState.layers[item.layer];
     const kf = l && l.keyframes[item.frame];
     if (kf) {
