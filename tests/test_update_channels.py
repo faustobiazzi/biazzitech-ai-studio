@@ -82,7 +82,7 @@ class ChannelTests(unittest.TestCase):
         self.assertEqual(st["latest"], "1.12.4")
         self.assertFalse(st["available"])
 
-    def test_ui_server_publicar_agents_wiring(self):
+    def test_ui_server_wiring(self):
         updater = _load("ui", "updater.js")
         self.assertIn("Canal de desenvolvedor", updater)
         self.assertIn("não-stable/prerelease; podem ser instáveis", updater)
@@ -90,29 +90,37 @@ class ChannelTests(unittest.TestCase):
         self.assertIn("dev_channel", updater)
         server = _load("studio_server.py")
         self.assertIn('"dev_channel" in req', server)
-        if os.path.exists(os.path.join(ROOT, "publicar.ps1")):
-            pub = _load("publicar.ps1")
-            self.assertIn('[ValidateSet("", "stable", "dev")]', pub)
-            self.assertIn("$canalRelease = \"dev\"", pub)
-            self.assertIn("biazzitech-channel: $canalRelease", pub)
-            self.assertIn("update-manifest.json", pub)
-            self.assertIn('"--prerelease"', pub)
-        if os.path.exists(os.path.join(ROOT, "AGENTS.md")):
-            agents = _load("AGENTS.md")
-            self.assertIn("duas perguntas diferentes e separadas", agents)
-            self.assertIn('1. "Quer mandar esta atualização para o repositório público também?"', agents)
-            self.assertIn('2. "É uma atualização stable ou não?"', agents)
-            self.assertIn("rodar os testes para confirmar", agents)
-            self.assertIn("segunda confirmação", agents)
-            self.assertIn("tem certeza que deseja?", agents)
+
+    @unittest.skipUnless(
+        os.path.isfile(os.path.join(ROOT, "publicar.ps1"))
+        and os.path.isfile(os.path.join(ROOT, "AGENTS.md")),
+        "publicar.ps1/AGENTS.md sao privados e ficam fora da copia publica")
+    def test_publicar_agents_wiring(self):
+        pub = _load("publicar.ps1")
+        self.assertIn('[ValidateSet("", "stable", "dev")]', pub)
+        self.assertIn("$canalRelease = \"dev\"", pub)
+        self.assertIn("biazzitech-channel: $canalRelease", pub)
+        self.assertIn("update-manifest.json", pub)
+        self.assertIn('"--prerelease"', pub)
+        agents = _load("AGENTS.md")
+        self.assertIn("duas perguntas diferentes e separadas", agents)
+        self.assertIn('1. "Quer mandar esta atualização para o repositório público também?"', agents)
+        self.assertIn('2. "É uma atualização stable ou não?"', agents)
+        self.assertIn("rodar os testes para confirmar", agents)
+        self.assertIn("segunda confirmação", agents)
+        self.assertIn("tem certeza que deseja?", agents)
 
     def test_docs_and_version(self):
-        self.assertEqual(_load("VERSION").strip(), "1.12.4")
+        self.assertEqual(_load("VERSION").strip(), "1.12.5")
         self.assertIn("## v1.12.4", _load("CHANGELOG.md"))
-        self.assertIn("v1.12.4 (Atual)", _load("studio_ui.html"))
+        self.assertIn("v1.12.5 (Atual)", _load("studio_ui.html"))
         self.assertIn("Canal de desenvolvedor", _load("docs", "release_notes", "v1.12.4.md"))
-        if os.path.exists(os.path.join(ROOT, "android", "README.md")):
-            self.assertIn("channel", _load("android", "README.md"))
+
+    @unittest.skipUnless(
+        os.path.isfile(os.path.join(ROOT, "android", "README.md")),
+        "android/ e privado e fica fora da copia publica")
+    def test_android_readme_channel(self):
+        self.assertIn("channel", _load("android", "README.md"))
 
 
 if __name__ == "__main__":

@@ -967,7 +967,7 @@ class TestVtuberMaskStatic(unittest.TestCase):
         self.assertIn("Tutorial: monte sua própria personagem VTuber", html)
         self.assertIn("Lizandra é apenas o exemplo", html)
         self.assertIn("folha de personagem anime", html)
-        self.assertEqual(_load("VERSION").strip(), "1.12.4")
+        self.assertEqual(_load("VERSION").strip(), "1.12.5")
         for path in ("CHANGELOG.md", "docs/release_notes/v1.11.0.md",
                      "studio_ui.html"):
             src = _load(path)
@@ -1020,10 +1020,10 @@ class TestVtuberMaskStatic(unittest.TestCase):
     def test_webcam_only_after_click_limited_and_stopped(self):
         js = _load("ui/vtuber_mask.js")
         self.assertNotIn("cv2", js)
-        self.assertIn("await import(MEDIAPIPE_BUNDLE)", js)
+        self.assertIn("import(MEDIAPIPE_BUNDLE)", js)
         self.assertLess(js.index("async function start()"),
-                        js.index("await import(MEDIAPIPE_BUNDLE)"))
-        self.assertLess(js.index("await import(MEDIAPIPE_BUNDLE)"),
+                        js.index("import(MEDIAPIPE_BUNDLE)"))
+        self.assertLess(js.index("import(MEDIAPIPE_BUNDLE)"),
                         js.index("navigator.mediaDevices.getUserMedia"))
         self.assertIn("width: { ideal: 320, max: 640 }", js)
         self.assertIn("frameRate: { ideal: 15, max: 15 }", js)
@@ -1115,7 +1115,7 @@ class TestVtuberCameraPip1122(unittest.TestCase):
         changelog = _load("CHANGELOG.md")
         self.assertIn("## v1.12.2", changelog)
         self.assertIn("## v1.12.1", changelog)
-        self.assertIn("v1.12.4 (Atual)", _load("studio_ui.html"))
+        self.assertIn("v1.12.5 (Atual)", _load("studio_ui.html"))
         self.assertIn("Câmera / rastrear", _load("docs/MANUAL_3D_E_EDICAO.md"))
         self.assertIn("v1.12.2", _load("docs/release_notes/v1.12.2.md"))
 

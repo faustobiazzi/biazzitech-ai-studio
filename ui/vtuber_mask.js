@@ -1953,10 +1953,38 @@
   // separada, sem afrouxar a CSP global do Studio). Os parâmetros chegam
   // pelo estado local que pollTracking() já consome; a página separada
   // continua existindo para gravação vídeo/mic e OBS.
+  // Trava anti liga/desliga rápido: reabrir o iframe enquanto a abertura
+  // anterior ainda inicializa criava duas instâncias do MediaPipe/câmera.
+  var cameraPipBusyUntil = 0, cameraPipRetry = 0;
+  function otherCameraActive(kind) {
+    try {
+      var raw = localStorage.getItem('biazzitech.camera.active');
+      if (!raw) return false;
+      var d = JSON.parse(raw);
+      return !!(d && d.kind && d.kind !== kind &&
+        Date.now() - (d.ts || 0) < 6000);
+    } catch (e) { return false; }
+  }
   function setCameraPip(on) {
     var pip = $('vtuber-camera-pip');
     var frame = $('vtuber-camera-frame');
     var toggle = $('vtuber-camera-toggle');
+    if (on && otherCameraActive('vtuber')) {
+      if (toggle) toggle.checked = false;
+      state.cameraPipOn = false;
+      setStatus('⚠ Já há uma câmera ativa (captura de vídeo). ' +
+        'Pare a captura antes de ligar o rastreamento — duas câmeras ' +
+        'ao mesmo tempo pesam e podem travar máquinas modestas.');
+      return;
+    }
+    var nowMs = Date.now();
+    if (nowMs < cameraPipBusyUntil) {
+      clearTimeout(cameraPipRetry);
+      cameraPipRetry = setTimeout(function () { setCameraPip(on); },
+        cameraPipBusyUntil - nowMs + 50);
+      return;
+    }
+    cameraPipBusyUntil = nowMs + 900;
     state.cameraPipOn = !!on;
     if (toggle) toggle.checked = !!on;
     if (!pip || !frame) return;
@@ -3619,7 +3647,14 @@
     var showCam = $('vtuber-track-show-cam');
     var status = $('vtuber-track-status');
     var stream = null, landmarker = null, running = false, lastDetect = 0, lastPost = 0;
+    // Uma abertura por vez: 'starting' + geração invalidam aberturas
+    // canceladas no meio (desmarcar/fechar durante download/permissão
+    // não pode deixar câmera/MediaPipe zumbis ligando depois).
+    var starting = false, startGen = 0, detectErrors = 0;
+    var camToken = 'vtuber-' + Math.random().toString(36).slice(2);
+    var camHeartbeatId = 0, postChannel = null;
     var mediaRecorder = null, recChunks = [], recStream = null, recMicStream = null, recRaf = 0, recTimerId = 0, recStartedAt = 0, recHasAudio = false, recBlobUrl = '';
+    var recStarting = false, recLastDraw = 0;
     var mirror = true;
     var trackCfg = sanitizeConfig(state.config);
     var trackRig = createMaskRig();
@@ -3687,17 +3722,62 @@
       lastPost = now;
       var payload = { source: 'tracking', params: params };
       try {
-        var ch = new BroadcastChannel(CHANNEL);
-        ch.postMessage(payload); ch.close();
+        if (!postChannel) postChannel = new BroadcastChannel(CHANNEL);
+        postChannel.postMessage(payload);
       } catch (e) { }
       fetch('/api/vtuber/state', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
       }).catch(function () { });
     }
+    function withTimeout(promise, ms, label, onLate) {
+      return new Promise(function (resolve, reject) {
+        var done = false;
+        var timer = setTimeout(function () {
+          if (done) return;
+          done = true;
+          var err = new Error(label + ' demorou demais (timeout)');
+          err.name = 'TimeoutError';
+          reject(err);
+        }, ms);
+        Promise.resolve(promise).then(function (v) {
+          if (done) { if (onLate) { try { onLate(v); } catch (e) { } } return; }
+          done = true; clearTimeout(timer); resolve(v);
+        }, function (e) {
+          if (done) return;
+          done = true; clearTimeout(timer); reject(e);
+        });
+      });
+    }
+    function stopStreamTracks(s) {
+      if (s) s.getTracks().forEach(function (t) { try { t.stop(); } catch (e) { } });
+    }
+    function markCameraActive() {
+      function beat() {
+        try {
+          localStorage.setItem('biazzitech.camera.active', JSON.stringify(
+            { kind: 'vtuber', token: camToken, ts: Date.now() }));
+        } catch (e) { }
+      }
+      beat();
+      if (camHeartbeatId) clearInterval(camHeartbeatId);
+      camHeartbeatId = setInterval(beat, 2000);
+    }
+    function clearCameraActive() {
+      if (camHeartbeatId) { clearInterval(camHeartbeatId); camHeartbeatId = 0; }
+      try {
+        var d = JSON.parse(localStorage.getItem('biazzitech.camera.active') || 'null');
+        if (d && d.token === camToken) {
+          localStorage.removeItem('biazzitech.camera.active');
+        }
+      } catch (e) { }
+    }
     function stop() {
-      var wasRunning = running;
+      var wasRunning = running || starting;
+      startGen++;  // invalida abertura em andamento
+      starting = false;
       running = false;
+      clearCameraActive();
       if (stream) stream.getTracks().forEach(function (t) { t.stop(); });
       stream = null;
       if (video) video.srcObject = null;
@@ -3711,21 +3791,50 @@
       if (wasRunning) notifyParent('stopped', 'Webcam desligada.');
     }
     async function start() {
-      if (running) return;
+      if (running || starting) return;  // trava: uma abertura por vez
+      if (otherCameraActive('vtuber')) {
+        var busyMsg = '⚠ Já há uma câmera ativa (captura de vídeo). ' +
+          'Pare a captura antes de ligar o rastreamento.';
+        say(busyMsg); notifyParent('error', busyMsg);
+        return;
+      }
+      var gen = ++startGen;
+      starting = true;
+      detectErrors = 0;
       if (startBtn) startBtn.disabled = true;
+      if (stopBtn) stopBtn.disabled = false;  // permite cancelar abrindo
       say('Baixando o módulo opcional MediaPipe Face Landmarker e pedindo a webcam...');
       notifyParent('starting',
         'Ligando a câmera no PiP: baixando o módulo opcional MediaPipe e pedindo a webcam...');
+      var localLandmarker = null, localStream = null;
+      function cancelled() { return gen !== startGen; }
+      function cleanupLocal() {
+        stopStreamTracks(localStream); localStream = null;
+        if (localLandmarker && localLandmarker.close) {
+          try { localLandmarker.close(); } catch (e) { }
+        }
+        localLandmarker = null;
+      }
       try {
         try {
-          var stateRes = await fetch('/api/vtuber/state', { cache: 'no-store' });
+          var stateRes = await withTimeout(
+            fetch('/api/vtuber/state', { cache: 'no-store' }), 5000, 'Estado VTuber');
           var stateData = stateRes.ok ? await stateRes.json() : null;
           if (stateData && stateData.config) setMirror(stateData.config.mirror);
         } catch (e) { }
-        var vision = await import(MEDIAPIPE_BUNDLE);
-        var resolver = await vision.FilesetResolver.forVisionTasks(MEDIAPIPE_WASM);
+        if (cancelled()) { cleanupLocal(); return; }
+        var vision = await withTimeout(import(MEDIAPIPE_BUNDLE), 30000,
+          'Download do módulo MediaPipe');
+        if (cancelled()) { cleanupLocal(); return; }
+        var resolver = await withTimeout(
+          vision.FilesetResolver.forVisionTasks(MEDIAPIPE_WASM), 30000,
+          'Inicialização do MediaPipe');
+        if (cancelled()) { cleanupLocal(); return; }
+        // Delegate CPU primeiro: GPU em iGPU antiga pode derrubar o
+        // navegador/máquina inteira (crash não capturável). GPU só como
+        // fallback se o CPU nem criar. Inferência leve: 320x240, ~10 fps.
         var options = {
-          baseOptions: { modelAssetPath: MEDIAPIPE_MODEL, delegate: 'GPU' },
+          baseOptions: { modelAssetPath: MEDIAPIPE_MODEL, delegate: 'CPU' },
           runningMode: 'VIDEO', numFaces: 1,
           outputFaceBlendshapes: true,
           minFaceDetectionConfidence: 0.5,
@@ -3733,50 +3842,82 @@
           minTrackingConfidence: 0.5
         };
         try {
-          landmarker = await vision.FaceLandmarker.createFromOptions(resolver, options);
-        } catch (gpuErr) {
-          options.baseOptions.delegate = 'CPU';
-          landmarker = await vision.FaceLandmarker.createFromOptions(resolver, options);
+          localLandmarker = await withTimeout(
+            vision.FaceLandmarker.createFromOptions(resolver, options),
+            30000, 'Criação do rastreador (CPU)');
+        } catch (cpuErr) {
+          if (cancelled()) { cleanupLocal(); return; }
+          options.baseOptions.delegate = 'GPU';
+          localLandmarker = await withTimeout(
+            vision.FaceLandmarker.createFromOptions(resolver, options),
+            30000, 'Criação do rastreador (GPU)',
+            function (late) { if (late && late.close) late.close(); });
         }
-        stream = await navigator.mediaDevices.getUserMedia({
+        if (cancelled()) { cleanupLocal(); return; }
+        localStream = await withTimeout(navigator.mediaDevices.getUserMedia({
           audio: false,
           video: {
             width: { ideal: 320, max: 640 }, height: { ideal: 240, max: 480 },
             frameRate: { ideal: 15, max: 15 }, facingMode: 'user'
           }
-        });
+        }), 60000, 'Permissão da webcam', stopStreamTracks);
+        if (cancelled()) { cleanupLocal(); return; }
+        landmarker = localLandmarker; localLandmarker = null;
+        stream = localStream; localStream = null;
         video.srcObject = stream;
-        await video.play();
+        await withTimeout(video.play(), 10000, 'Prévia da webcam');
+        if (cancelled()) { stop(); return; }
+        starting = false;
         running = true;
+        markCameraActive();
         if (stopBtn) stopBtn.disabled = false;
         say('● Webcam ligada: rastreando localmente. Só parâmetros numéricos saem desta página.');
         notifyParent('active', 'Webcam ligada e rastreando.');
         (function frame(now) {
           if (!running) return;
-          if (video.readyState >= 2 && now - lastDetect >= 66) {
+          // Throttle de inferência (~10 fps) e pausa com aba oculta:
+          // hardware modesto não aguenta detectForVideo a cada rAF.
+          if (!document.hidden && video.readyState >= 2 &&
+              now - lastDetect >= 100) {
             lastDetect = now;
             try {
               var result = landmarker.detectForVideo(video, now);
+              detectErrors = 0;
               var params = paramsFromFaceMesh(result, { mirror: mirror });
               if (params) post(params);
-            } catch (e) { /* frame perdido não derruba o mockup */ }
+            } catch (e) {
+              detectErrors++;
+              if (detectErrors >= 30) {
+                stop();
+                var failMsg = 'Rastreamento interrompido: a inferência ' +
+                  'falhou repetidamente nesta máquina. Webcam desligada; ' +
+                  'o modo simulado continua funcionando.';
+                say(failMsg); notifyParent('error', failMsg);
+                return;
+              }
+            }
           }
           requestAnimationFrame(frame);
         })(performance.now());
       } catch (err) {
+        cleanupLocal();
+        if (cancelled()) return;
         stop();
         var errMsg = 'Não foi possível iniciar o rastreamento (' +
           (err && err.name ? err.name : 'erro') +
           '). Confira permissão da webcam, internet para o módulo opcional e tente de novo; o modo simulado continua funcionando.';
         say(errMsg);
         notifyParent('error', errMsg);
+      } finally {
+        if (gen === startGen) starting = false;
       }
     }
     function pickRecMime(hasAudio) {
       if (typeof MediaRecorder === 'undefined' || !MediaRecorder.isTypeSupported) return '';
+      // VP8 antes do VP9: encode mais leve em CPU antiga/modesta.
       var candidates = hasAudio
-        ? ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm']
-        : ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
+        ? ['video/webm;codecs=vp8,opus', 'video/webm;codecs=vp9,opus', 'video/webm']
+        : ['video/webm;codecs=vp8', 'video/webm;codecs=vp9', 'video/webm'];
       for (var i = 0; i < candidates.length; i++) {
         if (MediaRecorder.isTypeSupported(candidates[i])) return candidates[i];
       }
@@ -3794,7 +3935,10 @@
         say('Gravação direta do canvas não é suportada neste navegador.');
         return;
       }
+      if (recStarting) return;  // trava contra clique duplo
       if (mediaRecorder && mediaRecorder.state === 'recording') return;
+      recStarting = true;
+      if (recStartBtn) recStartBtn.disabled = true;
       try {
         recChunks = [];
         recHasAudio = false;
@@ -3804,7 +3948,7 @@
         var tracks = canvasStream.getVideoTracks().slice();
         if (recMicChk && recMicChk.checked && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
           try {
-            recMicStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+            recMicStream = await withTimeout(navigator.mediaDevices.getUserMedia({ audio: true, video: false }), 20000, 'Permissão do microfone', stopStreamTracks);
             recMicStream.getAudioTracks().forEach(function (t) { tracks.push(t); recHasAudio = true; });
           } catch (micErr) {
             recMicStream = null;
@@ -3869,6 +4013,7 @@
           }
         };
         mediaRecorder.start(500);
+        recStarting = false;
         recStartedAt = Date.now();
         if (recTimerEl) { recTimerEl.style.display = 'inline'; updateRecTimer(); }
         recTimerId = setInterval(updateRecTimer, 500);
@@ -3877,10 +4022,16 @@
         say('🔴 Gravando VTuber' + (recHasAudio ? ' + microfone' : '') + '... clique em "Parar e enviar p/ Editor" ao terminar.');
         (function recLoop(now) {
           if (!mediaRecorder || mediaRecorder.state !== 'recording') return;
-          drawTrackPreview(now);
+          if (now - recLastDraw >= 42) {  // ~24 fps, igual ao captureStream
+            recLastDraw = now;
+            drawTrackPreview(now);
+          }
           recRaf = requestAnimationFrame(recLoop);
         })(performance.now());
       } catch (err) {
+        recStarting = false;
+        if (recStartBtn) recStartBtn.disabled = false;
+        if (recStream) { stopStreamTracks(recStream); recStream = null; }
         if (recTimerId) { clearInterval(recTimerId); recTimerId = 0; }
         if (recTimerEl) recTimerEl.style.display = 'none';
         if (recMicStream) { recMicStream.getTracks().forEach(function (t) { t.stop(); }); recMicStream = null; }

@@ -133,6 +133,8 @@ class BuildExeTest(unittest.TestCase):
 
     def test_changelog_documenta_a_toolchain(self):
         txt = read("CHANGELOG.md")
+        if "changelog-publico-resumido" in txt:
+            self.skipTest("CHANGELOG publico e resumido; o detalhado fica no privado")
         self.assertIn("Toolchain", txt)
         self.assertIn("build-info.txt", txt)
         self.assertIn("pypdf", txt)

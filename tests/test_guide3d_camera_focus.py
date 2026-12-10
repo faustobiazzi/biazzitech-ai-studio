@@ -265,6 +265,8 @@ class TestGuide3DCameraFocusStatic(unittest.TestCase):
                      "studio_ui.html", "docs/MANUAL_3D_E_EDICAO.md"):
             src = _load(path)
             self.assertIn("v1.10.31", src, path)
+            if "changelog-publico-resumido" in src:
+                continue  # resumo publico nao traz o detalhe do patch
             self.assertIn("Fisheye", src, path)
             self.assertIn("Tilt-shift", src, path)
 

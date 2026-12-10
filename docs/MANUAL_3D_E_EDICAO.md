@@ -331,6 +331,11 @@ Guia rápido das novas ferramentas integradas entre o **Modelador 3D**, o **Edit
   APK/WebView a captura de tela pode não existir; o painel avisa
   e a webcam continua como opção quando oferecida. Fechar o painel
   ou apertar Esc durante a gravação cancela e para as tracks.
+  Em hardware modesto, a câmera é protegida: o rastreamento VTuber
+  usa delegate CPU do MediaPipe (GPU só como fallback), inferência
+  ~10 fps, uma abertura por vez e captura × rastreamento não abrem
+  segunda câmera ao mesmo tempo — o Studio avisa para desligar o
+  outro. Fechar/desmarcar durante a permissão cancela a abertura.
 - **Limites atuais:** pseudo-3D é crossfade/parallax/deformação, não
   reconstrução 3D; recorte é por região retangular, sem remoção
   automática de fundo; gravação de keyframes para a timeline e câmera

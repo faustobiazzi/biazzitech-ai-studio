@@ -3132,6 +3132,63 @@
   let _capStream = null, _capMicStream = null, _capRecorder = null;
   let _capChunks = [], _capStartedAt = 0, _capTimerId = 0, _capBlobUrl = '';
   let _capHasAudio = false, _capDiscard = false;
+  // Uma abertura por vez + geração: clique duplo ou fechar o painel
+  // durante a permissão não pode abrir segunda câmera nem deixar
+  // gravação zumbi com o painel fechado.
+  let _capStarting = false, _capGen = 0;
+  const _capToken = 'capture-' + Math.random().toString(36).slice(2);
+  let _capHeartbeatId = 0;
+  function capWithTimeout(promise, ms, label, onLate) {
+    return new Promise((resolve, reject) => {
+      let done = false;
+      const timer = setTimeout(() => {
+        if (done) return;
+        done = true;
+        const err = new Error(label + ' demorou demais (timeout)');
+        err.name = 'TimeoutError';
+        reject(err);
+      }, ms);
+      Promise.resolve(promise).then(v => {
+        if (done) { if (onLate) { try { onLate(v); } catch (e) {} } return; }
+        done = true; clearTimeout(timer); resolve(v);
+      }, e => {
+        if (done) return;
+        done = true; clearTimeout(timer); reject(e);
+      });
+    });
+  }
+  function capStopStreamTracks(s) {
+    if (s) s.getTracks().forEach(t => { try { t.stop(); } catch (e) {} });
+  }
+  function capOtherCameraActive() {
+    const toggle = $('vtuber-camera-toggle');
+    if (toggle && toggle.checked) return true;
+    try {
+      const d = JSON.parse(localStorage.getItem('biazzitech.camera.active') || 'null');
+      return !!(d && d.kind && d.kind !== 'capture' &&
+        Date.now() - (d.ts || 0) < 6000);
+    } catch (e) { return false; }
+  }
+  function capMarkCameraActive() {
+    const beat = () => {
+      try {
+        localStorage.setItem('biazzitech.camera.active', JSON.stringify(
+          { kind: 'capture', token: _capToken, ts: Date.now() }));
+      } catch (e) {}
+    };
+    beat();
+    if (_capHeartbeatId) clearInterval(_capHeartbeatId);
+    _capHeartbeatId = setInterval(beat, 2000);
+  }
+  function capClearCameraActive() {
+    if (_capHeartbeatId) { clearInterval(_capHeartbeatId); _capHeartbeatId = 0; }
+    try {
+      const d = JSON.parse(localStorage.getItem('biazzitech.camera.active') || 'null');
+      if (d && d.token === _capToken) {
+        localStorage.removeItem('biazzitech.camera.active');
+      }
+    } catch (e) {}
+  }
 
   function capSay(msg) {
     const el = $('vid-capture-status');
@@ -3139,13 +3196,15 @@
   }
   function capPickMime(hasAudio) {
     if (typeof MediaRecorder === 'undefined' || !MediaRecorder.isTypeSupported) return '';
+    // VP8 antes do VP9: encode bem mais leve em CPU antiga/modesta.
     const candidates = hasAudio
-      ? ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm']
-      : ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
+      ? ['video/webm;codecs=vp8,opus', 'video/webm;codecs=vp9,opus', 'video/webm']
+      : ['video/webm;codecs=vp8', 'video/webm;codecs=vp9', 'video/webm'];
     for (const c of candidates) if (MediaRecorder.isTypeSupported(c)) return c;
     return '';
   }
   function capStopTracks() {
+    capClearCameraActive();
     if (_capStream) { _capStream.getTracks().forEach(t => { try { t.stop(); } catch (e) {} }); _capStream = null; }
     if (_capMicStream) { _capMicStream.getTracks().forEach(t => { try { t.stop(); } catch (e) {} }); _capMicStream = null; }
     const prev = $('vid-capture-preview');
@@ -3189,6 +3248,8 @@
   };
 
   window.vidCloseCapturePanel = function () {
+    _capGen++;  // invalida abertura em andamento
+    _capStarting = false;
     // Fechar durante a gravação cancela: para as tracks e descarta o clipe.
     if (_capRecorder && _capRecorder.state === 'recording') {
       _capDiscard = true;
@@ -3202,6 +3263,7 @@
   };
 
   window.vidCaptureStart = async function () {
+    if (_capStarting) return;  // trava contra clique duplo
     if (_capRecorder && _capRecorder.state === 'recording') return;
     const sup = capSupport();
     const source = ($('vid-capture-src-webcam') && $('vid-capture-src-webcam').checked) ? 'webcam' : 'screen';
@@ -3215,6 +3277,15 @@
       capSay('⚠ Webcam (getUserMedia) não é oferecida neste navegador/WebView.');
       return;
     }
+    if (source === 'webcam' && capOtherCameraActive()) {
+      capSay('⚠ Já há uma câmera ativa (rastreamento VTuber). Desligue ' +
+        'o 📷 Câmera / rastrear antes de capturar a webcam — duas ' +
+        'câmeras ao mesmo tempo podem travar máquinas modestas.');
+      return;
+    }
+    const gen = ++_capGen;
+    _capStarting = true;
+    if ($('vid-capture-start')) $('vid-capture-start').disabled = true;
     try {
       _capChunks = [];
       _capHasAudio = false;
@@ -3224,29 +3295,38 @@
       capSay(source === 'screen'
         ? 'Escolha a tela/janela/aba no seletor do navegador...'
         : 'Pedindo permissão da webcam...');
+      let localStream;
       if (source === 'screen') {
-        _capStream = await navigator.mediaDevices.getDisplayMedia({
+        localStream = await capWithTimeout(navigator.mediaDevices.getDisplayMedia({
           video: { frameRate: { ideal: 30, max: 30 } },
           audio: !!($('vid-capture-display-audio') && $('vid-capture-display-audio').checked),
-        });
+        }), 120000, 'Escolha da tela', capStopStreamTracks);
       } else {
-        _capStream = await navigator.mediaDevices.getUserMedia({
-          video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
+        localStream = await capWithTimeout(navigator.mediaDevices.getUserMedia({
+          video: {
+            width: { ideal: 1280, max: 1280 },
+            height: { ideal: 720, max: 720 },
+            frameRate: { ideal: 30, max: 30 }, facingMode: 'user',
+          },
           audio: false,
-        });
+        }), 60000, 'Permissão da webcam', capStopStreamTracks);
       }
+      if (gen !== _capGen) { capStopStreamTracks(localStream); return; }
+      _capStream = localStream;
+      if (source === 'webcam') capMarkCameraActive();
       const tracks = _capStream.getTracks().slice();
       if (tracks.some(t => t.kind === 'audio')) _capHasAudio = true;
       let micWarn = '';
       if ($('vid-capture-mic') && $('vid-capture-mic').checked && sup.webcam) {
         try {
-          _capMicStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+          _capMicStream = await capWithTimeout(navigator.mediaDevices.getUserMedia({ audio: true, video: false }), 20000, 'Permissão do microfone', capStopStreamTracks);
           _capMicStream.getAudioTracks().forEach(t => { tracks.push(t); _capHasAudio = true; });
         } catch (micErr) {
           _capMicStream = null;
           micWarn = ' (microfone negado/indisponível: gravando sem ele)';
         }
       }
+      if (gen !== _capGen) { capStopTracks(); return; }
       const prev = $('vid-capture-preview');
       if (prev) {
         prev.srcObject = _capStream;
@@ -3304,6 +3384,7 @@
         }
       };
       _capRecorder.start(500);
+      _capStarting = false;
       _capStartedAt = Date.now();
       capSetButtons(true);
       const timerEl = $('vid-capture-timer');
@@ -3317,6 +3398,8 @@
       capSay('🔴 Gravando' + (source === 'screen' ? ' a tela' : ' a webcam') +
         (_capHasAudio ? ' + áudio' : '') + micWarn + '... clique em "Parar e enviar p/ trilha" ao terminar.');
     } catch (err) {
+      _capStarting = false;
+      if (gen !== _capGen) return;
       capStopTracks();
       capSetButtons(false);
       const denied = err && (err.name === 'NotAllowedError' || err.name === 'AbortError');

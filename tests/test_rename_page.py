@@ -121,7 +121,7 @@ class RenamePageTests(unittest.TestCase):
             self.assertIn(needle, self.js, needle)
         self.assertIn('id="ed-current-page-label"', self.html)
         self.assertIn("duplo clique ou F2 renomeia", self.html)
-        self.assertEqual(_load("VERSION").strip(), "1.12.4")
+        self.assertEqual(_load("VERSION").strip(), "1.12.5")
 
 
 if __name__ == "__main__":
