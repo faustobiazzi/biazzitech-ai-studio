@@ -83,7 +83,7 @@ class TestPublicarApkTravas(unittest.TestCase):
         self.assertIn('$androidDir = Join-Path $apkSrc "android"', func)
         self.assertNotIn('$androidDir = Join-Path $repo "android"', func)
         # Gradle fixado na versao do CI, com registro da toolchain.
-        self.assertIn('$gradleVersaoEsperada = "8.9"', func)
+        self.assertIn('$gradleVersaoEsperada = "9.2.0"', func)
         self.assertIn("apk-build-info.txt", func)
 
     def test_primitiva_3d_nao_volta_ao_eval(self):
