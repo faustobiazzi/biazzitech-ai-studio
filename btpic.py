@@ -46,9 +46,38 @@ def _default_marks():
     return {"enabled": False, "include_in_proof": False}
 
 
+CUSTOM_COLORS_MAX = 60
+
 ALT_TEXT_MAX = 20000
 ALT_PANEL_TEXT_MAX = 5000
 ALT_PANELS_MAX = 64
+
+
+def normalize_custom_colors(value):
+    """Paleta personalizada do documento (custom_colors): lista de
+    #rrggbb minúsculos, sem duplicar, até CUSTOM_COLORS_MAX.
+
+    Campo opcional do .btpic (v1 e v2) e do .btvideo: as cores que o
+    autor definiu viajam no arquivo do projeto e voltam ao reabrir.
+    Ausente/inválido vira [] (quem serializa omite a chave; arquivo
+    antigo sem a chave abre igual). Espelho de ui/color_picker.js.
+    """
+    import re
+
+    if not isinstance(value, list):
+        return []
+    out = []
+    for item in value:
+        if not isinstance(item, str):
+            continue
+        hexv = item.strip().lower()
+        if re.fullmatch(r"#[0-9a-f]{3}", hexv):
+            hexv = "#" + "".join(c * 2 for c in hexv[1:])
+        if re.fullmatch(r"#[0-9a-f]{6}", hexv) and hexv not in out:
+            out.append(hexv)
+        if len(out) >= CUSTOM_COLORS_MAX:
+            break
+    return out
 
 
 def normalize_alt_text(value):
@@ -127,6 +156,9 @@ def wrap_v1_to_v2(doc_v1):
     if panels:
         page["alt_panels"] = panels
     out = {"format": FORMAT_V2, "version": 2, "pages": [page]}
+    colors = normalize_custom_colors(doc_v1.get("custom_colors"))
+    if colors:
+        out["custom_colors"] = colors
     for key in ("title", "name", "created_at", "updated_at"):
         if doc_v1.get(key) is not None:
             out[key] = doc_v1[key]
@@ -193,6 +225,17 @@ def _validate_page(page, i):
     return ""
 
 
+def _validate_custom_colors(doc):
+    colors = doc.get("custom_colors")
+    if colors is None:
+        return ""
+    if not isinstance(colors, list) or len(colors) > CUSTOM_COLORS_MAX:
+        return f"custom_colors inválido (esperado lista de até {CUSTOM_COLORS_MAX} cores)"
+    if normalize_custom_colors(colors) != [str(c).strip().lower() for c in colors]:
+        return "custom_colors inválido (esperado #rrggbb sem duplicar)"
+    return ""
+
+
 def validate_btpic(doc):
     """Valida um .btpic v1 ou v2. Devolve (ok, erro): ok True, erro "" | ok False, erro msg.
 
@@ -209,11 +252,17 @@ def validate_btpic(doc):
             return False, "v1: w/h inválidos"
         if not isinstance(doc.get("layers"), list):
             return False, "v1: layers ausente"
+        err = _validate_custom_colors(doc)
+        if err:
+            return False, err
         return True, ""
     if fmt == FORMAT_V2:
         pages = doc.get("pages")
         if not isinstance(pages, list) or not pages:
             return False, "v2: pages vazio ou ausente"
+        err = _validate_custom_colors(doc)
+        if err:
+            return False, err
         direction = doc.get("reading_direction")
         if direction is not None and str(direction).strip().lower() not in ("ocidental", "manga"):
             return False, f"v2: reading_direction desconhecido ({direction!r})"

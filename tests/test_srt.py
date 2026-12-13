@@ -6,6 +6,7 @@ import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 from unittest import mock
+import shutil
 import subprocess
 import sys
 import unittest
@@ -27,6 +28,7 @@ def run_node(script):
     return json.loads(proc.stdout)
 
 
+@unittest.skipUnless(shutil.which("node"), "node não disponível")
 class TestSrtToolsNode(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -136,7 +138,7 @@ class TestSrtWiring(unittest.TestCase):
         self.assertIn("📝 Salvar como SRT", html)
         self.assertIn("docSaveAsSrt()", html)
         self.assertIn("docImportSrt(this)", html)
-        self.assertIn("v1.12.7 (Atual)", html)
+        self.assertIn("v1.12.10 (Atual)", html)
         self.assertIn("/ui/srt_tools.js", html)
         video = (ROOT / "ui/video_studio.js").read_text(encoding="utf-8")
         self.assertIn("Gere o SRT só ao final do trabalho", video)
@@ -149,7 +151,7 @@ class TestSrtWiring(unittest.TestCase):
         self.assertIn("não foi tocado", doc)
         server = (ROOT / "studio_server.py").read_text(encoding="utf-8")
         self.assertIn("/api/video/transcribe", server)
-        self.assertEqual((ROOT / "VERSION").read_text().strip(), "1.12.7")
+        self.assertEqual((ROOT / "VERSION").read_text().strip(), "1.12.10")
 
 
 class TestTranscribeEndpoint(unittest.TestCase):

@@ -1810,3 +1810,51 @@ button:disabled, select:disabled, input:disabled, textarea:disabled { cursor: no
 .vtuber-ai-draft img { display:block; max-width:min(320px,100%); max-height:320px; object-fit:contain;
   background:repeating-conic-gradient(rgba(127,127,127,.25) 0 25%, transparent 0 50%) 0 0/20px 20px; border-radius:6px; }
 .vtuber-ai-btn[hidden] { display:none !important; }
+
+/* ── SELETOR DE COR: ESTILOS ALTERNÁVEIS (v1.12.10) ──
+   Popover compartilhado (ui/color_picker.js): Gradiente / Roda /
+   Controles / Amostras / Sistema, troca rápida pelas abas, escolha
+   persistida. Botão ◐ nas barras abre mesmo no estilo Sistema. */
+.bt-cp-pop { position: fixed; z-index: 4000; width: 264px; max-width: calc(100vw - 12px);
+  display: flex; flex-direction: column; gap: 8px; padding: 10px;
+  background: var(--panel); color: var(--text); border: 1px solid var(--border-strong);
+  border-radius: 10px; box-shadow: 0 12px 32px rgba(0,0,0,0.45); }
+.bt-cp-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.bt-cp-title { font-size: var(--fs-md); font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bt-cp-close { border: none; background: transparent; color: var(--muted); font-size: var(--fs-2xl);
+  line-height: 1; cursor: pointer; padding: 0 2px; }
+.bt-cp-close:hover { color: var(--text); }
+.bt-cp-tabs { display: flex; gap: 3px; flex-wrap: wrap; }
+.bt-cp-tab { flex: 1; padding: 4px 2px; font-size: var(--fs-xs); cursor: pointer;
+  background: var(--panel-alt); color: var(--muted); border: 1px solid var(--border); border-radius: 6px; }
+.bt-cp-tab:hover { color: var(--text); }
+.bt-cp-tab.on { color: var(--on-accent); background: var(--accent); border-color: var(--accent); font-weight: 700; }
+.bt-cp-body { display: flex; flex-direction: column; gap: 8px; }
+.bt-cp-sv { position: relative; height: 160px; border: 1px solid var(--border-strong);
+  border-radius: 8px; cursor: crosshair; touch-action: none; }
+.bt-cp-wheel-wrap { position: relative; width: 176px; height: 176px; margin: 0 auto; }
+.bt-cp-wheel { display: block; border-radius: 50%; cursor: crosshair; touch-action: none; }
+.bt-cp-marker { position: absolute; width: 14px; height: 14px; margin: -7px 0 0 -7px;
+  border: 2px solid #fff; outline: 1px solid #000; border-radius: 50%;
+  pointer-events: none; box-sizing: border-box; }
+.bt-cp-slider-row { display: flex; align-items: center; gap: 6px; font-size: var(--fs-sm); color: var(--muted); }
+.bt-cp-slider-name { width: 58px; flex-shrink: 0; }
+.bt-cp-slider-row input[type="range"] { flex: 1; min-width: 0; }
+.bt-cp-slider-val { width: 36px; text-align: right; font-family: monospace; }
+.bt-cp-hue { -webkit-appearance: none; appearance: none; height: 14px; border-radius: 7px;
+  background: linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00); }
+.bt-cp-swatches { display: grid; grid-template-columns: repeat(9, 1fr); gap: 3px; }
+.bt-cp-swatch { width: 100%; aspect-ratio: 1; border: 1px solid rgba(127,127,127,0.45);
+  border-radius: 3px; cursor: pointer; padding: 0; }
+.bt-cp-swatch.custom { outline: 1px dashed var(--accent); outline-offset: -2px; }
+.bt-cp-label { font-size: var(--fs-sm); color: var(--muted); }
+.bt-cp-note { font-size: var(--fs-sm); color: var(--muted); line-height: 1.45; margin: 0; }
+.bt-cp-foot { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.bt-cp-preview { width: 26px; height: 22px; border: 1px solid var(--border-strong); border-radius: 4px; flex-shrink: 0; }
+.bt-cp-hex { width: 66px; font-family: monospace; font-size: var(--fs-sm); }
+.bt-color-style-btn { flex-shrink: 0; }
+
+.bt-cp-hue::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 16px; height: 16px;
+  border-radius: 50%; background: #fff; border: 2px solid #000; cursor: pointer; }
+.bt-cp-hue::-moz-range-thumb { width: 14px; height: 14px; border-radius: 50%;
+  background: #fff; border: 2px solid #000; cursor: pointer; }

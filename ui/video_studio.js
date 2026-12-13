@@ -3962,6 +3962,9 @@
   window.vidSaveProject = function () {
     const payload = {
       format: 'biazzitech-video-v2',
+      // Paleta personalizada do projeto: volta ao reabrir o .btvideo.
+      ...(window.BTColorPicker && window.BTColorPicker.getCustomColors().length
+        ? { custom_colors: window.BTColorPicker.getCustomColors() } : {}),
       w: vidState.w,
       h: vidState.h,
       fps: vidState.fps,
@@ -4044,6 +4047,11 @@
     if (!file) return;
     try {
       const data = JSON.parse(await file.text());
+      // Paleta gravada no arquivo: mescla na de trabalho (round-trip).
+      if (Array.isArray(data.custom_colors) && window.BTColorPicker) {
+        window.BTColorPicker.mergeDocumentColors(data.custom_colors);
+        vidBuildPalette();
+      }
       vidState.w = Number(data.w) || 800;
       vidState.h = Number(data.h) || 600;
       vidState.fps = Number(data.fps) || 12;
@@ -4604,7 +4612,32 @@
       sw.oncontextmenu = e => { e.preventDefault(); if ($('vid-color2')) $('vid-color2').value = hex; };
       box.appendChild(sw);
     });
+    // Personalizadas: mesma paleta do Editor de Imagens (preferências do
+    // usuário + arquivo do projeto .btvideo), via ui/color_picker.js.
+    const custom = window.BTColorPicker ? window.BTColorPicker.getCustomColors() : [];
+    custom.forEach(hex => {
+      const sw = document.createElement('button');
+      sw.className = 'ed-swatch custom';
+      sw.style.background = hex;
+      sw.title = hex + ' (personalizada — clique = Cor 1; botão direito = Cor 2; Alt+clique direito remove)';
+      sw.onclick = () => { if ($('vid-color')) { $('vid-color').value = hex; window.vidSyncHex(); } };
+      sw.oncontextmenu = e => {
+        e.preventDefault();
+        if (e.altKey && window.BTColorPicker) { window.BTColorPicker.removeCustomColor(hex); vidBuildPalette(); }
+        else if ($('vid-color2')) $('vid-color2').value = hex;
+      };
+      box.appendChild(sw);
+    });
   }
+  window.vidBuildPalette = vidBuildPalette;
+
+  window.vidAddCustomColor = function () {
+    const hex = ($('vid-color')?.value || '').toLowerCase();
+    if (hex && window.BTColorPicker) {
+      window.BTColorPicker.addCustomColor(hex);
+      vidBuildPalette();
+    }
+  };
 
   window.vidSyncHex = function () {
     if ($('vid-hex') && $('vid-color')) $('vid-hex').value = $('vid-color').value;

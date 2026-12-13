@@ -3,6 +3,20 @@
 <!-- changelog-publico-resumido -->
 > Versao resumida: inclusoes de recursos e correcoes de usabilidade e desempenho.
 
+## v1.12.10 — 2026-12-13
+- **Seletor de cor com estilos alternáveis**
+- **Persistência do estilo e das cores personalizadas**
+- **Paleta no arquivo do projeto/documento (round-trip)**
+
+## v1.12.9 — 2026-12-13
+- **FreeAI como provedor opcional gratuito**
+- **Reasoning sem resposta vazia**
+- **Teste real**
+
+## v1.12.8 — 2026-12-10
+- **Pillow opcional, só na completa**
+- **Build**
+
 ## v1.12.7 — 2026-12-10
 - **Correção do Gerar SRT**
 - **Editor de Vídeo: 📝 Gerar SRT**

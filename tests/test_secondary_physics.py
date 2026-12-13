@@ -6,6 +6,7 @@ preview, scrub, loop, bake e exportação calculam o mesmo resultado.
 """
 import json
 import os
+import shutil
 import subprocess
 import unittest
 
@@ -102,6 +103,7 @@ def run_harness():
     return json.loads(out.stdout.strip().splitlines()[-1])
 
 
+@unittest.skipUnless(shutil.which("node"), "node não disponível")
 class SecondaryPhysicsTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

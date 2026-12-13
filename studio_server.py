@@ -578,7 +578,45 @@ parâmetros numéricos (cabeça, olhos e boca) para o Studio neste PC. Para só 
 </body></html>""".encode("utf-8")
 
 
+COLOR_PICKER_STYLES = ("gradient", "wheel", "sliders", "swatches", "native")
+CUSTOM_COLORS_MAX = 60
+
+
+def sanitize_color_prefs(req):
+    """Valida estilo do seletor de cor + cores personalizadas (v1.12.10).
+
+    Devolve (valores, erro): valores só com as chaves presentes no pedido
+    (color_picker_style e/ou custom_colors normalizadas #rrggbb, sem
+    duplicar, até CUSTOM_COLORS_MAX); erro "" ou mensagem. Espelho das
+    regras puras de ui/color_picker.js.
+    """
+    if not isinstance(req, dict):
+        return {}, "Pedido inválido."
+    values = {}
+    if "color_picker_style" in req:
+        style = str(req.get("color_picker_style") or "").strip().lower()
+        if style not in COLOR_PICKER_STYLES:
+            return {}, "Estilo de seletor de cor inválido."
+        values["color_picker_style"] = style
+    if "custom_colors" in req:
+        raw = req.get("custom_colors")
+        if not isinstance(raw, list):
+            return {}, "Cores personalizadas inválidas (esperado lista)."
+        colors = []
+        for item in raw:
+            hexv = str(item or "").strip().lower()
+            if not re.fullmatch(r"#[0-9a-f]{6}", hexv):
+                return {}, "Cor personalizada inválida (esperado #rrggbb)."
+            if hexv not in colors:
+                colors.append(hexv)
+            if len(colors) > CUSTOM_COLORS_MAX:
+                return {}, f"Cores personalizadas demais (máximo {CUSTOM_COLORS_MAX})."
+        values["custom_colors"] = colors
+    return values, ""
+
+
 UI_FILES = {"studio.css": "text/css; charset=utf-8", "studio.js": "application/javascript; charset=utf-8",
+            "color_picker.js": "application/javascript; charset=utf-8",
             "guide_3d_models.js": "application/javascript; charset=utf-8",
             "models/bust_anatomical.js": "application/javascript; charset=utf-8",
             "models/bust_lowpoly.js": "application/javascript; charset=utf-8",
@@ -2498,6 +2536,23 @@ class StudioHandler(BaseHTTPRequestHandler):
             })
             return
 
+        if parsed_path == "/api/auth/prefs":
+            # Preferências do seletor de cor (estilo + personalizadas) do
+            # arquivo _preferencias.json; null = ainda não gravado (o
+            # cliente usa/sobe o cache local). Sem login e fora do PC
+            # local, não vaza preferência de ninguém.
+            user = self._user()
+            if not user and not self._is_local():
+                self._send_json(401, {"ok": False, "message": "Login necessário."})
+                return
+            prefs = conversations.get_prefs(user["name"] if user else "local")
+            self._send_json(200, {
+                "ok": True,
+                "color_picker_style": prefs.get("color_picker_style"),
+                "custom_colors": prefs.get("custom_colors"),
+            })
+            return
+
         if parsed_path == "/api/access":
             if not self._guard("admin"):
                 return
@@ -2909,13 +2964,23 @@ class StudioHandler(BaseHTTPRequestHandler):
                 req = json.loads(body.decode("utf-8") or "{}")
             except Exception:
                 req = {}
-            st = str(req.get("start_tab") or "").strip()
-            if st in ("about", "config:about") or not re.fullmatch(r"[a-z0-9_:-]{0,64}", st):
-                self._send_json(400, {"ok": False, "message": "Tela inicial inválida."})
+            color_values, color_err = sanitize_color_prefs(req)
+            if color_err:
+                self._send_json(400, {"ok": False, "message": color_err})
                 return
             target_key = "__global__" if (req.get("global_default") and (self._is_admin() or is_loc)) else (user["name"] if user else "local")
-            prefs = conversations.set_prefs(target_key, start_tab=st)
-            self._send_json(200, {"ok": True, "start_tab": prefs.get("start_tab", ""), "global": target_key == "__global__"})
+            values = dict(color_values)
+            if "start_tab" in req or not color_values:
+                st = str(req.get("start_tab") or "").strip()
+                if st in ("about", "config:about") or not re.fullmatch(r"[a-z0-9_:-]{0,64}", st):
+                    self._send_json(400, {"ok": False, "message": "Tela inicial inválida."})
+                    return
+                values["start_tab"] = st
+            prefs = conversations.set_prefs(target_key, **values)
+            self._send_json(200, {"ok": True, "start_tab": prefs.get("start_tab", ""),
+                                  "color_picker_style": prefs.get("color_picker_style"),
+                                  "custom_colors": prefs.get("custom_colors"),
+                                  "global": target_key == "__global__"})
             return
 
         if parsed_path == "/api/config/console-log":
@@ -3334,6 +3399,7 @@ class StudioHandler(BaseHTTPRequestHandler):
             try:
                 png_bytes = base64.b64decode(raw_b64)
                 fn = sprite_export.export_spritesheet_single if req.get("single") else sprite_export.export_spritesheet_bundle
+                extra = {} if req.get("single") else {"normalize_cell": int(req.get("normalize_cell") or 0)}
                 zip_bytes, fname, ctype = fn(
                     req.get("format") or "godot",
                     req.get("name") or "spritesheet",
@@ -3342,6 +3408,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                     int(req.get("height") or 0),
                     req.get("animations") or [],
                     req.get("res_prefix") or "res://assets/",
+                    **extra,
                 )
             except Exception as e:
                 self._send_json(400, {"ok": False, "message": f"Falha ao exportar spritesheet: {e}"})

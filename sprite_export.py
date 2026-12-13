@@ -13,6 +13,7 @@ import re
 import zipfile
 
 import godot_export
+import pillow_sprite
 import sff_importer
 
 
@@ -130,10 +131,14 @@ def export_spritesheet_single(fmt, name, png_bytes, sheet_w, sheet_h, animations
     return _godot_tres_from_rects(f"{safe}.png", res_prefix, animations).encode("utf-8"), f"{safe}.tres", "text/plain; charset=utf-8"
 
 
-def export_spritesheet_bundle(fmt, name, png_bytes, sheet_w, sheet_h, animations, res_prefix="res://assets/"):
+def export_spritesheet_bundle(fmt, name, png_bytes, sheet_w, sheet_h, animations, res_prefix="res://assets/", normalize_cell=0):
     """Empacota a spritesheet e os metadados no formato pedido e devolve (bytes, filename, content_type)."""
     safe = godot_export._safe_name(name, "spritesheet")
     fmt = (fmt or "godot").lower().strip()
+    if normalize_cell:
+        # Pillow opcional (so completa): separa pela caixa alfa, despill
+        # magenta e escala para a celula; sem Pillow, folha intacta.
+        png_bytes, animations, _ = pillow_sprite.normalize_sheet(png_bytes, animations, normalize_cell)
 
     if fmt == "sff":
         sff_bytes = sff_importer.build_sff_v2(png_bytes, animations)

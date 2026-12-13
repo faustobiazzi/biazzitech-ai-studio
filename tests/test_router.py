@@ -47,6 +47,36 @@ class RouterTest(unittest.TestCase):
         router.load_env()
         self.assertEqual(router.provider_key("meta"), "LLM_teste_123")
 
+    def test_freeai_provider(self):
+        cfg = router.PROVIDERS["freeai"]
+        self.assertEqual(cfg["key_env"], "FREEAI_API_KEY")
+        self.assertEqual(cfg["base"], "https://www.freeai.com/api/v1")
+        self.assertEqual(cfg["default_model"], "auto/coding:free")
+        self.assertTrue(cfg["free"])
+        self.assertFalse(router.accepts_images("freeai"))
+        order = router.provider_order(with_instances=False)
+        self.assertLess(order.index("openrouter"), order.index("freeai"))
+        self.assertLess(order.index("freeai"), order.index("ollama_cloud"))
+        # auto/...:free é do FreeAI, não do OpenRouter (que também usa :free)
+        self.assertEqual(router.native_provider("auto/coding:free"), "freeai")
+        self.assertEqual(router.native_provider("freeai/auto/chat:free"), "freeai")
+        self.assertEqual(router.native_provider("meta/llama:free"), "openrouter")
+        self.assertEqual(router.resolve_models("freeai", "freeai/auto/chat:free"), ["auto/chat:free"])
+        self.assertEqual(router.resolve_models("freeai", "auto"), ["auto/coding:free"])
+        write_env(FREEAI_API_KEY="fai_teste")
+        router.load_env()
+        self.assertEqual(router.provider_key("freeai"), "fai_teste")
+        # reasoning: piso de max_tokens + effort baixo; pedido maior é respeitado
+        import json as _json
+        body = _json.loads(router._build_body("freeai", "auto/coding:free",
+                                               {"messages": [], "max_tokens": 100}))
+        self.assertEqual(body["max_tokens"], 8000)
+        self.assertEqual(body["reasoning_effort"], "low")
+        body = _json.loads(router._build_body("freeai", "auto/coding:free",
+                                               {"messages": [], "max_tokens": 20000,
+                                                "reasoning_effort": "high"}))
+        self.assertEqual((body["max_tokens"], body["reasoning_effort"]), (20000, "high"))
+
     # ------------------------------------------------------------ .env e chaves extras
     def test_env_reload_adds_and_removes_keys(self):
         write_env(GROQ_API_KEY="gsk_teste")

@@ -89,6 +89,7 @@ if ($upxCmd) {
     } catch {}
 }
 $pypdfVersao = Get-PyOut "import pypdf; print(pypdf.__version__)"
+$pilVersao = Get-PyOut "import PIL; print(PIL.__version__)"
 $tkVersao = Get-PyOut "import tkinter; print(tkinter.TkVersion)"
 
 Write-Host ""
@@ -97,6 +98,7 @@ Write-Host "  Python: $(if ($pyVersao) { $pyVersao } else { '?' })"
 Write-Host "  PyInstaller: $(if ($pyInstallerVersao) { $pyInstallerVersao } else { '?' })"
 Write-Host "  UPX: $(if ($upxVersao) { $upxVersao } else { 'ausente (o .exe fica maior; instale o UPX e deixe no PATH)' })" -ForegroundColor $(if ($upxVersao) { 'Gray' } else { 'DarkYellow' })
 Write-Host "  pypdf: $(if ($pypdfVersao) { $pypdfVersao } else { 'ausente (o .exe vai ler PDF so de forma basica)' })" -ForegroundColor $(if ($pypdfVersao) { 'Gray' } else { 'DarkYellow' })
+Write-Host "  Pillow: $(if ($pilVersao) { $pilVersao } else { 'ausente (completa sem normalizacao de spritesheet)' })" -ForegroundColor $(if ($pilVersao) { 'Gray' } else { 'DarkYellow' })
 Write-Host "  tkinter: $(if ($tkVersao) { $tkVersao } else { 'ausente (dialogos nativos de arquivo indisponiveis no .exe)' })" -ForegroundColor $(if ($tkVersao) { 'Gray' } else { 'DarkYellow' })
 
 # Leitura de PDF: inclui a biblioteca pypdf no .exe se ela estiver instalada aqui.
@@ -133,7 +135,7 @@ $hiddenImports = @(
     "studio_server", "provider_router", "model_health", "image_providers",
     "access_control", "doc_extract", "prompt_assist", "transcribe", "characters",
     "comic_layouts", "conversations", "web_search", "godot_export",
-    "blend_importer", "sd_local", "auto_update", "file_assoc"
+    "blend_importer", "sd_local", "auto_update", "file_assoc", "pillow_sprite", "sprite_export"
 )
 $hiddenStatus = @()
 $hiddenFaltando = @()
@@ -170,6 +172,9 @@ function Build-Exe([string]$nome, [bool]$comPypdf, [string]$infoArquivo) {
         (Join-Path $root "biazzitech_studio.py")
     )
     if ($comPypdf) { $pyArgs += @("--hidden-import", "pypdf", "--collect-submodules", "pypdf") }
+    # Pillow opcional: so a completa embute; a lite exclui explicitamente.
+    if ($comPypdf -and $pilVersao) { $pyArgs += @("--hidden-import", "PIL", "--collect-submodules", "PIL") }
+    if (-not $comPypdf) { $pyArgs += @("--exclude-module", "PIL") }
     Invoke-Py $pyArgs
     if ($LASTEXITCODE -ne 0) { Write-Host "[ERRO] O PyInstaller falhou ($nome)." -ForegroundColor Red; exit 1 }
 
@@ -188,6 +193,7 @@ function Build-Exe([string]$nome, [bool]$comPypdf, [string]$infoArquivo) {
         "pyinstaller: $(if ($pyInstallerVersao) { $pyInstallerVersao } else { '?' })",
         "upx: $(if ($upxVersao) { $upxVersao } else { 'ausente' })",
         "pypdf: $(if ($comPypdf) { $pypdfVersao } else { 'ausente - PDF em modo basico' })",
+        "pillow: $(if ($comPypdf -and $pilVersao) { $pilVersao } else { 'ausente - spritesheet sem normalizacao' })",
         "tkinter: $(if ($tkVersao) { $tkVersao } else { 'ausente - dialogos nativos indisponiveis' })",
         "hidden-imports: $($hiddenStatus -join ', ')",
         "variante: $(if ($comPypdf) { 'completa' } else { 'lite (sem pypdf - PDF em modo basico)' })",

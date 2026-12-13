@@ -708,8 +708,8 @@
         </label>
         <div class="ed-color-row" title="Cor 1 (primária / borda) e Cor 2 (secundária / preenchimento)">
           <div class="ed-swatch-stack">
-            <input id="ed-color" class="ed-sw-fg" type="color" value="#ffffff" title="Cor 1 (Primária / Borda)" oninput="edSyncHexFromColor(); edUpdatePendingStyle()">
-            <input id="ed-color2" class="ed-sw-bg" type="color" value="#29adff" title="Cor 2 (Secundária / Preenchimento)" oninput="edUpdatePendingStyle()">
+            <input id="ed-color" data-bt-color-picker class="ed-sw-fg" type="color" value="#ffffff" title="Cor 1 (Primária / Borda)" oninput="edSyncHexFromColor(); edUpdatePendingStyle()">
+            <input id="ed-color2" data-bt-color-picker class="ed-sw-bg" type="color" value="#29adff" title="Cor 2 (Secundária / Preenchimento)" oninput="edUpdatePendingStyle()">
             <button class="ed-sw-swap" onclick="edSwapColors()" title="Inverter Cor 1 ↔ Cor 2">
               <svg viewBox="0 0 14 14" width="12" height="12"><path d="M3 4h7v7M3 4l2.5-2.2M3 4l2.5 2.2M10 11L7.8 8.5M10 11l2.2-2.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
             </button>
@@ -719,12 +719,13 @@
           </div>
           <input id="ed-hex" type="text" value="#ffffff" maxlength="7" style="width:60px;font-family:monospace;font-size:var(--fs-sm)" title="Hex da Cor 1" onchange="edSetHexColor(this.value)">
           <button class="mini-btn" onclick="edAddCustomColor()" title="Salvar Cor 1 na paleta">+</button>
+          <button type="button" class="mini-btn bt-color-style-btn" data-target="ed-color" onclick="btOpenColorPickerStyle(this)" title="Estilo do seletor de cor: Gradiente, Roda, Controles, Amostras ou Sistema (a escolha fica salva)">◐</button>
         </div>
         <div id="ed-palette" class="ed-palette"></div>
         <div class="ed-transp-box">
           <span title="Cor tratada como fundo transparente (alteração instantânea)">Cor transparente:</span>
           <div class="ed-color-row">
-            <input id="ed-transp-color" type="color" value="#ff00ff" title="Cor chave de transparência (aplica ao alterar)" oninput="edOnTranspDialChange(this.value)">
+            <input id="ed-transp-color" data-bt-color-picker type="color" value="#ff00ff" title="Cor chave de transparência (aplica ao alterar)" oninput="edOnTranspDialChange(this.value)">
             <input id="ed-transp-hex" type="text" value="#ff00ff" maxlength="7" style="width:58px;font-family:monospace;font-size:var(--fs-sm)" title="Hex da cor transparente" oninput="edOnTranspHexInput(this.value)">
             <button class="mini-btn" id="ed-btn-transp-use" onclick="edToggleTranspPaint()" title="Quando ativo, todas as ferramentas pintam com transparência">Usar</button>
           </div>
@@ -914,7 +915,7 @@
       <div class="row" style="gap:8px;align-items:center">
         <label style="font-size:var(--fs-md);display:inline-flex;align-items:center;gap:4px"><input id="ed-txt-bold" type="checkbox"> Negrito</label>
         <label style="font-size:var(--fs-md);display:inline-flex;align-items:center;gap:4px"><input id="ed-txt-italic" type="checkbox"> Itálico</label>
-        <label style="font-size:var(--fs-md);display:inline-flex;align-items:center;gap:4px">Cor: <input id="ed-txt-color" type="color" value="#ffffff" style="width:28px;height:22px;padding:0;border:none"></label>
+        <label style="font-size:var(--fs-md);display:inline-flex;align-items:center;gap:4px">Cor: <input id="ed-txt-color" data-bt-color-picker type="color" value="#ffffff" style="width:28px;height:22px;padding:0;border:none"></label>
       </div>
       <div class="row" style="justify-content:flex-end;gap:6px">
         <button class="mini-btn" onclick="document.getElementById('ed-text-overlay').style.display='none'">Cancelar</button>
@@ -1023,8 +1024,8 @@
         <button class="mini-btn" onclick="docToggleFormat('bold')" title="Negrito"><strong>N</strong></button>
         <button class="mini-btn" onclick="docToggleFormat('italic')" title="Itálico"><em>I</em></button>
         <button class="mini-btn" onclick="docToggleFormat('underline')" title="Sublinhado"><u>S</u></button>
-        <label class="mini-btn" style="display:inline-flex;align-items:center;gap:3px;cursor:pointer" title="Cor do texto">A <input id="doc-txt-color" type="color" value="#1a1d24" style="width:18px;height:16px;padding:0;border:none;background:none;cursor:pointer" onchange="docSetTextColor(this.value)"></label>
-        <label class="mini-btn" style="display:inline-flex;align-items:center;gap:3px;cursor:pointer" title="Marca-texto (realce)">🖍 <input id="doc-hl-color" type="color" value="#fff59d" style="width:18px;height:16px;padding:0;border:none;background:none;cursor:pointer" onchange="docSetHighlight(this.value)"></label>
+        <label class="mini-btn" style="display:inline-flex;align-items:center;gap:3px;cursor:pointer" title="Cor do texto">A <input id="doc-txt-color" data-bt-color-picker type="color" value="#1a1d24" style="width:18px;height:16px;padding:0;border:none;background:none;cursor:pointer" onchange="docSetTextColor(this.value)"></label>
+        <label class="mini-btn" style="display:inline-flex;align-items:center;gap:3px;cursor:pointer" title="Marca-texto (realce)">🖍 <input id="doc-hl-color" data-bt-color-picker type="color" value="#fff59d" style="width:18px;height:16px;padding:0;border:none;background:none;cursor:pointer" onchange="docSetHighlight(this.value)"></label>
         <button class="mini-btn" onclick="docClearHighlight()" title="Remover marca-texto">🖍✕</button>
         <span class="ed-sep"></span>
         <button class="mini-btn" id="doc-btn-ul" onclick="docToggleList('bullet')" title="Lista com marcadores">• Lista</button>
@@ -1470,8 +1471,8 @@
         </label>
         <div class="ed-color-row" title="Cor 1 (primária / borda) e Cor 2 (secundária / preenchimento)">
           <div class="ed-swatch-stack">
-            <input id="vid-color" class="ed-sw-fg" type="color" value="#000000" title="Cor 1 (Primária / Borda)" oninput="vidSyncHex()">
-            <input id="vid-color2" class="ed-sw-bg" type="color" value="#29adff" title="Cor 2 (Secundária / Preenchimento)">
+            <input id="vid-color" data-bt-color-picker class="ed-sw-fg" type="color" value="#000000" title="Cor 1 (Primária / Borda)" oninput="vidSyncHex()">
+            <input id="vid-color2" data-bt-color-picker class="ed-sw-bg" type="color" value="#29adff" title="Cor 2 (Secundária / Preenchimento)">
             <button class="ed-sw-swap" onclick="vidSwapColors()" title="Inverter Cor 1 ↔ Cor 2">
               <svg viewBox="0 0 14 14" width="12" height="12"><path d="M3 4h7v7M3 4l2.5-2.2M3 4l2.5 2.2M10 11L7.8 8.5M10 11l2.2-2.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
             </button>
@@ -1480,6 +1481,8 @@
             </button>
           </div>
           <input id="vid-hex" type="text" value="#000000" maxlength="7" style="width:60px;font-family:monospace;font-size:var(--fs-sm)" title="Hex da Cor 1" onchange="vidSetHexColor(this.value)">
+          <button class="mini-btn" onclick="vidAddCustomColor()" title="Salvar Cor 1 nas personalizadas (preferências e arquivo do projeto)">+</button>
+          <button type="button" class="mini-btn bt-color-style-btn" data-target="vid-color" onclick="btOpenColorPickerStyle(this)" title="Estilo do seletor de cor: Gradiente, Roda, Controles, Amostras ou Sistema (a escolha fica salva)">◐</button>
         </div>
         <div id="vid-palette" class="ed-palette"></div>
         <div class="ed-transp-box">
@@ -1689,8 +1692,8 @@
           </div>
           <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
             <label style="font-size:var(--fs-md);display:inline-flex;align-items:center;gap:4px"><input id="vid-txt-bold" type="checkbox" checked> Negrito</label>
-            <label style="font-size:var(--fs-md);display:inline-flex;align-items:center;gap:4px">Cor: <input id="vid-txt-color" type="color" value="#111111" style="width:26px;height:20px;padding:0;border:none"></label>
-            <label style="font-size:var(--fs-md);display:inline-flex;align-items:center;gap:4px"><input id="vid-txt-bg-on" type="checkbox"> Fundo: <input id="vid-txt-bg" type="color" value="#ffffff" style="width:26px;height:20px;padding:0;border:none"></label>
+            <label style="font-size:var(--fs-md);display:inline-flex;align-items:center;gap:4px">Cor: <input id="vid-txt-color" data-bt-color-picker type="color" value="#111111" style="width:26px;height:20px;padding:0;border:none"></label>
+            <label style="font-size:var(--fs-md);display:inline-flex;align-items:center;gap:4px"><input id="vid-txt-bg-on" type="checkbox"> Fundo: <input id="vid-txt-bg" data-bt-color-picker type="color" value="#ffffff" style="width:26px;height:20px;padding:0;border:none"></label>
           </div>
           <div class="row" style="justify-content:flex-end;gap:6px">
             <button class="mini-btn" onclick="document.getElementById('vid-text-overlay').style.display='none'">Cancelar</button>
@@ -2207,7 +2210,10 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
         <h3 style="margin:0 0 10px 0;font-size:var(--fs-xl);color:var(--accent)">🗂 Datalog de Alterações (Majors &amp; Minors)</h3>
         <div style="display:flex;flex-direction:column;gap:8px;font-size:var(--fs-lg);line-height:1.5">
           <div>
-            <strong>v1.12.7 (Atual)</strong> — <b>Gerar SRT:</b> no Editor de Vídeo, <b>📝 Gerar SRT</b> transcreve o áudio da timeline (Whisper local opcional ou provedor já configurado, com aviso de privacidade e bloqueio com IA desabilitada), desloca os tempos pelos clipes e baixa o <code>.srt</code> — gere só ao final das edições. Sem reconhecedor, usa camadas de texto. <b>Abrir .SRT</b>/<b>Salvar como SRT</b> no Editor de Texto com validação de sintaxe.<br>
+            <strong>v1.12.10 (Atual)</strong> — <b>Seletor de cor com estilos:</b> nas cores do Editor de Imagens, do Editor de Vídeo e da barra de ferramentas, dá para alternar entre <b>Gradiente</b>, <b>Roda</b> (color wheel), <b>Controles</b> RGB/HSV, <b>Amostras</b> e <b>Sistema</b> pelas abas do seletor (botão <b>◐</b> ao lado da Cor 1/Cor 2); a escolha fica salva nas preferências. As <b>cores personalizadas</b> também ficam nas preferências e gravadas no arquivo do projeto (<code>.btpic</code>/<code>.btvideo</code>), voltando ao reabrir.<br>
+            <strong>v1.12.9</strong> — <b>FreeAI opcional:</b> novo provedor gratuito no rodízio (atrás de Gemini/Groq/OpenRouter), chave sua em <code>FREEAI_API_KEY</code>, modelo padrão <code>auto/coding:free</code>. Roteia para tiers gratuitos de vários provedores; privacidade pode variar pelo provedor roteado.<br>
+            <strong>v1.12.8</strong> — <b>Pillow opcional (só completa):</b> na exportação de spritesheet, <b>Normalizar célula 256 (Pillow)</b> separa cada frame pela caixa alfa, tira franja magenta e escala para a célula. A variante lite não leva Pillow e exporta a folha como está.<br>
+            <strong>v1.12.7</strong> — <b>Gerar SRT:</b> no Editor de Vídeo, <b>📝 Gerar SRT</b> transcreve o áudio da timeline (Whisper local opcional ou provedor já configurado, com aviso de privacidade e bloqueio com IA desabilitada), desloca os tempos pelos clipes e baixa o <code>.srt</code> — gere só ao final das edições. Sem reconhecedor, usa camadas de texto. <b>Abrir .SRT</b>/<b>Salvar como SRT</b> no Editor de Texto com validação de sintaxe.<br>
             <strong>v1.12.6</strong> — <b>Sincronismo de boca por amplitude:</b> no Editor de Vídeo (aba <b>Camadas &amp; Mídia</b>), <b>👄 Sincronizar boca com o áudio</b> lê o clipe de áudio selecionado, mede a amplitude quadro a quadro e gera keyframes editáveis de abertura de boca na camada VTuber, com <b>Sensibilidade</b> e <b>Suavização</b>. Refazer substitui só os keyframes gerados, sem apagar poses manuais; desfazer funciona. O Studio ainda não gera voz/TTS — a narração continua externa.
           </div>
           <div>
@@ -2738,6 +2744,7 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
 
       <div class="ss-row ss-export-bar">
         <input id="ss-name" placeholder="Nome do personagem (ex.: heroi)" value="personagem" style="width:170px">
+        <label title="Com Pillow (variante completa): separa cada frame pela caixa alfa, tira franja magenta e escala para a celula. Sem Pillow, exporta a folha como esta."><input type="checkbox" id="ss-normalize"> Normalizar celula 256 (Pillow)</label>
         <select id="ss-format">
           <option value="godot">Godot 4 (SpriteFrames .tres + PNG)</option>
           <option value="sff">MUGEN completo (.sff + .air)</option>
@@ -3407,6 +3414,7 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
 <script src="/ui/brush_engine.js"></script>
 <script src="/ui/fonts.js"></script>
 <script src="/ui/text_art.js"></script>
+<script src="/ui/color_picker.js"></script>
 <script src="/ui/pixel_editor.js"></script>
 <script src="/ui/spritesheet_studio.js"></script>
 <script src="/ui/lore_studio.js"></script>

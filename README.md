@@ -228,7 +228,7 @@ Editor paginado com faixa de opções (Ribbon), estilos de livro, **tabelas** co
 ### Editor de Imagens, Pixel Art & Quadrinhos
 ![Editor de Imagens](docs/img/12-editor-imagem.png)
 
-Editor completo com **camadas, grupos (`📁+`), vinculação (`🔗`) e mesclagem**, paleta com Cor 1 / Cor 2, formas (linha, forma livre, polígono, retângulo, elipse), **laço magnético**, varinha mágica, remoção/limpeza de fundo (inclusive por IA), **vetorizador `.SVG`** e exportação **`.PNG`**, **`.PSD`** (com grupos) e **`.PDF`**.
+Editor completo com **camadas, grupos (`📁+`), vinculação (`🔗`) e mesclagem**, paleta com Cor 1 / Cor 2 e **seletor de cor com estilos** (Gradiente, Roda/color wheel, Controles RGB/HSV, Amostras ou Sistema — troca pelas abas ou pelo botão **◐**, escolha salva nas preferências; cores personalizadas ficam nas preferências e gravadas no `.btpic`/`.btvideo`, voltando ao reabrir o projeto), formas (linha, forma livre, polígono, retângulo, elipse), **laço magnético**, varinha mágica, remoção/limpeza de fundo (inclusive por IA), **vetorizador `.SVG`** e exportação **`.PNG`**, **`.PSD`** (com grupos) e **`.PDF`**.
 
 ### Estúdio 2D / Vídeo (estilo Flash 4/MX + Movie Maker)
 ![Estúdio 2D / Vídeo](docs/img/13-video-2d.png)
@@ -250,18 +250,20 @@ O painel, o proxy, o MCP e os `.bat` usam o `provider_router.py`, que tenta os p
 | 1 | Google Gemini | `GEMINI_API_KEY` | grátis (com limites) |
 | 2 | Groq | `GROQ_API_KEY` | grátis (com limites) |
 | 3 | OpenRouter | `OPENROUTER_API_KEY` | usa só modelos `:free` |
-| 4 | Ollama Cloud | `OLLAMA_API_KEY` | pago (créditos/assinatura) |
-| 5 | DeepSeek | `DEEPSEEK_API_KEY` | pago (pré-pago) |
-| 6 | ChatGPT (OpenAI) | `OPENAI_API_KEY` | pago |
-| 7 | Claude (Anthropic) | `CLAUDE_API_KEY` | pago |
-| 8 | xAI Grok | `XAI_API_KEY` | pago |
-| 9 | Meta Muse (`muse-spark` / `muse-wonder`) | `META_API_KEY` | pago por token (dev.meta.ai) |
-| 10 | Ollama (local) | `OLLAMA_ENABLED=1`, `OLLAMA_MODEL` | grátis, no seu PC |
-| 11 | Pollinations | `POLLINATIONS_API_KEY` | rede de segurança |
+| 4 | FreeAI | `FREEAI_API_KEY` | grátis, opcional (roteador de tiers gratuitos; padrão `auto/coding:free`) |
+| 5 | Ollama Cloud | `OLLAMA_API_KEY` | pago (créditos/assinatura) |
+| 6 | DeepSeek | `DEEPSEEK_API_KEY` | pago (pré-pago) |
+| 7 | ChatGPT (OpenAI) | `OPENAI_API_KEY` | pago |
+| 8 | Claude (Anthropic) | `CLAUDE_API_KEY` | pago |
+| 9 | xAI Grok | `XAI_API_KEY` | pago |
+| 10 | Meta Muse (`muse-spark` / `muse-wonder`) | `META_API_KEY` | pago por token (dev.meta.ai) |
+| 11 | Ollama (local) | `OLLAMA_ENABLED=1`, `OLLAMA_MODEL` | grátis, no seu PC |
+| 12 | Pollinations | `POLLINATIONS_API_KEY` | rede de segurança |
 
 **Como decide:**
 - **429 (limite)** → espera o tempo que o provedor informar (ou até o reset diário); **402 (sem saldo)** e **401/403 (chave recusada)** → 6 h; **erro de rede/5xx** → 30 s. Volta sozinho.
 - Na OpenRouter, se um modelo grátis estiver congestionado, tenta o próximo `:free` antes de pausar o provedor.
+- **FreeAI** (freeai.com) é opcional e fica atrás dos gratuitos conhecidos: roteia para tiers gratuitos de vários provedores (privacidade/treino varia pelo provedor roteado, catálogo pode mudar). Token `fai_...` da sua conta em `FREEAI_API_KEY`; modelo padrão `auto/coding:free` (fixe outro com `FREEAI_MODEL`). Como os modelos são reasoning, o roteador garante `max_tokens` mínimo de 8000 e `reasoning_effort=low` para a resposta não voltar vazia.
 - Pedir um modelo específico (`deepseek-reasoner`, `groq/llama-3.3-70b-versatile`, `claude/auto`...) põe o provedor dele em primeiro; os outros ficam de reserva.
 - O modelo de cada provedor é escolhido automaticamente (lista renovada a cada 24 h). Para fixar: `GROQ_MODEL=openai/gpt-oss-120b`, `OPENAI_MODEL=...`, `ANTHROPIC_MODEL=...`.
 - Mudar a ordem: `ROUTER_ORDER=groq,gemini,openrouter,pollinations`. Limite local por dia: `GEMINI_DAILY_LIMIT=250`.

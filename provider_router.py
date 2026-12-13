@@ -4,7 +4,7 @@
 Roteador de provedores de IA (rodízio automático entre planos gratuitos/pagos).
 
 - Chaves no ~/.env (GEMINI_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY, DEEPSEEK_API_KEY,
-  OPENAI_API_KEY, CLAUDE_API_KEY, XAI_API_KEY, META_API_KEY, POLLINATIONS_API_KEY...). Chaves extras do
+  OPENAI_API_KEY, CLAUDE_API_KEY, XAI_API_KEY, META_API_KEY, FREEAI_API_KEY, POLLINATIONS_API_KEY...). Chaves extras do
   mesmo provedor usam sufixo: GROQ_API_KEY_2, GROQ_API_KEY_3... (viram instâncias "groq#2").
   Entre o uso de uma chave e outra do mesmo provedor há uma pausa (ROUTER_KEY_DELAY, padrão 5 s).
 - Tenta os provedores em ordem; se um devolver limite (429), falta de saldo (402),
@@ -78,6 +78,20 @@ PROVIDERS = {
         "prefer": ["deepseek", "qwen3-coder", "nemotron-3-ultra", "gemma-4-31b", "qwen", "gemma",
                    "nemotron-3.5-super", "ernie", "ling", "llama", "mistral"],
         "only_free": True,
+        "free": True,
+    },
+    "freeai": {
+        # FreeAI (freeai.com): roteador sobre tiers gratuitos de vários provedores,
+        # financiado por anúncio. Serviço novo/catálogo mutável: opcional, atrás dos
+        # gratuitos conhecidos. Privacidade/treino varia pelo provedor roteado.
+        "label": "FreeAI (tiers gratuitos)",
+        "no_images": True,
+        "base": "https://www.freeai.com/api/v1",
+        "key_env": "FREEAI_API_KEY",
+        "key_url": "https://www.freeai.com/",
+        "key_hint": "Token fai_... criado nas configurações do FreeAI (conta Cheaper Inference). Sem cartão; modelos :free.",
+        "default_model": "auto/coding:free",
+        "no_discovery": True,
         "free": True,
     },
     "ollama_cloud": {
@@ -251,7 +265,7 @@ PROVIDERS.update({
     },
 })
 
-DEFAULT_ORDER = ["gemini", "groq", "openrouter", "ollama_cloud", "deepseek", "openai", "anthropic", "xai",
+DEFAULT_ORDER = ["gemini", "groq", "openrouter", "freeai", "ollama_cloud", "deepseek", "openai", "anthropic", "xai",
                  "meta", "ollama", "pollinations"]
 IMAGE_PROVIDERS = ["pixellab", "retrodiffusion", "scenario", "sdlocal", "huggingface", "together", "fal", "stability"]
 MAX_INSTANCES = 9
@@ -1064,7 +1078,7 @@ _COLON_PREFIX = {
     "groq": "groq/", "openrouter": "openrouter/", "ollama": "ollama_cloud/", "ollama-cloud": "ollama_cloud/",
     "ollama_cloud": "ollama_cloud/", "ollama-local": "ollama/", "local": "ollama/", "gemini": "gemini/",
     "claude": "claude/", "anthropic": "claude/", "chatgpt": "chatgpt/", "xai": "xai/",
-    "meta": "meta/", "muse": "meta/",
+    "meta": "meta/", "muse": "meta/", "freeai": "freeai/",
     "deepseek": "", "pollinations": "",
 }
 
@@ -1094,6 +1108,8 @@ def native_provider(model):
         return "gemini"
     if low.startswith("groq/"):
         return "groq"
+    if low.startswith("freeai/") or low.startswith("auto/") and low.endswith(":free"):
+        return "freeai"
     if low.startswith("openrouter/") or low.endswith(":free"):
         return "openrouter"
     if low.startswith("xai/") or low.startswith("grok-"):
@@ -1381,6 +1397,16 @@ def _build_body(pid, model, payload):
     if base_id(pid) == "pollinations":
         body.pop("max_tokens", None)
         body.pop("reasoning_effort", None)
+    if base_id(pid) == "freeai":
+        # Modelos reasoning: orçamento pequeno gasta tudo pensando e volta vazio.
+        try:
+            mt = int(body.get("max_tokens") or body.get("max_completion_tokens") or 0)
+        except (TypeError, ValueError):
+            mt = 0
+        if mt < 8000:
+            body["max_tokens"] = 8000
+            body.pop("max_completion_tokens", None)
+        body.setdefault("reasoning_effort", "low")
     return json.dumps(body).encode("utf-8")
 
 

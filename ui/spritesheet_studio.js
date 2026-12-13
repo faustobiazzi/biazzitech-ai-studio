@@ -310,7 +310,8 @@
           image_data: dataUrl,
           width: sheet.width,
           height: sheet.height,
-          animations: validAnims
+          animations: validAnims,
+          normalize_cell: ($('ss-normalize') && $('ss-normalize').checked && !single) ? 256 : 0
         })
       });
       if (!r.ok) {

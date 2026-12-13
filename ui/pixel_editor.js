@@ -2101,6 +2101,8 @@
       title: state.title || state.sourceName || 'projeto',
       activePage: state.activePage,
       reading_direction: state.readingDirection || 'ocidental',
+      // Paleta personalizada do documento: volta ao reabrir o arquivo.
+      ...(loadCustomPalette().length ? { custom_colors: loadCustomPalette() } : {}),
       pages,
       ...(state.btmaskSource ? { btmask_source: state.btmaskSource } : {}),
       // Prévia achatada LIMPA da página ativa (sem marcações): galeria e importação usam esta.
@@ -2112,6 +2114,7 @@
     const s = serializePageLayers();
     return {
       format: 'biazzitech-pic-v1',
+      ...(loadCustomPalette().length ? { custom_colors: loadCustomPalette() } : {}),
       w: s.w,
       h: s.h,
       activeLayer: s.activeLayer,
@@ -2172,12 +2175,17 @@
     return '#' + [r, g, b].map(v => v.toString(16).padStart(2, '0')).join('');
   }
 
+  // Cores personalizadas: dono é o ui/color_picker.js (preferências do
+  // usuário no servidor + cache localStorage + arquivo do projeto).
+  // Sem ele (HTML aberto solto), cai no localStorage histórico.
   function loadCustomPalette() {
+    if (window.BTColorPicker) return window.BTColorPicker.getCustomColors();
     try { return JSON.parse(localStorage.getItem('bt_ed_custom_palette') || '[]'); } catch (e) { return []; }
   }
 
   function saveCustomPalette(list) {
-    try { localStorage.setItem('bt_ed_custom_palette', JSON.stringify(list.slice(0, 30))); } catch (e) { }
+    if (window.BTColorPicker) { window.BTColorPicker.setCustomColors(list); return; }
+    try { localStorage.setItem('bt_ed_custom_palette', JSON.stringify(list.slice(0, 60))); } catch (e) { }
   }
 
   function buildPalette() {
@@ -2208,6 +2216,8 @@
       box.appendChild(btn);
     });
   }
+
+  window.edBuildPalette = buildPalette;
 
   window.edSyncHexFromColor = function () {
     const c = $('ed-color')?.value;
@@ -7366,6 +7376,12 @@
 
   async function loadBtpicData(data, displayName) {
     edInitOnce();
+    // Paleta gravada no arquivo: mescla na de trabalho (sem duplicar) e
+    // reconstrói as amostras — é o round-trip salvar/reabrir.
+    if (data && Array.isArray(data.custom_colors) && window.BTColorPicker) {
+      window.BTColorPicker.mergeDocumentColors(data.custom_colors);
+      buildPalette();
+    }
     state.btmaskSource = (data && data.btmask_source && typeof data.btmask_source === 'object')
       ? data.btmask_source : null;
     state.selectedPages = [];
