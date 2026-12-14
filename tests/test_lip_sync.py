@@ -76,7 +76,7 @@ class LipSyncMathTest(unittest.TestCase):
                 ["node", str(script), str(ROOT / "ui/video_rig2d.js"),
                  str(ROOT / "ui/lizandra_png.js"),
                  str(ROOT / "ui/vtuber_mask.js")],
-                capture_output=True, text=True, timeout=60)
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
         if out.returncode != 0:
             raise AssertionError(out.stderr)
         cls.data = json.loads(out.stdout)

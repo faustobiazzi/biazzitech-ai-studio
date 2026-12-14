@@ -114,7 +114,7 @@ def _tk_file_dialog(kind, title, filetypes=None, timeout=120):
         "r.destroy(); print(p or '')\n"
     )
     try:
-        res = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=timeout)
+        res = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
     except subprocess.TimeoutExpired:
         raise RuntimeError(
             f"O diálogo do PC não respondeu em {timeout} s — ele pode estar atrás do navegador "
@@ -232,7 +232,7 @@ def _start_local_tool_install(tool: str) -> tuple[bool, str]:
         _TOOLS_INSTALL_STATE["running"] = tool
         _TOOLS_INSTALL_STATE["last_msg"] = f"Instalando {tool}..."
         try:
-            res = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+            res = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=600)
             if res.returncode == 0:
                 _TOOLS_INSTALL_STATE["last_msg"] = f"{tool} instalado com sucesso!"
             else:
@@ -4354,7 +4354,7 @@ class StudioHandler(BaseHTTPRequestHandler):
             p = ""
             try:
                 import subprocess
-                res = subprocess.run([sys.executable, "-c", tk_script], capture_output=True, text=True, timeout=120)
+                res = subprocess.run([sys.executable, "-c", tk_script], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
                 p = (res.stdout or "").strip().splitlines()[-1] if (res.stdout or "").strip() else ""
             except Exception as e:
                 self._send_json(500, {"ok": False, "message": f"Falha no seletor de arquivo: {e}"})

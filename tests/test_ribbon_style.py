@@ -146,12 +146,12 @@ class TestRibSplitIconTextPure(unittest.TestCase):
             _extract_fn(js, "function ribSplitIconText("),
         ])
         harness = "%s\nconsole.log(JSON.stringify(%s));\n" % (fns, expr)
-        with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as tf:
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".js", delete=False) as tf:
             tf.write(harness)
             tmp = tf.name
         try:
             res = subprocess.run([node, tmp], capture_output=True,
-                                 text=True, timeout=30)
+                                 text=True, encoding="utf-8", errors="replace", timeout=30)
         finally:
             os.unlink(tmp)
         self.assertEqual(res.returncode, 0,

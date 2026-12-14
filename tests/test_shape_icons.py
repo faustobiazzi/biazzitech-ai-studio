@@ -89,11 +89,11 @@ def _run_node(expr, *markers):
     js = _load("ui/studio.js")
     src = "\n".join(_extract_fn(js, m) for m in markers)
     harness = "%s\nconsole.log(JSON.stringify(%s));\n" % (src, expr)
-    with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as tf:
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".js", delete=False) as tf:
         tf.write(harness)
         tmp = tf.name
     try:
-        res = subprocess.run([node, tmp], capture_output=True, text=True, timeout=30)
+        res = subprocess.run([node, tmp], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
     finally:
         os.unlink(tmp)
     assert res.returncode == 0, res.stderr

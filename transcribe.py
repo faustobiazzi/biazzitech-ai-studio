@@ -89,7 +89,7 @@ def _transcribe_local(wav_bytes, which=shutil.which, run=subprocess.run):
         proc = run(
             [exe, src, "--model", "base", "--output_format", "json",
              "--output_dir", tmp, "--fp16", "False"],
-            capture_output=True, text=True, timeout=1800)
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=1800)
         out = os.path.join(tmp, "audio.json")
         if proc.returncode != 0 or not os.path.exists(out):
             raise TranscribeError(

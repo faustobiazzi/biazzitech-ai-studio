@@ -96,7 +96,7 @@ def run_harness():
     try:
         out = subprocess.run(
             ["node", script, os.path.join(ROOT, "ui", "video_rig2d.js")],
-            capture_output=True, text=True, timeout=60, check=True,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, check=True,
         )
     finally:
         os.unlink(script)

@@ -126,7 +126,7 @@ class McpTest(unittest.TestCase):
                 {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "nao_existe", "arguments": {}}}]
         p = subprocess.run([sys.executable, os.path.join(ROOT, "studio_mcp.py")],
                            input="\n".join(json.dumps(m) for m in msgs) + "\n", capture_output=True, text=True,
-                           encoding="utf-8", timeout=30)
+                           encoding="utf-8", errors="replace", timeout=30)
         out = [json.loads(line) for line in p.stdout.splitlines() if line.strip()]
         self.assertEqual(out[0]["result"]["serverInfo"]["name"], "biazzitech-ai-studio")
         names = [t["name"] for t in out[1]["result"]["tools"]]

@@ -241,7 +241,7 @@ def invoke_cli_updater(pid, deprecated_model, error_text, cli_cmd=None, router_p
         cmd = [exe, prompt]
 
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, check=False)
         return {
             "invoked": True,
             "cli": exe,

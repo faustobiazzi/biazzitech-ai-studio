@@ -16,7 +16,13 @@ DATA = os.path.join(TMP, "dados")
 for k in list(os.environ):
     if re.search(r"(_API_KEY|_KEY)(_\d+)?$", k) or k in ("OLLAMA_ENABLED", "ROUTER_ORDER", "BIAZZITECH_PORT"):
         os.environ.pop(k, None)
-os.environ.update({"USERPROFILE": TMP, "HOME": TMP, "BIAZZITECH_HOME": DATA, "ROUTER_KEY_DELAY": "0"})
+os.environ.update({"USERPROFILE": TMP, "HOME": TMP, "BIAZZITECH_HOME": DATA, "ROUTER_KEY_DELAY": "0",
+                   "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"})
+for _stream in (sys.stdout, sys.stderr):
+    try:
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
 os.makedirs(DATA, exist_ok=True)
 os.chdir(TMP)  # o roteador também lê ./.env
 if ROOT not in sys.path:

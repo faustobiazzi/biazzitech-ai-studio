@@ -42,7 +42,7 @@ class TestUiIntegrity(unittest.TestCase):
             ui_dir = os.path.join(ROOT, "ui")
             for fn in sorted(os.listdir(ui_dir)):
                 if fn.endswith(".js"):
-                    res = subprocess.run([node, "--check", os.path.join(ui_dir, fn)], capture_output=True, text=True)
+                    res = subprocess.run([node, "--check", os.path.join(ui_dir, fn)], capture_output=True, text=True, encoding="utf-8", errors="replace")
                     self.assertEqual(res.returncode, 0, f"Erro de sintaxe em ui/{fn}: {res.stderr}")
 
 

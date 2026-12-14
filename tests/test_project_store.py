@@ -377,5 +377,5 @@ class WiringTests(unittest.TestCase):
         if not node_exe:
             self.skipTest("Node.js não está instalado; validação sintática do JS indisponível.")
         node = sp.run([node_exe, "--check", os.path.join(root, "ui", "lore_studio.js")],
-                      capture_output=True, text=True)
+                      capture_output=True, text=True, encoding="utf-8", errors="replace")
         self.assertEqual(node.returncode, 0, node.stderr)

@@ -139,11 +139,11 @@ class TestJsAcessibilidade(unittest.TestCase):
         src = (_extract_fn(self.js, "function btA11yIconOnlyName") + "\n" +
                _extract_fn(self.js, "function btA11yNextTab") + "\n" +
                f"console.log(JSON.stringify({expr}));")
-        with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as f:
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".js", delete=False) as f:
             f.write(src)
             tmp = f.name
         try:
-            res = subprocess.run([node, tmp], capture_output=True, text=True, timeout=30)
+            res = subprocess.run([node, tmp], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
         finally:
             os.unlink(tmp)
         self.assertEqual(res.returncode, 0, res.stderr)

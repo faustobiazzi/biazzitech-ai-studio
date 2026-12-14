@@ -532,7 +532,7 @@ def export_image_booklet(pages, opts=None):
     Reutiliza doc_editor.booklet_order(), PDF_SHEETS e _assemble_pdf(): cada página vira
     um Form XObject com a imagem embutida (RGB FlateDecode).
 
-    PDF marcado (patch v1.10.29): opts include_alt_text=True inclui a
+    PDF marcado (patch v1.10.29): opts include_alt_text=True, encoding="utf-8", errors="replace" inclui a
     descrição do autor de cada página (alt_text/alt_panels da página,
     definidos na criação — nada gerado aqui) como /Figure com /Alt, na
     ordem de leitura (capa, alerta na sua ponta conforme

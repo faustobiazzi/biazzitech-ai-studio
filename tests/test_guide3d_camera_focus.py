@@ -124,13 +124,13 @@ def _run_node():
     node = shutil.which("node")
     if not node:
         raise unittest.SkipTest("node não disponível")
-    with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as tf:
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".js", delete=False) as tf:
         tf.write(HARNESS)
         tmp = tf.name
     try:
         res = subprocess.run(
             [node, tmp, os.path.join(ROOT, "ui", "guide_3d.js")],
-            capture_output=True, text=True, timeout=60,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
         )
     finally:
         os.unlink(tmp)

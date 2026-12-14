@@ -129,11 +129,11 @@ class TestAutoHidePure(unittest.TestCase):
         start = js.index("function ribAutoHideSaved")
         fn = js[start:js.index("\n", start)]
         harness = fn + "\nconsole.log([ribAutoHideSaved('1'),ribAutoHideSaved('0'),ribAutoHideSaved(null),ribAutoHideSaved('true')].join(','));\n"
-        with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as tf:
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".js", delete=False) as tf:
             tf.write(harness)
             tmp = tf.name
         try:
-            res = subprocess.run([node, tmp], capture_output=True, text=True, timeout=30)
+            res = subprocess.run([node, tmp], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
         finally:
             os.unlink(tmp)
         self.assertEqual(res.returncode, 0, res.stderr)

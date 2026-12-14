@@ -110,11 +110,11 @@ class TestMultiSpreadPreview(unittest.TestCase):
             _extract_fn(js, "function previewSpreads("),
         ))
         harness = "var SPREAD_GAP = 12;\n%s\nconsole.log(JSON.stringify(%s));\n" % (fns, expr)
-        with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as tf:
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".js", delete=False) as tf:
             tf.write(harness)
             tmp = tf.name
         try:
-            res = subprocess.run([node, tmp], capture_output=True, text=True, timeout=30)
+            res = subprocess.run([node, tmp], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
         finally:
             os.unlink(tmp)
         self.assertEqual(res.returncode, 0, f"harness node falhou: {res.stderr}")
@@ -232,11 +232,11 @@ out.buttonAfterFirst = markSpreadButtonState(2);
 console.log(JSON.stringify(out));
 """ % (direction, fns, toggle, json.dumps(marks),
         ("out.unmark = mark(%d, %d);\nout.afterUnmark = pairs();" % unmark) if unmark else "out.afterUnmark = pairs();")
-        with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as tf:
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".js", delete=False) as tf:
             tf.write(harness)
             tmp = tf.name
         try:
-            res = subprocess.run([node, tmp], capture_output=True, text=True, timeout=30)
+            res = subprocess.run([node, tmp], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
         finally:
             os.unlink(tmp)
         self.assertEqual(res.returncode, 0, f"harness node falhou: {res.stderr}")

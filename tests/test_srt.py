@@ -22,7 +22,7 @@ import transcribe  # noqa: E402
 
 def run_node(script):
     proc = subprocess.run(
-        ["node", "-e", script], cwd=ROOT, capture_output=True, text=True)
+        ["node", "-e", script], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if proc.returncode != 0:
         raise AssertionError(proc.stderr)
     return json.loads(proc.stdout)
@@ -151,7 +151,7 @@ class TestSrtWiring(unittest.TestCase):
         self.assertIn("não foi tocado", doc)
         server = (ROOT / "studio_server.py").read_text(encoding="utf-8")
         self.assertIn("/api/video/transcribe", server)
-        self.assertEqual((ROOT / "VERSION").read_text().strip(), "1.12.10")
+        self.assertEqual((ROOT / "VERSION").read_text(encoding="utf-8").strip(), "1.12.10")
 
 
 class TestTranscribeEndpoint(unittest.TestCase):

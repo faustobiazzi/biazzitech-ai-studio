@@ -59,7 +59,7 @@ class MeshToolsTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         env = dict(os.environ, BT_MESH_JS=os.path.join(ROOT, "ui", "mesh_tools.js"))
-        res = subprocess.run(["node", "-e", SCRIPT], capture_output=True, text=True, timeout=120, env=env)
+        res = subprocess.run(["node", "-e", SCRIPT], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120, env=env)
         if res.returncode != 0:
             raise AssertionError(res.stderr)
         cls.r = json.loads(res.stdout.strip().splitlines()[-1])

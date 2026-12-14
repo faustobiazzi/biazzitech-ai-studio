@@ -322,7 +322,7 @@ def _run_node():
     node = shutil.which("node")
     if not node:
         raise unittest.SkipTest("node não disponível")
-    with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as tf:
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".js", delete=False) as tf:
         tf.write(HARNESS)
         tmp = tf.name
     try:
@@ -330,7 +330,7 @@ def _run_node():
             [node, tmp, os.path.join(ROOT, "ui", "video_rig2d.js"),
              os.path.join(ROOT, "ui", "lizandra_png.js"),
              os.path.join(ROOT, "ui", "vtuber_mask.js")],
-            capture_output=True, text=True, timeout=60,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
         )
     finally:
         os.unlink(tmp)
