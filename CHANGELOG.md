@@ -3,6 +3,9 @@
 <!-- changelog-publico-resumido -->
 > Versao resumida: inclusoes de recursos e correcoes de usabilidade e desempenho.
 
+## v1.12.11 — 2026-12-14
+- **Acessibilidade P0 (teclado/leitor de tela)**
+
 ## v1.12.10 — 2026-12-13
 - **Seletor de cor com estilos alternáveis**
 - **Persistência do estilo e das cores personalizadas**

@@ -617,6 +617,7 @@ def sanitize_color_prefs(req):
 
 UI_FILES = {"studio.css": "text/css; charset=utf-8", "studio.js": "application/javascript; charset=utf-8",
             "color_picker.js": "application/javascript; charset=utf-8",
+            "a11y_focus.js": "application/javascript; charset=utf-8",
             "guide_3d_models.js": "application/javascript; charset=utf-8",
             "models/bust_anatomical.js": "application/javascript; charset=utf-8",
             "models/bust_lowpoly.js": "application/javascript; charset=utf-8",

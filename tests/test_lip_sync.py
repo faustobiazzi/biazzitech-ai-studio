@@ -131,9 +131,9 @@ class LipSyncWiringTest(unittest.TestCase):
         self.assertIn("Sem camada VTuber", video)
         self.assertIn("Sem áudio na timeline", video)
         self.assertNotIn("sem lip-sync automático", html)
-        self.assertEqual(_load("VERSION").strip(), "1.12.10")
+        self.assertEqual(_load("VERSION").strip(), "1.12.11")
         self.assertIn("## v1.12.6", _load("CHANGELOG.md"))
-        self.assertIn("v1.12.10 (Atual)", html)
+        self.assertIn("v1.12.11 (Atual)", html)
         self.assertIn("amplitude", _load("docs/release_notes/v1.12.6.md"))
 
 

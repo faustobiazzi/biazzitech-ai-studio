@@ -30,7 +30,7 @@ class TestTimelineLayerContextMenu(unittest.TestCase):
         self.assertIn("nm.ondblclick = e => { e.stopPropagation(); startRenameLayer(l, nm); };", self.js)
 
     def test_keyboard_menu(self):
-        self.assertIn("lbl.tabIndex = 0", self.js)
+        self.assertIn("nm.tabIndex = i === vidState.activeLayer ? 0 : -1", self.js)
         self.assertIn("e.key === 'ContextMenu'", self.js)
         self.assertIn("e.shiftKey && e.key === 'F10'", self.js)
         self.assertIn("m.setAttribute('role', 'menu')", self.js)

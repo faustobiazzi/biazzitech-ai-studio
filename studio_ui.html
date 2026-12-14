@@ -2210,7 +2210,8 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
         <h3 style="margin:0 0 10px 0;font-size:var(--fs-xl);color:var(--accent)">🗂 Datalog de Alterações (Majors &amp; Minors)</h3>
         <div style="display:flex;flex-direction:column;gap:8px;font-size:var(--fs-lg);line-height:1.5">
           <div>
-            <strong>v1.12.10 (Atual)</strong> — <b>Seletor de cor com estilos:</b> nas cores do Editor de Imagens, do Editor de Vídeo e da barra de ferramentas, dá para alternar entre <b>Gradiente</b>, <b>Roda</b> (color wheel), <b>Controles</b> RGB/HSV, <b>Amostras</b> e <b>Sistema</b> pelas abas do seletor (botão <b>◐</b> ao lado da Cor 1/Cor 2); a escolha fica salva nas preferências. As <b>cores personalizadas</b> também ficam nas preferências e gravadas no arquivo do projeto (<code>.btpic</code>/<code>.btvideo</code>), voltando ao reabrir.<br>
+            <strong>v1.12.11 (Atual)</strong> — <b>Acessibilidade P0:</b> camadas de imagem, frames/células/clips da timeline e assets de vídeo selecionáveis por teclado (setas/Home/End, nome e estado p/ leitor de tela; Alt+setas move clipe) e foco preservado após rerender da árvore/camadas/timeline/assets.<br>
+            <strong>v1.12.10</strong> — <b>Seletor de cor com estilos:</b> nas cores do Editor de Imagens, do Editor de Vídeo e da barra de ferramentas, dá para alternar entre <b>Gradiente</b>, <b>Roda</b> (color wheel), <b>Controles</b> RGB/HSV, <b>Amostras</b> e <b>Sistema</b> pelas abas do seletor (botão <b>◐</b> ao lado da Cor 1/Cor 2); a escolha fica salva nas preferências. As <b>cores personalizadas</b> também ficam nas preferências e gravadas no arquivo do projeto (<code>.btpic</code>/<code>.btvideo</code>), voltando ao reabrir.<br>
             <strong>v1.12.9</strong> — <b>FreeAI opcional:</b> novo provedor gratuito no rodízio (atrás de Gemini/Groq/OpenRouter), chave sua em <code>FREEAI_API_KEY</code>, modelo padrão <code>auto/coding:free</code>. Roteia para tiers gratuitos de vários provedores; privacidade pode variar pelo provedor roteado.<br>
             <strong>v1.12.8</strong> — <b>Pillow opcional (só completa):</b> na exportação de spritesheet, <b>Normalizar célula 256 (Pillow)</b> separa cada frame pela caixa alfa, tira franja magenta e escala para a célula. A variante lite não leva Pillow e exporta a folha como está.<br>
             <strong>v1.12.7</strong> — <b>Gerar SRT:</b> no Editor de Vídeo, <b>📝 Gerar SRT</b> transcreve o áudio da timeline (Whisper local opcional ou provedor já configurado, com aviso de privacidade e bloqueio com IA desabilitada), desloca os tempos pelos clipes e baixa o <code>.srt</code> — gere só ao final das edições. Sem reconhecedor, usa camadas de texto. <b>Abrir .SRT</b>/<b>Salvar como SRT</b> no Editor de Texto com validação de sintaxe.<br>
@@ -3415,6 +3416,7 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
 <script src="/ui/fonts.js"></script>
 <script src="/ui/text_art.js"></script>
 <script src="/ui/color_picker.js"></script>
+<script src="/ui/a11y_focus.js"></script>
 <script src="/ui/pixel_editor.js"></script>
 <script src="/ui/spritesheet_studio.js"></script>
 <script src="/ui/lore_studio.js"></script>

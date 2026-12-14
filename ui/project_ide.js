@@ -273,6 +273,7 @@
   window.projRenderTree = function () {
     const box = $('proj-exp-tree');
     if (!box) return;
+    const _fk = window.btA11yCaptureFocus ? btA11yCaptureFocus(box) : null;
     if (!projState.activeUid || !projState.tree) {
       box.innerHTML = `
         <div class="ref-name" style="padding:10px">
@@ -289,13 +290,13 @@
       if (q && !files.length) continue;
       html += `
         <div class="proj-scope">
-          <div class="proj-scope-head" onclick="this.parentElement.classList.toggle('collapsed')">
+          <button type="button" class="proj-scope-head" aria-expanded="true" data-a11y-focus-key="tree-scope-${esc(sc.title)}" aria-label="Pasta ${esc(sc.title)}, ${files.length} arquivo(s)" onclick="const c=this.parentElement.classList.toggle('collapsed');this.setAttribute('aria-expanded',String(!c))">
             <span>📂 ${esc(sc.title)}</span>
             <span class="proj-file-ext">${files.length}</span>
-          </div>
+          </button>
           <div class="proj-scope-files">
             ${files.length ? files.map(f => `
-              <button class="proj-file${f.path === projState.activeFilePath ? ' active' : ''}" data-path="${esc(f.path)}" title="${esc(f.path)}" onclick="projOpenFile(this.dataset.path)">
+              <button class="proj-file${f.path === projState.activeFilePath ? ' active' : ''}" data-path="${esc(f.path)}" title="${esc(f.path)}" aria-current="${f.path === projState.activeFilePath ? 'true' : 'false'}" aria-label="Abrir ${esc(f.name)}" data-a11y-focus-key="tree-file-${esc(f.path)}" onclick="projOpenFile(this.dataset.path)">
                 <span>${fileIcon(f.ext)}</span>
                 <span class="proj-file-name">${esc(f.name)}</span>
                 <span class="proj-file-ext">${esc((f.ext || '').replace('.', ''))}</span>
@@ -305,6 +306,19 @@
     }
     if (!html) html = '<div class="ref-name" style="padding:10px">Nenhum arquivo encontrado para o filtro.</div>';
     box.innerHTML = html;
+    box.setAttribute('role', 'tree');
+    box.setAttribute('aria-label', 'Arquivos do projeto. Setas navegam; Enter abre.');
+    const filesEls = Array.from(box.querySelectorAll('.proj-file'));
+    filesEls.forEach((el, idx) => {
+      el.onkeydown = e => {
+        const nxt = window.btA11yNextIndex ? btA11yNextIndex(e.key, idx, filesEls.length, true) : -1;
+        if (nxt >= 0 && (e.key.startsWith('Arrow') || e.key === 'Home' || e.key === 'End')) {
+          e.preventDefault();
+          filesEls[nxt].focus({ preventScroll: true });
+        }
+      };
+    });
+    if (window.btA11yRestoreFocus) btA11yRestoreFocus(box, _fk, '.proj-file.active, .proj-file');
   };
 
   window.projOpenFile = async function (filePath) {

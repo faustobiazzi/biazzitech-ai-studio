@@ -1621,6 +1621,12 @@
     const ruler = $('vid-tl-ruler');
     const rowsEl = $('vid-tl-rows');
     if (!ruler || !rowsEl) return;
+    const _fkRuler = window.btA11yCaptureFocus ? btA11yCaptureFocus(ruler) : null;
+    const _fkRows = window.btA11yCaptureFocus ? btA11yCaptureFocus(rowsEl) : null;
+    ruler.setAttribute('role', 'listbox');
+    ruler.setAttribute('aria-label', 'Frames. Setas movem o frame atual.');
+    rowsEl.setAttribute('role', 'grid');
+    rowsEl.setAttribute('aria-label', 'Timeline. Setas selecionam camada e frame; Shift mais setas estende a seleção.');
     if (!_tlLabelResizeInit) {
       _tlLabelResizeInit = true;
       try { applyLabelWidth(localStorage.getItem('bt_vid_label_w') || 176, false); } catch (e) {}
@@ -1640,7 +1646,7 @@
       const cur = f === vidState.curFrame ? ' cur' : '';
       const inSel = (hasMulti && f >= sel.minF && f <= sel.maxF) ? ' sel-range' : '';
       const lbl = (f === 1 || f % 5 === 0) ? String(f) : '·';
-      rHtml += `<div class="vid-tl-tick${cur}${inSel}" data-frame="${f}">${lbl}</div>`;
+      rHtml += `<div class="vid-tl-tick${cur}${inSel}" data-frame="${f}" role="option" aria-selected="${f === vidState.curFrame}" aria-label="Frame ${f} de ${vidState.totalFrames}" tabindex="${f === vidState.curFrame ? 0 : -1}" data-a11y-focus-key="tl-tick-${f}">${lbl}</div>`;
     }
     ruler.innerHTML = rHtml;
     ruler.querySelectorAll('.vid-tl-tick').forEach(tk => {
@@ -1654,6 +1660,18 @@
         }
         window.vidGoFrame(f, true);
       };
+      tk.onkeydown = e => {
+        const nxt = window.btA11yNextIndex ? btA11yNextIndex(e.key, f - 1, vidState.totalFrames, false) : -1;
+        if (nxt >= 0 && (e.key.startsWith('Arrow') || e.key === 'Home' || e.key === 'End')) {
+          e.preventDefault();
+          const nf = nxt + 1;
+          vidState.frameSel = e.shiftKey
+            ? { layerIdx: vidState.activeLayer, start: (vidState.frameSel && vidState.frameSel.layerIdx === vidState.activeLayer) ? vidState.frameSel.start : f, end: nf }
+            : { layerIdx: vidState.activeLayer, start: nf, end: nf };
+          if (window.btA11yPendFocus) btA11yPendFocus(ruler, 'tl-tick-' + nf);
+          window.vidGoFrame(nf, true);
+        } else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); tk.onclick(e); }
+      };
     });
     updateFrameSelButtons();
 
@@ -1665,24 +1683,46 @@
       row.className = 'vid-tl-row' + (i === vidState.activeLayer ? ' active' : '') + (l.locked ? ' locked' : '');
       const lbl = document.createElement('div');
       lbl.className = 'vid-tl-label';
-      lbl.tabIndex = 0;
-      lbl.setAttribute('aria-label', `Camada ${l.name}. Menu de contexto: Shift+F10`);
       lbl.onclick = () => { vidState.activeLayer = i; renderTimeline(); syncKfPropsInputs(); };
-      lbl.onkeydown = e => {
-        if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
-          e.preventDefault();
-          const r = lbl.getBoundingClientRect();
-          showVidCtxMenu(r.left, r.bottom, vidLayerContextItems(l, i, nm, del), lbl);
-        }
-      };
       const eye = document.createElement('button');
       eye.className = 'ed-layer-btn';
       eye.textContent = l.visible ? '👁' : '🚫';
+      eye.title = 'Mostrar/ocultar camada';
+      eye.setAttribute('aria-label', (l.visible ? 'Ocultar' : 'Mostrar') + ' camada ' + l.name);
+      eye.setAttribute('aria-pressed', String(!!l.visible));
+      eye.dataset.a11yFocusKey = 'tl-eye-' + i;
       eye.onclick = e => { e.stopPropagation(); l.visible = !l.visible; renderTimeline(); renderStage(); };
       const lockChk = makeLockCheckbox(l);
       const nm = document.createElement('span');
       nm.style.cssText = 'flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
       nm.textContent = (l.textData ? (l.textData.kind === 'wordart' ? '💥 ' : '🅣 ') : '') + l.name;
+      nm.className = 'vid-tl-layer-name';
+      nm.dataset.a11yFocusKey = 'tl-layer-' + i;
+      nm.setAttribute('role', 'option');
+      nm.setAttribute('aria-selected', String(i === vidState.activeLayer));
+      nm.setAttribute('aria-label', 'Camada ' + l.name + (l.locked ? ', bloqueada' : '') + (l.visible ? ', visível' : ', oculta') + '. Menu de contexto: Shift+F10');
+      nm.tabIndex = i === vidState.activeLayer ? 0 : -1;
+      nm.onkeydown = e => {
+        if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+          e.preventDefault();
+          const r = nm.getBoundingClientRect();
+          showVidCtxMenu(r.left, r.bottom, vidLayerContextItems(l, i, nm, del), nm);
+          return;
+        }
+        // Lista visual é de cima p/ baixo: ArrowDown = camada de baixo (i-1).
+        const visual = vidState.layers.map((_, j) => vidState.layers.length - 1 - j);
+        const pos = visual.indexOf(i);
+        const nxt = window.btA11yNextIndex ? btA11yNextIndex(e.key, pos, visual.length, true) : -1;
+        if (nxt >= 0 && (e.key.startsWith('Arrow') || e.key === 'Home' || e.key === 'End')) {
+          e.preventDefault();
+          const ti = visual[nxt];
+          vidState.activeLayer = ti;
+          if (window.btA11yPendFocus) btA11yPendFocus(rowsEl, 'tl-layer-' + ti);
+          renderTimeline(); syncKfPropsInputs();
+        } else if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault(); vidState.activeLayer = i; renderTimeline(); syncKfPropsInputs();
+        }
+      };
       nm.title = l.locked ? l.name : 'Duplo clique para renomear a camada';
       nm.ondblclick = e => { e.stopPropagation(); startRenameLayer(l, nm); };
       const moveLayer = dir => {
@@ -1699,18 +1739,21 @@
       const upBtn = document.createElement('button');
       upBtn.className = 'ed-layer-btn';
       upBtn.textContent = '↑';
-      upBtn.title = 'Subir camada';
+      upBtn.title = 'Subir camada'; upBtn.setAttribute('aria-label', 'Subir camada ' + l.name); upBtn.dataset.a11yFocusKey = 'tl-up-' + i;
       upBtn.disabled = !!l.isGuide3D || i >= vidState.layers.length - 1;
       upBtn.onclick = e => { e.stopPropagation(); moveLayer(1); };
       const dnBtn = document.createElement('button');
       dnBtn.className = 'ed-layer-btn';
       dnBtn.textContent = '↓';
-      dnBtn.title = 'Descer camada';
+      dnBtn.title = 'Descer camada'; dnBtn.setAttribute('aria-label', 'Descer camada ' + l.name); dnBtn.dataset.a11yFocusKey = 'tl-down-' + i;
       dnBtn.disabled = !!l.isGuide3D || i <= 0 || !!(vidState.layers[i - 1] && vidState.layers[i - 1].isGuide3D);
       dnBtn.onclick = e => { e.stopPropagation(); moveLayer(-1); };
       const del = document.createElement('button');
       del.className = 'ed-layer-btn';
       del.textContent = '✕';
+      del.title = 'Excluir camada';
+      del.setAttribute('aria-label', 'Excluir camada ' + l.name);
+      del.dataset.a11yFocusKey = 'tl-del-' + i;
       del.disabled = !!l.locked;
       del.onclick = e => {
         e.stopPropagation();
@@ -1739,6 +1782,39 @@
         c.className = cls;
         c.dataset.layerIdx = String(i);
         c.dataset.frame = String(f);
+        c.dataset.a11yFocusKey = 'tl-cell-' + i + '-' + f;
+        c.setAttribute('role', 'gridcell');
+        c.setAttribute('aria-selected', String(i === vidState.activeLayer && f >= sel.minF && f <= sel.maxF));
+        c.setAttribute('aria-label', 'Camada ' + l.name + ', frame ' + f + ' de ' + vidState.totalFrames +
+          (rs ? (rs.isKf ? ', keyframe' : (rs.isTween ? ', interpolação' : ', quadro mantido')) : ', vazio') +
+          (f === vidState.curFrame ? ', frame atual' : ''));
+        c.tabIndex = (i === vidState.activeLayer && f === vidState.curFrame) ? 0 : -1;
+        c.onkeydown = e => {
+          let ti = i, tf = f;
+          if (e.key === 'ArrowRight') tf = Math.min(vidState.totalFrames, f + 1);
+          else if (e.key === 'ArrowLeft') tf = Math.max(1, f - 1);
+          else if (e.key === 'ArrowDown') ti = Math.max(0, i - 1);
+          else if (e.key === 'ArrowUp') ti = Math.min(vidState.layers.length - 1, i + 1);
+          else if (e.key === 'Home') tf = 1;
+          else if (e.key === 'End') tf = vidState.totalFrames;
+          else if (e.key === 'PageDown') tf = Math.min(vidState.totalFrames, f + 10);
+          else if (e.key === 'PageUp') tf = Math.max(1, f - 10);
+          else if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            vidState.activeLayer = i;
+            vidState.frameSel = { layerIdx: i, start: f, end: f };
+            window.vidGoFrame(f, true);
+            return;
+          } else return;
+          e.preventDefault();
+          vidState.activeLayer = ti;
+          vidState.frameSel = e.shiftKey
+            ? { layerIdx: ti, start: (vidState.frameSel && vidState.frameSel.layerIdx === ti) ? vidState.frameSel.start : f, end: tf }
+            : { layerIdx: ti, start: tf, end: tf };
+          if (window.btA11yPendFocus) btA11yPendFocus(rowsEl, 'tl-cell-' + ti + '-' + tf);
+          window.vidGoFrame(tf, true);
+          syncKfPropsInputs();
+        };
         c.textContent = rs ? (rs.isKf ? '●' : (rs.isTween ? '→' : '')) : '';
         c.onpointerdown = e => {
           if (e.button !== 0) return;
@@ -1870,6 +1946,8 @@
 
       const lane = document.createElement('div');
       lane.className = 'vid-track-lane';
+      lane.setAttribute('role', 'listbox');
+      lane.setAttribute('aria-label', 'Clipes de vídeo de ' + vt.name);
       lane.style.width = (vidState.totalFrames * fPx) + 'px';
       lane.onclick = e => {
         const rect = lane.getBoundingClientRect();
@@ -1886,6 +1964,11 @@
         cEl.style.width = Math.max(14, durF * fPx) + 'px';
         const trTag = (clip.transitionIn && clip.transitionIn !== 'none') || (clip.transitionOut && clip.transitionOut !== 'none') ? ' ✨' : '';
         cEl.innerHTML = `<span class="vid-clip-title">${vt.name}${trTag}</span>`;
+        cEl.dataset.a11yFocusKey = 'tl-clip-video-' + vt.id + '-' + clip.id;
+        cEl.setAttribute('role', 'option');
+        cEl.setAttribute('aria-selected', String(!!isSel));
+        cEl.setAttribute('aria-label', 'Clipe de vídeo ' + vt.name + ', frame ' + clip.startFrame + ' a ' + (clip.startFrame + durF - 1) + '. Setas selecionam; Alt mais setas move o clipe.');
+        cEl.tabIndex = isSel ? 0 : -1;
         attachClipInteractions(cEl, 'video', vt, clip);
         lane.appendChild(cEl);
       });
@@ -1904,6 +1987,10 @@
       const muteBtn = document.createElement('button');
       muteBtn.className = 'ed-layer-btn';
       muteBtn.textContent = tr.muted ? '🔇' : '🔊';
+      muteBtn.title = tr.muted ? 'Ativar áudio' : 'Mutar áudio';
+      muteBtn.setAttribute('aria-label', (tr.muted ? 'Ativar' : 'Mutar') + ' trilha ' + tr.name);
+      muteBtn.setAttribute('aria-pressed', String(!!tr.muted));
+      muteBtn.dataset.a11yFocusKey = 'tl-mute-' + tr.id;
       muteBtn.onclick = e => { e.stopPropagation(); tr.muted = !tr.muted; renderTimeline(); };
 
       const lockChk = makeLockCheckbox(tr);
@@ -1941,6 +2028,9 @@
       const del = document.createElement('button');
       del.className = 'ed-layer-btn';
       del.textContent = '✕';
+      del.title = 'Excluir trilha de áudio';
+      del.setAttribute('aria-label', 'Excluir trilha de áudio ' + tr.name);
+      del.dataset.a11yFocusKey = 'tl-del-audio-' + tr.id;
       del.disabled = !!tr.locked;
       del.onclick = e => {
         e.stopPropagation();
@@ -1959,6 +2049,8 @@
 
       const lane = document.createElement('div');
       lane.className = 'vid-track-lane';
+      lane.setAttribute('role', 'listbox');
+      lane.setAttribute('aria-label', 'Clipes de áudio de ' + tr.name);
       lane.style.width = (vidState.totalFrames * fPx) + 'px';
       lane.onclick = e => {
         const rect = lane.getBoundingClientRect();
@@ -1981,6 +2073,11 @@
         waveCv.style.cssText = 'display:block;width:100%;height:100%;pointer-events:none';
         drawClipWaveform(waveCv, tr, clip);
         cEl.appendChild(waveCv);
+        cEl.dataset.a11yFocusKey = 'tl-clip-audio-' + tr.id + '-' + clip.id;
+        cEl.setAttribute('role', 'option');
+        cEl.setAttribute('aria-selected', String(!!isSel));
+        cEl.setAttribute('aria-label', 'Clipe de áudio ' + tr.name + ', frame ' + clip.startFrame + ' a ' + (clip.startFrame + durF - 1) + '. Setas selecionam; Alt mais setas move o clipe.');
+        cEl.tabIndex = isSel ? 0 : -1;
         attachClipInteractions(cEl, 'audio', tr, clip);
         lane.appendChild(cEl);
       });
@@ -1988,6 +2085,14 @@
       row.append(lbl, lane);
       rowsEl.appendChild(row);
     });
+    if (!rowsEl.querySelector('.vid-clip[tabindex="0"]')) {
+      const firstClip = rowsEl.querySelector('.vid-clip');
+      if (firstClip) firstClip.tabIndex = 0;
+    }
+    if (window.btA11yRestoreFocus) {
+      btA11yRestoreFocus(ruler, _fkRuler, '.vid-tl-tick[aria-selected="true"]');
+      btA11yRestoreFocus(rowsEl, _fkRows, '.vid-tl-cell[tabindex="0"]');
+    }
   }
 
   function findSiblingTrack(kind, track) {
@@ -2019,6 +2124,44 @@
   }
 
   function attachClipInteractions(el, kind, track, clip) {
+    el.onkeydown = e => {
+      const selectThis = () => {
+        vidState.selectedClip = { kind, trackId: track.id, clipId: clip.id };
+        syncClipPropsBar();
+      };
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); selectThis(); renderTimeline(); return; }
+      if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+        e.preventDefault(); selectThis();
+        const r = el.getBoundingClientRect();
+        el.oncontextmenu({ preventDefault() {}, stopPropagation() {}, clientX: r.left, clientY: r.bottom });
+        return;
+      }
+      if (!e.key.startsWith('Arrow') && e.key !== 'Home' && e.key !== 'End') return;
+      e.preventDefault();
+      if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+        if (isTrackLocked(track)) return;
+        const delta = e.key === 'ArrowRight' ? 1 : -1;
+        const sibTrack = findSiblingTrack(kind, track);
+        const sibClip = (sibTrack && !sibTrack.locked) ? findMatchingSiblingClip(sibTrack, clip) : null;
+        clip.startFrame = Math.max(1, clip.startFrame + delta);
+        if (sibClip) sibClip.startFrame = Math.max(1, sibClip.startFrame + delta);
+        if (kind === 'audio') track.startFrame = (track.clips[0] && track.clips[0].startFrame) || 1;
+        selectThis();
+        const rowsEl = $('vid-tl-rows');
+        if (rowsEl && window.btA11yPendFocus) btA11yPendFocus(rowsEl, el.dataset.a11yFocusKey);
+        renderTimeline(); renderStage(); syncClipPropsBar();
+        return;
+      }
+      const lane = el.parentElement;
+      const clipsEls = lane ? Array.from(lane.querySelectorAll('.vid-clip')) : [el];
+      const idx = clipsEls.indexOf(el);
+      const vertical = e.key === 'ArrowUp' || e.key === 'ArrowDown';
+      const nxt = window.btA11yNextIndex ? btA11yNextIndex(e.key, idx, clipsEls.length, vertical) : -1;
+      if (nxt < 0) return;
+      const target = clipsEls[nxt];
+      target.focus({ preventScroll: true });
+      target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    };
     el.oncontextmenu = e => {
       e.preventDefault();
       e.stopPropagation();
@@ -3185,6 +3328,9 @@
   function renderAssetsList() {
     const box = $('vid-assets-list');
     if (!box) return;
+    const _fk = window.btA11yCaptureFocus ? btA11yCaptureFocus(box) : null;
+    box.setAttribute('role', 'listbox');
+    box.setAttribute('aria-label', 'Assets do projeto. Setas navegam; Enter usa o asset.');
     if (!vidState.assets.length) {
       box.innerHTML = '<div class="ref-name" style="padding:6px;font-size:11px">Sem assets ainda. Adicione imagens, vídeos (.mp4/.avi/.wmv) ou .SWF para reutilizar na timeline.</div>';
       return;
@@ -3219,17 +3365,36 @@
         card.appendChild(badge);
       } else {
         const im = document.createElement('img');
-        im.src = a.data_url;
+        im.src = a.data_url; im.alt = '';
         card.appendChild(im);
       }
       const sp = document.createElement('span');
       sp.style.cssText = 'flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
       sp.textContent = (a.btpicData ? '🗂 ' : '') + a.name;
+      sp.dataset.a11yFocusKey = 'asset-main-' + a.id;
+      sp.setAttribute('role', 'option');
+      sp.setAttribute('aria-selected', 'false');
+      sp.setAttribute('aria-label', 'Asset ' + a.name + (isVid ? ', vídeo' : (a.btpicData ? ', projeto de imagem' : ', imagem')) + '. Enter: ' + card.title);
+      sp.tabIndex = idx === 0 ? 0 : -1;
+      sp.onkeydown = e => {
+        const items = Array.from(box.querySelectorAll('[data-a11y-focus-key^="asset-main-"]'));
+        const pos = items.indexOf(sp);
+        const nxt = window.btA11yNextIndex ? btA11yNextIndex(e.key, pos, items.length, true) : -1;
+        if (nxt >= 0 && (e.key.startsWith('Arrow') || e.key === 'Home' || e.key === 'End')) {
+          e.preventDefault();
+          items.forEach((el, j) => { el.tabIndex = j === nxt ? 0 : -1; el.setAttribute('aria-selected', String(j === nxt)); });
+          items[nxt].focus({ preventScroll: true });
+        } else if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault(); card.onclick();
+        }
+      };
       if (a.btpicData) {
         const rigBtn = document.createElement('button');
         rigBtn.className = 'ed-layer-btn';
         rigBtn.textContent = '🦴';
         rigBtn.title = rigLayerIdx >= 0 ? 'Editar Rig 2D e componentes deste .btpic' : 'Implementar Rig 2D a partir das camadas deste .btpic';
+        rigBtn.setAttribute('aria-label', rigBtn.title + ': ' + a.name);
+        rigBtn.dataset.a11yFocusKey = 'asset-rig-' + a.id;
         rigBtn.onclick = e => {
           e.stopPropagation();
           if (rigLayerIdx >= 0) { vidState.activeLayer = rigLayerIdx; renderLayersList(); }
@@ -3241,6 +3406,8 @@
       del.className = 'ed-layer-btn';
       del.textContent = '✕';
       del.title = 'Excluir asset e remover automaticamente da canvas e timeline';
+      del.setAttribute('aria-label', 'Excluir asset ' + a.name);
+      del.dataset.a11yFocusKey = 'asset-del-' + a.id;
       del.onclick = e => {
         e.stopPropagation();
         removeAssetAndUsages(idx);
@@ -3248,6 +3415,7 @@
       card.append(sp, del);
       box.appendChild(card);
     });
+    if (window.btA11yRestoreFocus) btA11yRestoreFocus(box, _fk, '[data-a11y-focus-key^="asset-main-"]');
   }
 
   function removeAssetAndUsages(idx) {

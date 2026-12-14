@@ -3393,6 +3393,9 @@
   function renderLayersList() {
     const list = $('ed-layers-list');
     if (!list) return;
+    const _fk = window.btA11yCaptureFocus ? btA11yCaptureFocus(list) : null;
+    list.setAttribute('role', 'listbox');
+    list.setAttribute('aria-label', 'Camadas. Setas selecionam a camada.');
     list.innerHTML = '';
     for (let i = state.layers.length - 1; i >= 0; i--) {
       const l = state.layers[i];
@@ -3413,7 +3416,7 @@
         const colBtn = document.createElement('button');
         colBtn.className = 'ed-layer-btn';
         colBtn.textContent = l.collapsed ? '▸' : '▾';
-        colBtn.title = 'Expandir/recolher pasta';
+        colBtn.title = 'Expandir/recolher pasta'; colBtn.setAttribute('aria-label', (l.collapsed ? 'Expandir' : 'Recolher') + ' pasta ' + l.name); colBtn.setAttribute('aria-expanded', String(!l.collapsed)); colBtn.dataset.a11yFocusKey = 'layer-col-' + (l.id || i);
         colBtn.onclick = e => { e.stopPropagation(); l.collapsed = !l.collapsed; renderLayersList(); };
         row.appendChild(colBtn);
       }
@@ -3421,11 +3424,35 @@
       const eye = document.createElement('button');
       eye.className = 'ed-layer-btn';
       eye.textContent = l.visible ? '👁' : '🚫';
-      eye.title = 'Mostrar/ocultar camada';
+      eye.title = 'Mostrar/ocultar camada'; eye.setAttribute('aria-label', (l.visible ? 'Ocultar' : 'Mostrar') + ' camada ' + l.name); eye.setAttribute('aria-pressed', String(!!l.visible)); eye.dataset.a11yFocusKey = 'layer-eye-' + (l.id || i);
       eye.onclick = e => { e.stopPropagation(); l.visible = !l.visible; renderLayersList(); renderAll(); };
 
       const name = document.createElement('span');
       name.className = 'ed-layer-name';
+      name.dataset.a11yFocusKey = 'layer-main-' + (l.id || i);
+      name.setAttribute('role', 'option');
+      name.setAttribute('aria-selected', String(i === state.activeLayer));
+      name.setAttribute('aria-label', 'Camada ' + l.name + (l.isGroup ? ', pasta' : '') + (l.visible ? ', visível' : ', oculta') + ', opacidade ' + Math.round(l.opacity * 100) + '%');
+      name.tabIndex = i === state.activeLayer ? 0 : -1;
+      name.onkeydown = e => {
+        const visibleIdx = [];
+        for (let j = state.layers.length - 1; j >= 0; j--) {
+          const g = findGroup(state.layers[j].groupId);
+          if (!g || !g.collapsed) visibleIdx.push(j);
+        }
+        const pos = visibleIdx.indexOf(i);
+        const nxt = window.btA11yNextIndex ? btA11yNextIndex(e.key, pos, visibleIdx.length, true) : -1;
+        if (nxt >= 0 && (e.key.startsWith('Arrow') || e.key === 'Home' || e.key === 'End')) {
+          e.preventDefault();
+          const ti = visibleIdx[nxt], tl = state.layers[ti];
+          if (!tl.isGuide3D) state.lastNormalLayer = ti;
+          state.activeLayer = ti;
+          if (window.btA11yPendFocus) btA11yPendFocus(list, 'layer-main-' + (tl.id || ti));
+          renderLayersList(); renderAll();
+        } else if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault(); row.onclick();
+        }
+      };
       name.textContent = (l.isRef ? '📌 ' : '') + (l.isGroup ? '📁 ' : '') + (l.textData ? (l.textData.kind === 'wordart' ? '💥 ' : '🅣 ') : '') + l.name;
       if (l.textData) name.title = 'Camada de texto editável — duplo clique para editar o texto';
       if (l.isRef) row.style.borderStyle = 'dashed';
@@ -3484,6 +3511,11 @@
         list.appendChild(sub);
       }
     }
+    if (!list.querySelector('.ed-layer-name[tabindex="0"]')) {
+      const first = list.querySelector('.ed-layer-name');
+      if (first) first.tabIndex = 0;
+    }
+    if (window.btA11yRestoreFocus) btA11yRestoreFocus(list, _fk, '.ed-layer-name[aria-selected="true"]');
     renderLayerActions();
     renderPagesStrip();
     const cur = curLayer();
