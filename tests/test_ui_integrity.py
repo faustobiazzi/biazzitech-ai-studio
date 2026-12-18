@@ -129,7 +129,7 @@ class TestPaperPresetsAndBtpicV2(unittest.TestCase):
         px = self._read("ui/pixel_editor.js")
         self.assertIn("function flattenToCanvas(opts)", px)
         self.assertIn("includeMarks", px)
-        self.assertIn("if (rp.isRef) return", px)
+        self.assertIn("if (rp.isRef && !(opts && opts.previewRaster", px)
         self.assertIn("kind === 'bleed-marks'", px)
 
     def test_bleed_marks_layer(self):

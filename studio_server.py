@@ -49,6 +49,7 @@ import swf_importer
 import video_assets
 import lore_universe
 import thumb_preview
+import adult_marks
 import project_export
 
 _TOOLS_INSTALL_STATE = {"running": None, "last_msg": ""}
@@ -1282,6 +1283,44 @@ def _decode_psd_merged_png(psd_bytes: bytes):
     return psd_decode.decode_psd_png(psd_bytes)
 
 
+def _psd_layered_btpic(psd_bytes: bytes):
+    """PSD/PSB em camadas -> (btpic v1 dict, warnings) ou (None, warnings)
+    se não houver camadas legíveis (quem chama cai para o composite).
+    Cada camada vira PNG data_url no tamanho cheio do canvas (offset já
+    aplicado), no mesmo formato que o Editor de Imagens carrega."""
+    try:
+        doc = psd_decode.decode_psd_layers(psd_bytes)
+    except Exception as e:
+        return None, [f"Camadas do PSD ilegíveis ({e}); aberto mesclado."]
+    w, h = doc["width"], doc["height"]
+    layers = []
+    for i, lyr in enumerate(doc["layers"]):
+        item = {
+            "id": f"psd{i + 1}",
+            "name": lyr["name"],
+            "visible": bool(lyr["visible"]),
+            "opacity": lyr["opacity"],
+            "blend": lyr["blend"],
+            "isGroup": bool(lyr["is_group"]),
+            "groupId": (f"psd{lyr['group_index'] + 1}"
+                        if lyr.get("group_index") is not None else None),
+            "collapsed": bool(lyr["collapsed"]),
+            "textData": lyr.get("text_data"),
+            "psdText": lyr.get("psd_text"),
+            "data_url": "",
+        }
+        if not lyr["is_group"] and lyr.get("rgba") is not None:
+            png = psd_decode.encode_png_rgba(w, h, bytes(lyr["rgba"]))
+            item["data_url"] = ("data:image/png;base64,"
+                                + base64.b64encode(png).decode("ascii"))
+        layers.append(item)
+    active = max((i for i, l in enumerate(layers) if not l["isGroup"]),
+                 default=0)
+    btpic = {"format": "biazzitech-pic-v1", "w": w, "h": h,
+             "activeLayer": active, "layers": layers}
+    return btpic, doc["warnings"]
+
+
 def _image_dimensions(data: bytes):
     """Extrai (largura, altura) de PNG, JPEG, GIF ou WEBP usando só a biblioteca padrão."""
     if not data or len(data) < 16:
@@ -1717,6 +1756,20 @@ class StudioHandler(BaseHTTPRequestHandler):
 
     def _can_see_image(self, name) -> bool:
         return self._is_admin() or image_owner(name) == self._owner()
+
+    def _adult_read_keys(self):
+        # Marcacoes sao por usuario; admin tambem enxerga as do PC local
+        # (mesma regra das conversas), nunca as de outro usuario comum.
+        return self._owner_keys()
+
+    def _adult_write_keys(self):
+        me = self._owner()
+        # Admin pela rede e o dono do PC: espelha em "local" para a
+        # marcacao valer tambem abrindo o Studio no proprio PC.
+        return (me, "local") if self._is_admin() and me != "local" else (me,)
+
+    def _annotate_adult(self, items):
+        return adult_marks.annotate_items(self._adult_read_keys(), items)
 
     def _handle_conversation_chat(self, req):
         """Pergunta numa conversa guardada: grava, monta o contexto com a memória, responde e grava a resposta."""
@@ -2406,6 +2459,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                 owner=self._owner(), is_admin=self._is_admin(),
                 universe_id=(qs.get("universe_id") or [""])[0],
                 work_id=(qs.get("work_id") or [""])[0])
+            self._annotate_adult(res.get("images") or [])
             self._send_json(200, {"ok": True, **res})
             return
 
@@ -2433,6 +2487,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                 self._send_json(500, {"ok": False, "message": str(e)})
                 return
             out = {"ok": True, "kind": r["kind"], "name": r.get("name"),
+                   "adult_content": adult_marks.is_adult(self._adult_read_keys(), path),
                    "size": r.get("size"), "pages": r.get("pages"),
                    "dims": r.get("dims"), "note": r.get("note"),
                    "text": r.get("text")}
@@ -2701,6 +2756,7 @@ class StudioHandler(BaseHTTPRequestHandler):
             if not self._guard("imagens"):
                 return
             items = sync_output_images()
+            self._annotate_adult(items)
             admin, me = self._is_admin(), self._owner()
             if not admin:
                 items = [i for i in items if i.get("owner") == me]
@@ -3949,6 +4005,7 @@ class StudioHandler(BaseHTTPRequestHandler):
             b64 = req.get("data_b64") or ""
             try:
                 raw_psd = base64.b64decode(b64)
+                btpic, psd_warnings = None, []
                 if raw_psd.startswith(b"gimp xcf "):
                     png = thumb_preview.xcf_png(raw_psd)
                     if not png:
@@ -3966,8 +4023,13 @@ class StudioHandler(BaseHTTPRequestHandler):
                     w = h = 0
                 else:
                     w, h, png = _decode_psd_merged_png(raw_psd)
+                    btpic, psd_warnings = _psd_layered_btpic(raw_psd)
                 durl = "data:image/png;base64," + base64.b64encode(png).decode("ascii")
-                self._send_json(200, {"ok": True, "width": w, "height": h, "data_url": durl})
+                self._send_json(200, {"ok": True, "width": w, "height": h,
+                                      "data_url": durl,
+                                      "btpic": btpic,
+                                      "layered": bool(btpic),
+                                      "warnings": psd_warnings})
             except Exception as e:
                 self._send_json(400, {"ok": False, "message": str(e)})
             return
@@ -4486,6 +4548,8 @@ class StudioHandler(BaseHTTPRequestHandler):
                     res = lore_universe.search_universe(req.get("universe_id"), req.get("query") or "", owner=me, is_admin=adm)
                 elif act == "tree":
                     res = lore_universe.list_project_tree(req.get("universe_id"), owner=me, is_admin=adm)
+                    for _sc in res.get("scopes") or []:
+                        self._annotate_adult(_sc.get("files") or [])
                 elif act == "create_sample":
                     res = lore_universe.create_sample_project(owner=me)
                 elif act == "pick_folder":
@@ -4701,6 +4765,45 @@ class StudioHandler(BaseHTTPRequestHandler):
                 self._send_json(500, {"ok": False, "message": str(e)})
             return
 
+        if parsed_path == "/api/image/adult-mark":
+            # Marcacao manual de conteudo adulto (sem detector): guarda no
+            # registro do Studio por usuario; arquivo original intocado.
+            if not self._guard_any(["chat", "imagens"], check_origin=True):
+                return
+            req = self._read_json(body)
+            adult = req.get("adult")
+            if not isinstance(adult, bool):
+                self._send_json(400, {"ok": False, "message": "Informe adult=true/false."})
+                return
+            name = (req.get("file_name") or "").strip()
+            path = (req.get("path") or "").strip()
+            try:
+                if name:
+                    if not self._can_see_image(name):
+                        self._send_json(403, {"ok": False, "message": "Imagem de outro usuário."})
+                        return
+                    target = resolve_output_image(name)
+                elif path:
+                    if not self._can_access_server_files():
+                        self._send_json(403, {"ok": False, "message": "Arquivos do servidor só no PC local ou para administradores logados."})
+                        return
+                    target = os.path.abspath(os.path.expanduser(path))
+                else:
+                    target = None
+                if not target or not os.path.isfile(target):
+                    self._send_json(404, {"ok": False, "message": "Arquivo não encontrado."})
+                    return
+                ext = os.path.splitext(target)[1].lower()
+                if ext not in lore_universe.GALLERY_IMAGE_EXTS:
+                    self._send_json(400, {"ok": False, "message": "Marcação só para imagens."})
+                    return
+                rec = adult_marks.set_mark(self._adult_write_keys(), target, adult)
+                self._send_json(200, {"ok": True, "adult_content": rec["adult"],
+                                      "adult_source": rec["source"]})
+            except ValueError as e:
+                self._send_json(400, {"ok": False, "message": str(e)})
+            return
+
         if parsed_path == "/api/project/file-action":
             if not self._guard_any(["chat", "imagens"], check_origin=True):
                 return
@@ -4842,8 +4945,20 @@ class StudioHandler(BaseHTTPRequestHandler):
                 elif ext in (".psd", ".psb"):
                     w, h, png = _decode_psd_merged_png(raw)
                     b64 = base64.b64encode(png).decode("ascii")
-                    self._send_json(200, {"ok": True, "kind": "image", "width": w, "height": h,
-                                          "data_url": f"data:image/png;base64,{b64}", "path": path, "name": name})
+                    btpic, psd_warnings = _psd_layered_btpic(raw)
+                    if btpic:
+                        # camadas editáveis; data_url (composite) segue
+                        # junto p/ prévia/importar p/ galeria sem remontar
+                        self._send_json(200, {"ok": True, "kind": "btpic",
+                                              "btpic": btpic, "width": w, "height": h,
+                                              "data_url": f"data:image/png;base64,{b64}",
+                                              "warnings": psd_warnings,
+                                              "path": path, "name": name})
+                    else:
+                        self._send_json(200, {"ok": True, "kind": "image", "width": w, "height": h,
+                                              "data_url": f"data:image/png;base64,{b64}",
+                                              "warnings": psd_warnings,
+                                              "path": path, "name": name})
                 elif ext == ".bmp":
                     b64 = base64.b64encode(raw).decode("ascii")
                     self._send_json(200, {"ok": True, "kind": "image",

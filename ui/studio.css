@@ -1607,7 +1607,8 @@ body.light-mode .doc-ctx-item, body.light-mode .doc-ctx-title { color: #111827; 
 body.light-mode .doc-ctx-item:hover:not(:disabled) { background: rgba(0,0,0,0.06); }
 body.light-mode .doc-ctx-item:disabled { color: #9ca3af; }
 body.light-mode .doc-ctx-search { background: #f8fafc; border-color: #cbd5e1; color: #111827; }
-body.light-mode .doc-ctx-sep { background: #e5e7eb; }
+body.light-mode .doc-ctx-sep, body.light-mode .ed-page-ctx-sep { background: #e5e7eb; }
+body.light-mode .vid-ctx-sep { border-top-color: #e5e7eb; }
 
 /* Tabelas/imagens: menus e janelas de propriedades com prévia */
 .doc-ctx-swatches { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px 10px 6px; max-width: 230px; }
@@ -1951,3 +1952,12 @@ button:disabled, select:disabled, input:disabled, textarea:disabled { cursor: no
   border-radius: 50%; background: #fff; border: 2px solid #000; cursor: pointer; }
 .bt-cp-hue::-moz-range-thumb { width: 14px; height: 14px; border-radius: 50%;
   background: #fff; border: 2px solid #000; cursor: pointer; }
+
+/* Conteudo adulto (marcacao manual): blur so na previa, selo acessivel */
+.bt-adult-blurred { filter: blur(18px) saturate(0.65); transform: scale(1.1); }
+.img-card > img.bt-adult-blurred { overflow: hidden; }
+.bt-adult-reveal { position: absolute; z-index: 3; left: 50%; top: 42%; transform: translate(-50%, -50%); max-width: calc(100% - 16px); padding: 8px 10px; border-radius: 999px; border: 1px solid #fff; background: rgba(0,0,0,0.78); color: #fff; font-size: var(--fs-sm); font-weight: 700; line-height: 1.25; text-align: center; cursor: pointer; }
+.bt-adult-reveal.bt-adult-reveal-on { left: 6px; top: auto; bottom: 44px; transform: none; padding: 4px 8px; font-size: var(--fs-xs); font-weight: 600; }
+.bt-adult-reveal:hover, .bt-adult-reveal:focus-visible { background: #000; outline: 2px solid var(--accent); outline-offset: 2px; }
+.proj-hover-imgwrap { position: relative; display: block; overflow: hidden; border-radius: 4px; }
+.bt-adult-hover-badge { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); padding: 5px 9px; border-radius: 999px; border: 1px solid #fff; background: rgba(0,0,0,0.78); color: #fff; font-size: var(--fs-xs); font-weight: 700; white-space: nowrap; }

@@ -18,6 +18,22 @@
       .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
 
+  // Busca com curinga: "*.psd", "*.ps*", "*nome*", "nome*.ext" casam o
+  // texto inteiro (case-insensitive, resto escapado); sem "*" continua
+  // substring, como antes. Compartilhado com a Galeria (studio.js).
+  function btWildcardMatch(query, texts) {
+    const q = String(query || '').trim().toLowerCase();
+    if (!q) return true;
+    const list = (Array.isArray(texts) ? texts : [texts])
+      .map(t => String(t || '').toLowerCase());
+    if (!q.includes('*')) return list.some(t => t.includes(q));
+    const rx = new RegExp('^' + q.split('*')
+      .map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+      .join('.*') + '$');
+    return list.some(t => rx.test(t));
+  }
+  window.btWildcardMatch = btWildcardMatch;
+
   function fileIcon(ext) {
     if (ext === '.docx') return '📄';
     if (ext === '.pdf') return '📕';
@@ -366,9 +382,9 @@
     projSyncSortSelect();
     const mode = projTreeSort();
     const scopes = projState.tree.scopes || [];
-    const match = f => !q || f.name.toLowerCase().includes(q) || (f.rel || '').toLowerCase().includes(q);
+    const match = f => btWildcardMatch(q, [f.name, f.rel || '', f.path || '']);
     const fileBtn = (f, sc) => `
-              <button class="proj-file${f.path === projState.activeFilePath ? ' active' : ''}" data-path="${esc(f.path)}" data-work="${esc(sc.work_id || '')}" data-ext="${esc(f.ext || '')}" data-size="${f.size || 0}" data-mtime="${f.mtime || 0}" oncontextmenu="return projFileContextMenu(event,this)" ${['.png','.jpg','.jpeg','.webp','.gif','.btpic','.pdf'].includes(f.ext) ? '' : `title="${esc(f.path)}"`} aria-current="${f.path === projState.activeFilePath ? 'true' : 'false'}" aria-label="Abrir ${esc(f.name)}" data-a11y-focus-key="tree-file-${esc(f.path)}" onclick="projOpenFile(this.dataset.path)">
+              <button class="proj-file${f.path === projState.activeFilePath ? ' active' : ''}" data-path="${esc(f.path)}" data-work="${esc(sc.work_id || '')}" data-ext="${esc(f.ext || '')}" data-size="${f.size || 0}" data-mtime="${f.mtime || 0}" data-adult="${f.adult_content ? '1' : '0'}" oncontextmenu="return projFileContextMenu(event,this)" ${['.png','.jpg','.jpeg','.webp','.gif','.btpic','.pdf'].includes(f.ext) ? '' : `title="${esc(f.path)}"`} aria-current="${f.path === projState.activeFilePath ? 'true' : 'false'}" aria-label="Abrir ${esc(f.name)}" data-a11y-focus-key="tree-file-${esc(f.path)}" onclick="projOpenFile(this.dataset.path)">
                 <span>${fileIcon(f.ext)}</span>
                 <span class="proj-file-name">${esc(f.name)}</span>
                 <span class="proj-file-ext">${esc((f.ext || '').replace('.', ''))}</span>
@@ -499,7 +515,7 @@
         if (edBtn) switchTab('editors', edBtn);
         if (window.switchEditorTab) switchEditorTab('image');
         if (window.edLoadBtpicData) await window.edLoadBtpicData(d.btpic, d.name);
-        if (window.setStatus) setStatus(`Aberto no Editor de Imagem: ${d.name}`);
+        if (window.setStatus) setStatus(`Aberto no Editor de Imagem: ${d.name}` + ((d.warnings || []).length ? ' Avisos: ' + d.warnings.join(' ') : ''));
       } else if (d.kind === 'btvideo') {
         const edBtn = document.querySelector('.tab-btn[data-tab="editors"]');
         if (edBtn) switchTab('editors', edBtn);
@@ -620,8 +636,10 @@
     const meta = [projFmtSize(d.size),
       d.pages ? d.pages + ' página(s)' : '', d.dims || '', d.note || '']
       .filter(Boolean).join(' · ');
+    const adultBlur = (el.dataset.adult === '1' || d.adult_content)
+      && window.btAdultBlurEnabled && window.btAdultBlurEnabled();
     pop.innerHTML = (d.kind === 'image' && d.data_url
-      ? `<img alt="" src="${d.data_url}" style="max-width:${w}px;max-height:${h}px">`
+      ? `<span class="proj-hover-imgwrap"><img alt="" src="${d.data_url}" class="${adultBlur ? 'bt-adult-blurred' : ''}" style="max-width:${w}px;max-height:${h}px">${adultBlur ? '<span class="bt-adult-hover-badge">Conteúdo adulto</span>' : ''}</span>`
       : `<div class="proj-hover-icon">${fileIcon(el.dataset.ext)}</div>` +
         (d.text ? `<div class="proj-hover-text">${esc(d.text)}</div>` : ''))
       + `<div class="proj-hover-name">${esc(name)}</div>`
@@ -741,6 +759,19 @@
         ? ['Abrir no sistema para imprimir', act('open_system')]
         : ['Baixar para imprimir no aparelho', () => projDownload(path)]);
       items.push({ label: '🖨 Enviar para impressão', submenu: sub });
+    }
+    if (PROJ_HOVER_EXTS.includes(ext) && ext !== '.pdf') {
+      const marked = el.dataset.adult === '1';
+      items.push([marked ? 'Desmarcar conteúdo adulto (seguro)' : 'Marcar como conteúdo adulto',
+        async () => {
+          try {
+            const d = await window.btSetAdultMark(path, '', !marked);
+            el.dataset.adult = d.adult_content ? '1' : '0';
+            if (window.setStatus) setStatus(d.adult_content
+              ? 'Marcada como conteúdo adulto.' : 'Desmarcada: tratada como segura.');
+            projHideHoverPreview();
+          } catch (e) { alert('Não deu para marcar: ' + e.message); }
+        }]);
     }
     items.push('sep');
     items.push({ label: '➡ Mover para', submenu: destItems('move') });

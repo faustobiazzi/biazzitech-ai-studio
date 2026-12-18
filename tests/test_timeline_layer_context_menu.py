@@ -41,7 +41,8 @@ class TestTimelineLayerContextMenu(unittest.TestCase):
         self.assertIn(".vid-ctx-menu button:disabled", self.css)
 
     def test_locked_items_are_present_but_disabled(self):
-        self.assertIn("disabled: !!l.locked", self.js)
+        self.assertIn("const locked = !!l.locked;", self.js)
+        self.assertIn("disabled: locked", self.js)
         self.assertNotIn("lbl.oncontextmenu = e => {\n        if (l.locked) return;", self.js)
 
 

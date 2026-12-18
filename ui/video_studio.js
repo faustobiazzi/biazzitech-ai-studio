@@ -1433,6 +1433,13 @@
     _vidCtxReturnFocus = opener || document.activeElement;
     m.innerHTML = '';
     items.forEach(it => {
+      if (it.sep) {
+        const sep = document.createElement('div');
+        sep.className = 'vid-ctx-sep';
+        sep.setAttribute('role', 'separator');
+        m.appendChild(sep);
+        return;
+      }
       const b = document.createElement('button');
       b.type = 'button';
       b.setAttribute('role', 'menuitem');
@@ -1460,37 +1467,213 @@
     if (first) first.focus();
   }
 
+  // ---- Menu de contexto da camada (timeline) expandido ----
+  // Ordem fundo->topo (índice maior = frente); guia 3D é barreira de
+  // ordem (como nos botões ↑/↓). Operações estruturais empurram undo
+  // estrutural (snapshot das camadas) p/ Ctrl+Z desfazer.
+  function vidLayerMoveTarget(idx, count, delta, isGuideAt) {
+    if (count <= 1 || isGuideAt(idx)) return idx;
+    let target = delta === 'front' ? count - 1 : delta === 'back' ? 0
+      : Math.max(0, Math.min(count - 1, idx + delta));
+    const step = target > idx ? 1 : -1;
+    while (target !== idx && isGuideAt(target)) target -= step;
+    return target;
+  }
+  function cloneVidLayer(l, keepId) {
+    const copy = {
+      id: keepId ? l.id : Math.random().toString(36).slice(2, 8),
+      name: l.name, visible: l.visible !== false, locked: !!l.locked,
+      opacity: l.opacity != null ? l.opacity : 100,
+      blend: l.blend || 'source-over',
+      rig: l.rig ? JSON.parse(JSON.stringify(l.rig)) : null,
+      parentLink: l.parentLink ? JSON.parse(JSON.stringify(l.parentLink)) : null,
+      isGuide3D: !!l.isGuide3D, isVtuber: !!l.isVtuber,
+      vtuberKey: l.vtuberKey || '', exportable: !!l.exportable,
+      keyframes: {},
+    };
+    if (l.textData) copy.textData = JSON.parse(JSON.stringify(l.textData));
+    if (l.textBox) copy.textBox = { ...l.textBox };
+    if (l.psdText) copy.psdText = JSON.parse(JSON.stringify(l.psdText));
+    Object.entries(l.keyframes || {}).forEach(([f, kf]) => { copy.keyframes[f] = cloneKf(kf); });
+    return copy;
+  }
+  function captureVidLayerStructure() {
+    return {
+      kind: 'layer-structure',
+      layers: vidState.layers.map(l => cloneVidLayer(l, true)),
+      activeLayer: vidState.activeLayer,
+      curFrame: vidState.curFrame,
+    };
+  }
+  function applyVidLayerStructure(item) {
+    vidState.layers = item.layers.map(l => cloneVidLayer(l, true));
+    vidState.activeLayer = Math.max(0, Math.min(item.activeLayer, vidState.layers.length - 1));
+    vidState.curFrame = item.curFrame;
+    renderTimeline(); renderStage(); syncKfPropsInputs();
+  }
+  function pushVidLayerUndo() {
+    vidState.undoStack.push(captureVidLayerStructure());
+    if (vidState.undoStack.length > 35) vidState.undoStack.shift();
+    vidState.redoStack = [];
+    syncUndoRedoButtons();
+  }
+  function vidMoveLayerBy(idx, delta) {
+    const l = vidState.layers[idx];
+    if (!l || l.locked) return false;
+    const target = vidLayerMoveTarget(idx, vidState.layers.length, delta,
+      j => !!(vidState.layers[j] && vidState.layers[j].isGuide3D));
+    if (target === idx) return false;
+    pushVidLayerUndo();
+    vidState.layers.splice(idx, 1);
+    vidState.layers.splice(target, 0, l);
+    vidState.activeLayer = target;
+    renderTimeline(); renderStage(); syncKfPropsInputs();
+    return true;
+  }
+  function vidDuplicateLayerAt(idx) {
+    const src = vidState.layers[idx];
+    if (!src || src.locked) return;
+    pushVidLayerUndo();
+    const copy = cloneVidLayer(src, false);
+    copy.name = src.name + ' cópia';
+    copy.locked = false;
+    vidState.layers.splice(idx + 1, 0, copy);
+    vidState.activeLayer = idx + 1;
+    renderTimeline(); renderStage(); syncKfPropsInputs();
+  }
+  function applyVidLayerProperties(l, props) {
+    if (!l || !props) return false;
+    let changed = false;
+    const set = (k, v) => { if (l[k] !== v) { l[k] = v; changed = true; } };
+    if (typeof props.name === 'string' && props.name.trim()) set('name', props.name.trim());
+    if (typeof props.visible === 'boolean') set('visible', props.visible);
+    if (typeof props.locked === 'boolean') set('locked', props.locked);
+    if (props.opacity != null && Number.isFinite(Number(props.opacity))) {
+      set('opacity', Math.max(0, Math.min(100, Number(props.opacity))));
+    }
+    if (typeof props.blend === 'string' && props.blend) set('blend', props.blend);
+    if (typeof props.exportable === 'boolean' && l.isGuide3D) set('exportable', props.exportable);
+    return changed;
+  }
+  function openVidLayerPropertiesDialog(idx) {
+    const l = vidState.layers[idx];
+    if (!l) return;
+    const old = $('vid-layer-props-modal');
+    if (old) old.remove();
+    const ov = document.createElement('div');
+    ov.id = 'vid-layer-props-modal';
+    ov.className = 'overlay';
+    ov.style.display = 'flex';
+    const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const blendOpts = [...($('vid-layer-blend') ? $('vid-layer-blend').options : [])]
+      .map(o => '<option value="' + esc(o.value) + '"' + (o.value === (l.blend || 'source-over') ? ' selected' : '') + '>' + esc(o.textContent) + '</option>').join('');
+    ov.innerHTML =
+      '<div class="modal-box doc-ctx-form" role="dialog" aria-modal="true" aria-label="Propriedades da camada ' + esc(l.name) + '" style="min-width:280px;max-width:min(92vw,380px)">' +
+      '<h3 style="margin:0">⚙ Propriedades — ' + esc(l.name) + '</h3>' +
+      '<label>Nome <input id="vid-lp-name" type="text" value="' + esc(l.name) + '"></label>' +
+      '<label class="chk"><input id="vid-lp-visible" type="checkbox"' + (l.visible ? ' checked' : '') + '> Visível</label>' +
+      '<label class="chk"><input id="vid-lp-locked" type="checkbox"' + (l.locked ? ' checked' : '') + '> Bloqueada (🔒)</label>' +
+      '<label>Opacidade (%) <input id="vid-lp-opacity" type="number" min="0" max="100" value="' + Math.round(l.opacity != null ? l.opacity : 100) + '" style="width:70px"></label>' +
+      '<label>Mesclagem <select id="vid-lp-blend">' + blendOpts + '</select></label>' +
+      (l.isGuide3D ? '<label class="chk"><input id="vid-lp-exportable" type="checkbox"' + (l.exportable ? ' checked' : '') + '> Exportável</label>' : '') +
+      '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:6px">' +
+      '<button type="button" class="mini-btn" id="vid-lp-cancel">Cancelar</button>' +
+      '<button type="button" class="mini-btn key-save" id="vid-lp-apply">Aplicar</button></div></div>';
+    document.body.appendChild(ov);
+    const close = () => { ov.remove(); renderTimeline(); };
+    ov.querySelector('#vid-lp-cancel').onclick = close;
+    ov.addEventListener('pointerdown', ev => { if (ev.target === ov) close(); });
+    ov.addEventListener('keydown', ev => {
+      if (ev.key === 'Escape') { ev.preventDefault(); close(); }
+      else if (ev.key === 'Enter' && ev.target.id === 'vid-lp-name') { ev.preventDefault(); ov.querySelector('#vid-lp-apply').click(); }
+      else if (ev.key === 'Tab') {
+        const f = [...ov.querySelectorAll('input,select,button:not([disabled])')];
+        const cur = f.indexOf(document.activeElement);
+        if (ev.shiftKey && cur <= 0) { ev.preventDefault(); f[f.length - 1].focus(); }
+        else if (!ev.shiftKey && cur === f.length - 1) { ev.preventDefault(); f[0].focus(); }
+      }
+    });
+    ov.querySelector('#vid-lp-apply').onclick = () => {
+      const props = {
+        name: ov.querySelector('#vid-lp-name').value,
+        visible: ov.querySelector('#vid-lp-visible').checked,
+        locked: ov.querySelector('#vid-lp-locked').checked,
+        opacity: Number(ov.querySelector('#vid-lp-opacity').value),
+        blend: ov.querySelector('#vid-lp-blend').value,
+      };
+      const ex = ov.querySelector('#vid-lp-exportable');
+      if (ex) props.exportable = ex.checked;
+      const probe = { ...l };
+      if (applyVidLayerProperties(probe, props)) {
+        pushVidLayerUndo();
+        applyVidLayerProperties(l, props);
+        renderStage(); syncKfPropsInputs();
+      }
+      close();
+    };
+    const nameInput = ov.querySelector('#vid-lp-name');
+    nameInput.focus();
+    nameInput.select();
+  }
   function vidLayerContextItems(l, layerIdx, nmEl, deleteBtn) {
-    const items = [{
-      label: '✏️ Renomear camada',
-      disabled: !!l.locked,
-      title: l.locked ? 'Camada bloqueada' : '',
-      action: () => startRenameLayer(l, nmEl),
-    }];
+    const locked = !!l.locked;
+    const lockTitle = locked ? 'Camada bloqueada' : '';
+    const n = vidState.layers.length;
+    const isGuideAt = j => !!(vidState.layers[j] && vidState.layers[j].isGuide3D);
+    const canMove = delta => !locked && vidLayerMoveTarget(layerIdx, n, delta, isGuideAt) !== layerIdx;
+    const moveItem = (label, delta) => ({
+      label, disabled: !canMove(delta),
+      title: locked ? lockTitle : (l.isGuide3D ? 'Guia 3D fica no fundo' : 'Já está no limite'),
+      action: () => vidMoveLayerBy(layerIdx, delta),
+    });
+    const items = [];
     if (l.textData) {
       items.push({
-        label: '🅣 Editar texto',
-        disabled: !!l.locked,
-        title: l.locked ? 'Camada bloqueada' : '',
+        label: '🅣 Editar texto', disabled: locked, title: lockTitle,
         action: () => {
           vidState.activeLayer = layerIdx;
-          renderTimeline();
-          syncKfPropsInputs();
+          renderTimeline(); syncKfPropsInputs();
           window.vidEditTextLayer();
         },
       });
-    }
-    if (vidState.layers.length > 1) {
+    } else if (l.psdText && l.psdText.suggestedTextData) {
       items.push({
-        label: `🗑️ Excluir "${l.name}"`,
-        disabled: !!l.locked,
-        title: l.locked ? 'Camada bloqueada' : '',
-        action: () => deleteBtn.click(),
+        label: '🅣 Recuperar texto (PSD)', disabled: locked, title: lockTitle,
+        action: () => {
+          vidState.activeLayer = layerIdx;
+          if (window.vidRecoverPsdText) window.vidRecoverPsdText();
+        },
+      });
+    }
+    items.push(
+      { label: '⚙ Propriedades…', action: () => { vidState.activeLayer = layerIdx; openVidLayerPropertiesDialog(layerIdx); } },
+      { label: '✏️ Renomear camada', disabled: locked, title: lockTitle, action: () => startRenameLayer(l, nmEl) },
+      {
+        label: l.visible ? '🚫 Ocultar camada' : '👁 Mostrar camada',
+        action: () => { pushVidLayerUndo(); l.visible = !l.visible; renderTimeline(); renderStage(); },
+      },
+      {
+        label: locked ? '🔓 Destravar camada' : '🔒 Travar camada',
+        action: () => { pushVidLayerUndo(); l.locked = !l.locked; renderTimeline(); renderStage(); },
+      },
+      { sep: true },
+      moveItem('↑ Subir uma', 1),
+      moveItem('⇈ Subir duas', 2),
+      moveItem('⤒ Trazer para frente', 'front'),
+      moveItem('↓ Descer uma', -1),
+      moveItem('⇊ Descer duas', -2),
+      moveItem('⤓ Enviar para trás', 'back'),
+      { sep: true },
+      { label: '⧉ Duplicar camada', disabled: locked, title: lockTitle, action: () => vidDuplicateLayerAt(layerIdx) },
+    );
+    if (n > 1) {
+      items.push({
+        label: `🗑️ Excluir "${l.name}"`, disabled: locked, title: lockTitle,
+        action: () => { pushVidLayerUndo(); deleteBtn.click(); },
       });
     }
     return items;
   }
-
   let _tlFrameDrag = null;
   let _tlLabelResizeInit = false;
 
@@ -4701,6 +4884,12 @@
   window.vidUndo = function () {
     const item = vidState.undoStack.pop();
     if (!item) return;
+    if (item.kind === 'layer-structure') {
+      vidState.redoStack.push(captureVidLayerStructure());
+      applyVidLayerStructure(item);
+      syncUndoRedoButtons();
+      return;
+    }
     if (item.kind === 'vtuber-layer') {
       const layer = vidState.layers[item.layer];
       if (layer) {
@@ -4727,6 +4916,12 @@
   window.vidRedo = function () {
     const item = vidState.redoStack.pop();
     if (!item) return;
+    if (item.kind === 'layer-structure') {
+      vidState.undoStack.push(captureVidLayerStructure());
+      applyVidLayerStructure(item);
+      syncUndoRedoButtons();
+      return;
+    }
     if (item.kind === 'vtuber-layer') {
       const layer = vidState.layers[item.layer];
       if (layer) {

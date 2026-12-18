@@ -166,7 +166,7 @@ class TestSymmetryStatic(unittest.TestCase):
     def test_guides_never_reach_flatten(self):
         js = self._read("ui/pixel_editor.js")
         flat = js[js.index("function flattenToCanvas"):js.index("function flattenToCanvas") + 4000]
-        self.assertIn("if (rp.isRef) return;", flat)
+        self.assertIn("if (rp.isRef && !(opts && opts.previewRaster", flat)  # limpo pula ref; miniatura=preview
         self.assertNotIn("drawSymmetryGuides", flat)
         self.assertNotIn("symmetry", flat)
         # As guias só são desenhadas no overlay do palco (renderAll)

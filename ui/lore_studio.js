@@ -99,6 +99,7 @@
   };
 
   window.filterGalleryByStory = function () {
+    if (window.applyGalleryFilters) { window.applyGalleryFilters(); return; }
     const val = $('gallery-story')?.value || '';
     document.querySelectorAll('#image-gallery .img-card').forEach(card => {
       if (!val) { card.style.display = ''; return; }

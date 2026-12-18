@@ -60,13 +60,13 @@ function Perguntar([string]$msg) {
     return ($r -match "^(s|sim|y|yes)$")
 }
 
-$pyInstallerVersao = Get-PyOut "import PyInstaller; print(PyInstaller.__version__)"
-if (-not $pyInstallerVersao) {
+$temPyInstaller = $true
+try { Invoke-Py @("-m", "PyInstaller", "--version") *> $null; if ($LASTEXITCODE -ne 0) { $temPyInstaller = $false } } catch { $temPyInstaller = $false }
+if (-not $temPyInstaller) {
     Write-Host "O PyInstaller (ferramenta que empacota Python em .exe) nao esta instalado." -ForegroundColor Yellow
     if (-not (Perguntar "Instalar agora com 'pip install --user pyinstaller' (baixa do PyPI)? [s/N]")) { Write-Host "Cancelado." ; exit 1 }
     Invoke-Py @("-m", "pip", "install", "--user", "--upgrade", "pyinstaller")
     if ($LASTEXITCODE -ne 0) { Write-Host "[ERRO] Falha ao instalar o PyInstaller." -ForegroundColor Red; exit 1 }
-    $pyInstallerVersao = Get-PyOut "import PyInstaller; print(PyInstaller.__version__)"
 }
 
 # ---------------------------------------------------------------- toolchain
@@ -75,7 +75,11 @@ if (-not $pyInstallerVersao) {
 # a maquina que o gera (pypdf presente ou nao, UPX presente ou nao,
 # versoes de Python/PyInstaller), sem nenhuma mudanca de codigo.
 $pyVersao = Get-PyOut "import sys; print(sys.version.split()[0])"
-if (-not $pyInstallerVersao) { $pyInstallerVersao = Get-PyOut "import PyInstaller; print(PyInstaller.__version__)" }
+$pyInstallerVersao = $null
+try {
+    $o = Invoke-Py @("-m", "PyInstaller", "--version") 2>$null
+    if ($LASTEXITCODE -eq 0 -and $o) { $pyInstallerVersao = ($o | Select-Object -First 1).ToString().Trim() }
+} catch {}
 $upxVersao = $null
 $upxCmd = Get-Command upx -ErrorAction SilentlyContinue
 if ($upxCmd) {
@@ -131,7 +135,8 @@ $hiddenImports = @(
     "studio_server", "provider_router", "model_health", "image_providers",
     "access_control", "doc_extract", "prompt_assist", "transcribe", "characters",
     "comic_layouts", "conversations", "web_search", "godot_export",
-    "blend_importer", "sd_local", "auto_update", "file_assoc", "pillow_sprite", "sprite_export"
+    "blend_importer", "sd_local", "auto_update", "file_assoc", "pillow_sprite", "sprite_export",
+    "adult_marks", "psd_decode", "xcf_decode", "thumb_preview"
 )
 $hiddenStatus = @()
 $hiddenFaltando = @()

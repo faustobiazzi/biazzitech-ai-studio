@@ -1176,6 +1176,7 @@
         if (l.panelOverflow) copy.panelOverflow = true;
         if (l.panelHiddenFrame) copy.panelHiddenFrame = true;
         if (l.textData) { copy.textData = JSON.parse(JSON.stringify(l.textData)); if (l.textBox) copy.textBox = { ...l.textBox }; }
+        if (l.psdText) copy.psdText = JSON.parse(JSON.stringify(l.psdText));
         if (l.btmask) copy.btmask = JSON.parse(JSON.stringify(l.btmask));
         copy.ctx.drawImage(l.canvas, 0, 0);
         return copy;
@@ -2033,6 +2034,7 @@
         panelOverflow: !!l.panelOverflow,
         panelHiddenFrame: !!l.panelHiddenFrame,
         textData: l.textData || null,
+        psdText: l.psdText || null,
         btmask: l.btmask || null,
         data_url: l.isGroup ? '' : l.canvas.toDataURL('image/png'),
       })),
@@ -2077,12 +2079,26 @@
     e.thumb = pageThumbDataUrl();
     return e;
   }
+  let _thumbRefreshTimer = null;
+  function scheduleThumbRefresh() {
+    if (!state._thumbDirty || state.joined) return;
+    if (_thumbRefreshTimer) clearTimeout(_thumbRefreshTimer);
+    _thumbRefreshTimer = setTimeout(() => {
+      _thumbRefreshTimer = null;
+      if (state._thumbDirty && !state.joined) renderPagesStrip();
+    }, 400);
+  }
+  // Miniatura da página = mesmo raster do preview: compõe os canvases
+  // das camadas como renderAll (inclusive referência/guia visíveis e o
+  // raster original de texto PSD ainda não editado — nunca re-renderiza
+  // texto por fora), sem suavização divergente na redução.
   function pageThumbDataUrl() {
     try {
-      const flat = flattenToCanvas();
+      const flat = flattenToCanvas({ previewRaster: true });
       const cv = document.createElement('canvas');
       cv.width = 64; cv.height = 96;
       const g = cv.getContext('2d');
+      g.imageSmoothingEnabled = false;
       g.fillStyle = '#fff'; g.fillRect(0, 0, 64, 96);
       const k = Math.min(64 / flat.width, 96 / flat.height);
       const dw = flat.width * k, dh = flat.height * k;
@@ -3397,7 +3413,7 @@
     if (!list) return;
     const _fk = window.btA11yCaptureFocus ? btA11yCaptureFocus(list) : null;
     list.setAttribute('role', 'listbox');
-    list.setAttribute('aria-label', 'Camadas. Setas selecionam a camada.');
+    list.setAttribute('aria-label', 'Camadas. Setas selecionam a camada. Menu de contexto: Shift+F10.');
     list.innerHTML = '';
     for (let i = state.layers.length - 1; i >= 0; i--) {
       const l = state.layers[i];
@@ -3413,6 +3429,7 @@
         renderLayersList();
         renderAll();
       };
+      row.oncontextmenu = e => showLayerContextMenu(e, i);
 
       if (l.isGroup) {
         const colBtn = document.createElement('button');
@@ -3427,7 +3444,7 @@
       eye.className = 'ed-layer-btn';
       eye.textContent = l.visible ? '👁' : '🚫';
       eye.title = 'Mostrar/ocultar camada'; eye.setAttribute('aria-label', (l.visible ? 'Ocultar' : 'Mostrar') + ' camada ' + l.name); eye.setAttribute('aria-pressed', String(!!l.visible)); eye.dataset.a11yFocusKey = 'layer-eye-' + (l.id || i);
-      eye.onclick = e => { e.stopPropagation(); l.visible = !l.visible; renderLayersList(); renderAll(); };
+      eye.onclick = e => { e.stopPropagation(); l.visible = !l.visible; state._thumbDirty = true; renderLayersList(); renderAll(); };
 
       const name = document.createElement('span');
       name.className = 'ed-layer-name';
@@ -3437,6 +3454,12 @@
       name.setAttribute('aria-label', 'Camada ' + l.name + (l.isGroup ? ', pasta' : '') + (l.visible ? ', visível' : ', oculta') + ', opacidade ' + Math.round(l.opacity * 100) + '%');
       name.tabIndex = i === state.activeLayer ? 0 : -1;
       name.onkeydown = e => {
+        if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+          e.preventDefault();
+          const r = name.getBoundingClientRect();
+          showLayerContextMenu({ preventDefault() {}, stopPropagation() {}, clientX: r.left, clientY: r.bottom }, i);
+          return;
+        }
         const visibleIdx = [];
         for (let j = state.layers.length - 1; j >= 0; j--) {
           const g = findGroup(state.layers[j].groupId);
@@ -3457,6 +3480,7 @@
       };
       name.textContent = (l.isRef ? '📌 ' : '') + (l.isGroup ? '📁 ' : '') + (l.textData ? (l.textData.kind === 'wordart' ? '💥 ' : '🅣 ') : '') + l.name;
       if (l.textData) name.title = 'Camada de texto editável — duplo clique para editar o texto';
+      else if (l.psdText && l.psdText.text) name.title = 'Texto PSD guardado (raster preservado): ' + String(l.psdText.text).slice(0, 120);
       if (l.isRef) row.style.borderStyle = 'dashed';
       name.ondblclick = e => {
         e.stopPropagation();
@@ -3493,7 +3517,7 @@
           const inp = document.createElement('input');
           inp.type = 'checkbox';
           inp.checked = !!checked;
-          inp.onchange = () => { fn(inp.checked); renderAll(); };
+          inp.onchange = () => { fn(inp.checked); state._thumbDirty = true; renderAll(); };
           lb.append(inp, document.createTextNode(lbl));
           return lb;
         };
@@ -3549,6 +3573,8 @@
     if (l.textData) {
       mk('✏ Texto', 'Editar o texto desta camada (continua editável)', () => window.edEditTextLayer());
       mk('🖼 Em imagem', 'Converter texto em imagem (o texto deixa de ser editável; Ctrl+Z desfaz)', () => window.edRasterizeTextLayer());
+    } else if (l.psdText && l.psdText.suggestedTextData) {
+      mk('🅣 Recuperar texto', 'Converter o texto PSD guardado em camada editável (a aparência pode mudar; Ctrl+Z desfaz)', () => window.edRecoverPsdText());
     }
     if (l.kind === 'bleed-marks') {
       mk('📌', 'Marcações de impressão (régua, corte, caixa de desenho e numeração) — clique para ligar/desligar', () => {
@@ -3579,6 +3605,442 @@
     mk('↑', 'Subir camada (ou arraste a camada na lista)', () => moveLayer(i, 1));
     mk('↓', 'Descer camada (ou arraste a camada na lista)', () => moveLayer(i, -1));
     mk('✕', 'Excluir camada', () => deleteLayer(i)).classList.add('ed-act-del');
+  }
+
+
+  // ---- Menu de contexto das camadas (botão direito / Shift+F10) ----
+  // Só opções aplicáveis ao tipo/estado da camada; ordem fundo->topo
+  // (índice maior = mais à frente). Grupo move como bloco (filhas +
+  // cabeçalho). Funções puras testadas no node: layerContextMenuItems,
+  // layerMovePlan, applyLayerProperties.
+  function layerKindOf(l) {
+    if (!l) return 'none';
+    if (l.kind === 'bleed-marks') return 'marks';
+    if (l.isGroup) return 'group';
+    if (l.isGuide3D) return 'guide3d';
+    if (l.textData) return 'text';
+    if (l.isRef) return 'ref';
+    return 'raster';
+  }
+  // Plano de movimento de uma unidade (índices) dentro de n camadas.
+  // delta: +1/+2 subir, -1/-2 descer, 'front'/'back'. Devolve
+  // {order:[índices na nova ordem], active:novo índice do 1º da unidade}
+  // ou null se já está no limite.
+  function layerMovePlan(n, unit, delta) {
+    const u = [...unit].sort((a, b) => a - b);
+    if (!u.length || n <= 1) return null;
+    const rest = [];
+    for (let i = 0; i < n; i++) if (!u.includes(i)) rest.push(i);
+    let insertAt;
+    if (delta === 'front') insertAt = rest.length;
+    else if (delta === 'back') insertAt = 0;
+    else {
+      const lo = u[0], hi = u[u.length - 1];
+      // posição no array "rest" correspondente a mover a unidade
+      const restBefore = rest.filter(i => i < lo).length;
+      if (delta > 0) insertAt = Math.min(rest.length, restBefore + (hi - lo + 1 - u.length) + delta);
+      else insertAt = Math.max(0, restBefore + delta);
+    }
+    const order = [...rest.slice(0, insertAt), ...u, ...rest.slice(insertAt)];
+    if (order.every((v, i) => v === i)) return null;
+    return { order, active: order.indexOf(u[u.length - 1]) };
+  }
+  function layerUnitIndices(idx) {
+    const l = state.layers[idx];
+    if (!l) return [];
+    if (!l.isGroup) return [idx];
+    const unit = [idx];
+    state.layers.forEach((x, j) => { if (x.groupId === l.id && j !== idx) unit.push(j); });
+    return unit.sort((a, b) => a - b);
+  }
+  // Aplica propriedades validadas; devolve true se algo mudou.
+  function applyLayerProperties(l, props) {
+    if (!l || !props) return false;
+    let changed = false;
+    const set = (k, v) => { if (l[k] !== v) { l[k] = v; changed = true; } };
+    if (typeof props.name === 'string' && props.name.trim()) set('name', props.name.trim());
+    if (typeof props.visible === 'boolean') set('visible', props.visible);
+    if (props.opacity != null && Number.isFinite(Number(props.opacity))) {
+      set('opacity', Math.max(0, Math.min(1, Number(props.opacity))));
+    }
+    if (typeof props.blend === 'string' && props.blend) set('blend', props.blend);
+    if (typeof props.linked === 'boolean' && !l.isGroup) set('linked', props.linked);
+    if (typeof props.isRef === 'boolean' && l.kind !== 'bleed-marks') set('isRef', props.isRef);
+    if (typeof props.exportable === 'boolean' && l.isGuide3D) set('exportable', props.exportable);
+    if (typeof props.collapsed === 'boolean' && l.isGroup) set('collapsed', props.collapsed);
+    if ('groupId' in props && !l.isGroup) set('groupId', props.groupId || '');
+    return changed;
+  }
+  // ctx: {idx,count,kind,visible,hasPsdText,groupId,hasGroupAbove,
+  //       linked,isRef,collapsed,canMergeDown,mergeDownHint,
+  //       visibleCount,linkedCount,childCount}
+  function layerContextMenuItems(ctx) {
+    const c = ctx || {};
+    const item = (id, icon, label, disabled, hint) => ({ id, icon, label, disabled: !!disabled, hint: hint || '' });
+    const n = c.count || 1, i = c.idx || 0;
+    const atTop = i >= n - 1, atBottom = i <= 0;
+    const order = [
+      item('up1', '↑', 'Subir uma', atTop, atTop ? 'Já é a camada da frente.' : ''),
+      item('up2', '⇈', 'Subir duas', atTop, atTop ? 'Já é a camada da frente.' : ''),
+      item('front', '⤒', 'Trazer para frente', atTop, atTop ? 'Já é a camada da frente.' : ''),
+      item('down1', '↓', 'Descer uma', atBottom, atBottom ? 'Já é a camada do fundo.' : ''),
+      item('down2', '⇊', 'Descer duas', atBottom, atBottom ? 'Já é a camada do fundo.' : ''),
+      item('back', '⤓', 'Enviar para trás', atBottom, atBottom ? 'Já é a camada do fundo.' : ''),
+    ];
+    if (c.kind === 'marks') {
+      return [
+        item('toggle-visible', c.visible ? '🚫' : '👁', c.visible ? 'Ocultar marcações' : 'Mostrar marcações'),
+        item('properties', '⚙', 'Propriedades…', true, 'Camada paramétrica: ajuste em Papel & DPI / Marcações.'),
+        { sep: true },
+        item('delete', '🗑', 'Excluir', true, 'Paramétrica: desligue nas Marcações da barra da tela.'),
+      ];
+    }
+    const items = [];
+    if (c.kind === 'text') {
+      items.push(item('edit-text', '🅣', 'Editar texto'));
+      items.push(item('rasterize-text', '🖼', 'Converter texto em imagem'));
+    } else if (c.hasPsdText) {
+      items.push(item('recover-text', '🅣', 'Recuperar texto (PSD)'));
+    }
+    if (c.kind === 'group') {
+      items.push(item('toggle-collapse', c.collapsed ? '▸' : '▾', c.collapsed ? 'Expandir pasta' : 'Recolher pasta'));
+      items.push(item('add-sub', '+', 'Nova subcamada na pasta'));
+    }
+    items.push(item('properties', '⚙', 'Propriedades…'));
+    items.push(item('rename', '✏️', 'Renomear…'));
+    items.push(item('toggle-visible', c.visible ? '🚫' : '👁', c.visible ? 'Ocultar camada' : 'Mostrar camada'));
+    items.push({ sep: true }, ...order, { sep: true });
+    items.push(item('duplicate', '⧉', c.kind === 'group' ? 'Duplicar pasta (com filhas)' : 'Duplicar camada'));
+    if (c.kind !== 'group') {
+      items.push(item('merge-down', '⤓', 'Mesclar com a de baixo', !c.canMergeDown, c.mergeDownHint || ''));
+      items.push(item('merge-visible', '👁', 'Mesclar visíveis', (c.visibleCount || 0) < 2,
+        (c.visibleCount || 0) < 2 ? 'Precisa de 2+ camadas visíveis.' : ''));
+      items.push(item('merge-linked', '🔗', 'Mesclar vinculadas', (c.linkedCount || 0) < 2,
+        (c.linkedCount || 0) < 2 ? 'Precisa de 2+ camadas vinculadas.' : ''));
+      items.push({ sep: true });
+      items.push(item('new-group', '📁', 'Nova pasta a partir desta camada'));
+      items.push(item('toggle-nest', c.groupId ? '↖' : '↳', c.groupId ? 'Desaninhar da pasta' : 'Aninhar na pasta acima',
+        !c.groupId && !c.hasGroupAbove, !c.groupId && !c.hasGroupAbove ? 'Não há pasta acima.' : ''));
+      items.push(item('toggle-linked', '🔗', c.linked ? 'Desvincular camada' : 'Vincular camada'));
+      items.push(item('toggle-ref', '📌', c.isRef ? 'Tornar exportável' : 'Marcar como referência/guia'));
+    }
+    items.push({ sep: true });
+    if (c.kind === 'group') {
+      items.push(item('delete-group-keep', '🗑', 'Excluir pasta (manter filhas)', n <= 1, n <= 1 ? 'É preciso manter ao menos 1 camada.' : ''));
+      items.push(item('delete-group-all', '🗑', 'Excluir pasta e filhas', n - (c.childCount || 0) - 1 < 1,
+        n - (c.childCount || 0) - 1 < 1 ? 'É preciso manter ao menos 1 camada.' : ''));
+    } else {
+      items.push(item('delete', '🗑', 'Excluir camada', n <= 1, n <= 1 ? 'É preciso manter ao menos 1 camada.' : ''));
+    }
+    return items;
+  }
+  function layerMenuCtx(idx) {
+    const l = state.layers[idx];
+    const below = state.layers[idx - 1];
+    let canMergeDown = !!below && !l.isGroup;
+    let mergeDownHint = '';
+    if (!below) mergeDownHint = 'Não há camada abaixo.';
+    else if (below.isGroup) { canMergeDown = false; mergeDownHint = 'Abaixo é uma pasta.'; }
+    else if (l.textData || below.textData) { canMergeDown = false; mergeDownHint = 'Texto editável: converta em imagem antes de mesclar.'; }
+    else if (l.isRef || below.isRef || l.isGuide3D || below.isGuide3D || below.kind === 'bleed-marks') {
+      canMergeDown = false; mergeDownHint = 'Referência/guia não mescla.';
+    }
+    return {
+      idx, count: state.layers.length, kind: layerKindOf(l),
+      visible: !!l.visible, hasPsdText: !!(l.psdText && l.psdText.suggestedTextData),
+      groupId: l.groupId || '', linked: !!l.linked, isRef: !!l.isRef,
+      collapsed: !!l.collapsed,
+      hasGroupAbove: state.layers.slice(idx + 1).some(x => x.isGroup),
+      canMergeDown, mergeDownHint,
+      visibleCount: state.layers.filter(x => !x.isGroup && resolveLayerProps(x).visible && !resolveLayerProps(x).isRef).length,
+      linkedCount: state.layers.filter(x => !x.isGroup && x.linked).length,
+      childCount: l.isGroup ? state.layers.filter(x => x.groupId === l.id).length : 0,
+    };
+  }
+  function moveLayerUnit(idx, delta) {
+    const unit = layerUnitIndices(idx);
+    const plan = layerMovePlan(state.layers.length, unit, delta);
+    if (!plan) return false;
+    pushUndo();
+    const old = state.layers;
+    state.layers = plan.order.map(j => old[j]);
+    state.activeLayer = plan.active;
+    if (!state.layers[state.activeLayer].isGuide3D) state.lastNormalLayer = state.activeLayer;
+    state._thumbDirty = true;
+    renderLayersList(); renderAll();
+    return true;
+  }
+  function cloneLayerDeep(src, newName) {
+    const copy = createLayer(newName || src.name, state.w, state.h);
+    copy.visible = src.visible; copy.opacity = src.opacity;
+    copy.blend = src.blend || 'source-over';
+    if (src.isGroup) copy.isGroup = true;
+    if (src.groupId) copy.groupId = src.groupId;
+    if (src.collapsed) copy.collapsed = true;
+    if (src.linked) copy.linked = true;
+    if (src.isRef) copy.isRef = true;
+    if (src.isGuide3D) copy.isGuide3D = true;
+    if (src.exportable) copy.exportable = true;
+    if (src.guide3d) copy.guide3d = JSON.parse(JSON.stringify(src.guide3d));
+    if (src.panelPoly) { copy.panelPoly = src.panelPoly.map(p => [p[0], p[1]]); copy.panelOverflow = !!src.panelOverflow; copy.panelHiddenFrame = !!src.panelHiddenFrame; }
+    if (src.textData) { copy.textData = JSON.parse(JSON.stringify(src.textData)); if (src.textBox) copy.textBox = { ...src.textBox }; }
+    if (src.psdText) copy.psdText = JSON.parse(JSON.stringify(src.psdText));
+    if (src.btmask) copy.btmask = JSON.parse(JSON.stringify(src.btmask));
+    copy.ctx.drawImage(src.canvas, 0, 0);
+    return copy;
+  }
+  function duplicateLayerAt(idx) {
+    const src = state.layers[idx];
+    if (!src || src.kind === 'bleed-marks') return;
+    pushUndo();
+    if (src.isGroup) {
+      const unit = layerUnitIndices(idx);
+      const grpCopy = cloneLayerDeep(src, src.name + ' cópia');
+      const copies = unit.filter(j => j !== idx).map(j => {
+        const c = cloneLayerDeep(state.layers[j]);
+        c.groupId = grpCopy.id;
+        return c;
+      });
+      state.layers.splice(idx + 1, 0, ...copies, grpCopy);
+      state.activeLayer = idx + 1 + copies.length;
+    } else {
+      const copy = cloneLayerDeep(src, src.name + ' cópia');
+      state.layers.splice(idx + 1, 0, copy);
+      state.activeLayer = idx + 1;
+    }
+    state._thumbDirty = true;
+    renderLayersList(); renderAll();
+  }
+  function closeLayerContextMenu(returnFocus) {
+    const m = $('ed-layer-context-menu');
+    if (m) m.remove();
+    document.removeEventListener('pointerdown', _closeLayerCtxOutside, { capture: true });
+    document.removeEventListener('keydown', _closeLayerCtxEsc);
+    window.removeEventListener('resize', closeLayerContextMenu);
+    if (returnFocus) {
+      const el = document.querySelector('#ed-layers-list .ed-layer-name[aria-selected="true"]');
+      if (el) el.focus();
+    }
+  }
+  function _closeLayerCtxOutside(ev) {
+    const m = $('ed-layer-context-menu');
+    if (m && !m.contains(ev.target)) closeLayerContextMenu(false);
+  }
+  function _closeLayerCtxEsc(ev) {
+    if (ev.key === 'Escape') { ev.preventDefault(); closeLayerContextMenu(true); }
+  }
+  function showLayerContextMenu(e, idx) {
+    e.preventDefault();
+    e.stopPropagation();
+    const l = state.layers[idx];
+    if (!l) return;
+    closeLayerContextMenu(false);
+    if (!l.isGuide3D) state.lastNormalLayer = idx;
+    state.activeLayer = idx;
+    renderLayersList(); renderAll();
+    const items = layerContextMenuItems(layerMenuCtx(idx));
+    const menu = document.createElement('div');
+    menu.id = 'ed-layer-context-menu';
+    menu.className = 'doc-ctx';
+    menu.setAttribute('role', 'menu');
+    menu.setAttribute('aria-label', 'Opções da camada ' + l.name);
+    items.forEach(it => {
+      if (it.sep) {
+        const s = document.createElement('div');
+        s.className = 'ed-page-ctx-sep';
+        menu.appendChild(s);
+        return;
+      }
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'doc-ctx-item';
+      b.setAttribute('role', 'menuitem');
+      b.disabled = !!it.disabled;
+      if (it.disabled && it.hint) b.setAttribute('aria-disabled', 'true');
+      b.innerHTML = '<span class="doc-ctx-ico">' + it.icon + '</span><span class="doc-ctx-lbl">' + escHtml(it.label) + '</span>' + (it.hint ? '<span class="doc-ctx-hint">' + escHtml(it.hint) + '</span>' : '');
+      b.title = it.hint || it.label;
+      b.onclick = () => { closeLayerContextMenu(false); runLayerContextAction(it.id, idx); };
+      menu.appendChild(b);
+    });
+    document.body.appendChild(menu);
+    const mw = menu.offsetWidth || 280, mh = menu.offsetHeight || 200;
+    menu.style.left = Math.max(8, Math.min(e.clientX, window.innerWidth - mw - 8)) + 'px';
+    menu.style.top = Math.max(8, Math.min(e.clientY, window.innerHeight - mh - 8)) + 'px';
+    menu.addEventListener('keydown', ev => {
+      const btns = [...menu.querySelectorAll('[role="menuitem"]:not([disabled])')];
+      const cur = btns.indexOf(document.activeElement);
+      if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+        ev.preventDefault();
+        const nxt = ev.key === 'ArrowDown' ? (cur + 1) % btns.length : (cur - 1 + btns.length) % btns.length;
+        if (btns[nxt]) btns[nxt].focus();
+      } else if (ev.key === 'Home' && btns[0]) { ev.preventDefault(); btns[0].focus(); }
+      else if (ev.key === 'End' && btns.length) { ev.preventDefault(); btns[btns.length - 1].focus(); }
+    });
+    const first = menu.querySelector('[role="menuitem"]:not([disabled])');
+    if (first) first.focus();
+    setTimeout(() => {
+      document.addEventListener('pointerdown', _closeLayerCtxOutside, { capture: true });
+      document.addEventListener('keydown', _closeLayerCtxEsc);
+      window.addEventListener('resize', closeLayerContextMenu);
+    }, 0);
+  }
+  function runLayerContextAction(id, idx) {
+    const l = state.layers[idx];
+    if (!l) return;
+    state.activeLayer = idx;
+    switch (id) {
+      case 'edit-text': window.edEditTextLayer(); break;
+      case 'recover-text': window.edRecoverPsdText(); break;
+      case 'rasterize-text':
+        if (confirm('Converter "' + l.name + '" em imagem? O texto deixa de ser editável (Ctrl+Z desfaz).')) window.edRasterizeTextLayer();
+        break;
+      case 'properties': openLayerPropertiesDialog(idx); break;
+      case 'rename': {
+        const nn = prompt('Nome da camada:', l.name);
+        if (nn && nn.trim() && nn.trim() !== l.name) { pushUndo(); l.name = nn.trim(); renderLayersList(); }
+        break;
+      }
+      case 'toggle-visible':
+        if (l.kind === 'bleed-marks') {
+          const m = curPageMeta();
+          if (m) { m.marks.enabled = !m.marks.enabled; syncMarksLayer(); syncPaperControls(); }
+        } else { pushUndo(); l.visible = !l.visible; }
+        state._thumbDirty = true;
+        renderLayersList(); renderAll();
+        break;
+      case 'toggle-collapse': l.collapsed = !l.collapsed; renderLayersList(); break;
+      case 'add-sub': window.edAddSubLayer(idx); break;
+      case 'up1': moveLayerUnit(idx, 1); break;
+      case 'up2': moveLayerUnit(idx, 2); break;
+      case 'front': moveLayerUnit(idx, 'front'); break;
+      case 'down1': moveLayerUnit(idx, -1); break;
+      case 'down2': moveLayerUnit(idx, -2); break;
+      case 'back': moveLayerUnit(idx, 'back'); break;
+      case 'duplicate': duplicateLayerAt(idx); break;
+      case 'merge-down': window.edMergeDown(); break;
+      case 'merge-visible': window.edMergeVisible(); break;
+      case 'merge-linked': window.edMergeLinked(); break;
+      case 'new-group': {
+        pushUndo();
+        const g = createLayer(l.name, state.w, state.h);
+        g.isGroup = true; g.collapsed = false;
+        l.groupId = g.id;
+        state.layers.splice(idx + 1, 0, g);
+        state.activeLayer = idx + 1;
+        renderLayersList(); renderAll();
+        break;
+      }
+      case 'toggle-nest': window.edToggleNest(idx); break;
+      case 'toggle-linked': pushUndo(); l.linked = !l.linked; renderLayersList(); renderAll(); break;
+      case 'toggle-ref':
+        pushUndo(); l.isRef = !l.isRef; state._thumbDirty = true;
+        renderLayersList(); renderAll();
+        if (window.setStatus) setStatus(l.isRef ? `📌 "${l.name}" marcada como Referência (não será exportada).` : `"${l.name}" voltou a ser camada normal (exportável).`);
+        break;
+      case 'delete': deleteLayer(idx); break;
+      case 'delete-group-keep': {
+        if (state.layers.length <= 1) break;
+        pushUndo();
+        state.layers.forEach(x => { if (x.groupId === l.id) x.groupId = ''; });
+        state.layers.splice(idx, 1);
+        state.activeLayer = Math.max(0, Math.min(idx, state.layers.length - 1));
+        state._thumbDirty = true;
+        renderLayersList(); renderAll();
+        break;
+      }
+      case 'delete-group-all': {
+        const unit = layerUnitIndices(idx);
+        if (state.layers.length - unit.length < 1) break;
+        if (!confirm('Excluir a pasta "' + l.name + '" e suas ' + (unit.length - 1) + ' camada(s)? (Ctrl+Z desfaz)')) break;
+        pushUndo();
+        state.layers = state.layers.filter((_, j) => !unit.includes(j));
+        state.activeLayer = Math.max(0, Math.min(idx, state.layers.length - 1));
+        state._thumbDirty = true;
+        renderLayersList(); renderAll();
+        break;
+      }
+    }
+  }
+  // Propriedades direto no objeto: nome, visibilidade, opacidade,
+  // blend, vínculo/referência/pasta conforme o modelo real da camada.
+  // Aplicar = um undo; cancelar/Esc não muda nada.
+  function openLayerPropertiesDialog(idx) {
+    const l = state.layers[idx];
+    if (!l || l.kind === 'bleed-marks') return;
+    closeLayerContextMenu(false);
+    const old = $('ed-layer-props-modal');
+    if (old) old.remove();
+    const ov = document.createElement('div');
+    ov.id = 'ed-layer-props-modal';
+    ov.className = 'overlay';
+    ov.style.display = 'flex';
+    const blendOpts = [...($('ed-blend') ? $('ed-blend').options : [])]
+      .map(o => '<option value="' + escHtml(o.value) + '"' + (o.value === (l.blend || 'source-over') ? ' selected' : '') + '>' + escHtml(o.textContent) + '</option>').join('');
+    const groups = state.layers.filter(x => x.isGroup && x.id !== l.id);
+    ov.innerHTML =
+      '<div class="modal-box doc-ctx-form" role="dialog" aria-modal="true" aria-label="Propriedades da camada ' + escHtml(l.name) + '" style="min-width:280px;max-width:min(92vw,380px)">' +
+      '<h3 style="margin:0">⚙ Propriedades — ' + escHtml(l.name) + '</h3>' +
+      '<label>Nome <input id="ed-lp-name" type="text" value="' + escHtml(l.name) + '"></label>' +
+      '<label class="chk"><input id="ed-lp-visible" type="checkbox"' + (l.visible ? ' checked' : '') + '> Visível</label>' +
+      '<label>Opacidade (%) <input id="ed-lp-opacity" type="number" min="0" max="100" value="' + Math.round(l.opacity * 100) + '" style="width:70px"></label>' +
+      '<label>Mesclagem <select id="ed-lp-blend">' + blendOpts + '</select></label>' +
+      (l.isGroup
+        ? '<label class="chk"><input id="ed-lp-collapsed" type="checkbox"' + (l.collapsed ? ' checked' : '') + '> Pasta recolhida</label>'
+        : '<label class="chk"><input id="ed-lp-linked" type="checkbox"' + (l.linked ? ' checked' : '') + '> Vinculada (🔗)</label>' +
+          '<label class="chk"><input id="ed-lp-ref" type="checkbox"' + (l.isRef ? ' checked' : '') + '> Referência/guia (📌, nunca exportada)</label>' +
+          (l.isGuide3D ? '<label class="chk"><input id="ed-lp-exportable" type="checkbox"' + (l.exportable ? ' checked' : '') + '> Exportável</label>' : '') +
+          '<label>Pasta <select id="ed-lp-group"><option value="">(nenhuma)</option>' +
+          groups.map(g => '<option value="' + escHtml(g.id) + '"' + (l.groupId === g.id ? ' selected' : '') + '>' + escHtml(g.name) + '</option>').join('') +
+          '</select></label>') +
+      '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:6px">' +
+      '<button type="button" class="mini-btn" id="ed-lp-cancel">Cancelar</button>' +
+      '<button type="button" class="mini-btn key-save" id="ed-lp-apply">Aplicar</button></div></div>';
+    document.body.appendChild(ov);
+    const close = () => {
+      ov.remove();
+      const el = document.querySelector('#ed-layers-list .ed-layer-name[aria-selected="true"]');
+      if (el) el.focus();
+    };
+    ov.querySelector('#ed-lp-cancel').onclick = close;
+    ov.addEventListener('pointerdown', ev => { if (ev.target === ov) close(); });
+    ov.addEventListener('keydown', ev => {
+      if (ev.key === 'Escape') { ev.preventDefault(); close(); }
+      else if (ev.key === 'Enter' && ev.target.id === 'ed-lp-name') { ev.preventDefault(); ov.querySelector('#ed-lp-apply').click(); }
+      else if (ev.key === 'Tab') {
+        const f = [...ov.querySelectorAll('input,select,button:not([disabled])')];
+        const cur = f.indexOf(document.activeElement);
+        if (ev.shiftKey && cur <= 0) { ev.preventDefault(); f[f.length - 1].focus(); }
+        else if (!ev.shiftKey && cur === f.length - 1) { ev.preventDefault(); f[0].focus(); }
+      }
+    });
+    ov.querySelector('#ed-lp-apply').onclick = () => {
+      const props = {
+        name: ov.querySelector('#ed-lp-name').value,
+        visible: ov.querySelector('#ed-lp-visible').checked,
+        opacity: (Number(ov.querySelector('#ed-lp-opacity').value) || 0) / 100,
+        blend: ov.querySelector('#ed-lp-blend').value,
+      };
+      if (l.isGroup) props.collapsed = ov.querySelector('#ed-lp-collapsed').checked;
+      else {
+        props.linked = ov.querySelector('#ed-lp-linked').checked;
+        props.isRef = ov.querySelector('#ed-lp-ref').checked;
+        props.groupId = ov.querySelector('#ed-lp-group').value;
+        const ex = ov.querySelector('#ed-lp-exportable');
+        if (ex) props.exportable = ex.checked;
+      }
+      // Testa mudança numa cópia rasa antes de empurrar undo.
+      const probe = { ...l };
+      if (applyLayerProperties(probe, props)) {
+        pushUndo();
+        applyLayerProperties(l, props);
+        state._thumbDirty = true;
+        renderLayersList(); renderAll();
+      }
+      close();
+    };
+    const nameInput = ov.querySelector('#ed-lp-name');
+    nameInput.focus();
+    nameInput.select();
   }
 
   // Arrastar/soltar camadas na lista
@@ -4733,16 +5195,8 @@
   };
 
   window.edDupLayer = function () {
-    const src = curLayer();
-    if (!src) return;
-    pushUndo();
-    const copy = createLayer(src.name + ' cópia', state.w, state.h);
-    copy.opacity = src.opacity;
-    copy.ctx.drawImage(src.canvas, 0, 0);
-    state.layers.splice(state.activeLayer + 1, 0, copy);
-    state.activeLayer += 1;
-    renderLayersList();
-    renderAll();
+    if (!curLayer()) return;
+    duplicateLayerAt(state.activeLayer);
   };
 
   window.edMergeDown = function () {
@@ -4809,6 +5263,7 @@
     const cur = curLayer();
     if (!cur) return;
     cur.opacity = Math.max(0, Math.min(1, parseInt(val, 10) / 100));
+    state._thumbDirty = true;
     const pct = Math.round(cur.opacity * 100) + '%';
     $('ed-op-lbl').textContent = pct;
     const badge = document.querySelector(`.ed-layer-op[data-layer-idx="${state.activeLayer}"]`);
@@ -4820,6 +5275,7 @@
     const cur = curLayer();
     if (!cur) return;
     cur.blend = val || 'source-over';
+    state._thumbDirty = true;
     renderAll();
   };
 
@@ -5752,6 +6208,7 @@
 
     drawRulers(vpW, vpH);
     syncGuide3DBar();
+    scheduleThumbRefresh();
     const hud = $('ed-hud');
     if (hud) {
       const _metas = state.pages.map(e => e.meta);
@@ -6859,7 +7316,7 @@
       const rp = resolveLayerProps(l);
       if (!rp.visible) return;
       if (l.isGuide3D) {
-        if (!l.exportable) return;
+        if (!l.exportable && !(opts && opts.previewRaster)) return;
         if (l.guide3d && window.EdGuide3D) {
           octx.save();
           octx.globalAlpha = rp.opacity;
@@ -6868,7 +7325,10 @@
         }
         return;
       }
-      if (rp.isRef) return; // referência e marcações (kind 'bleed-marks') nunca entram no achatado limpo
+      // Referência/guia nunca entram no achatado limpo (exportação);
+      // na miniatura (previewRaster) entram como no preview. Marcações
+      // paramétricas (bleed-marks) são overlay de tela: fora dos dois.
+      if (rp.isRef && !(opts && opts.previewRaster && l.kind !== 'bleed-marks')) return;
       if (!l.isGroup) {
         octx.save();
         octx.globalAlpha = rp.opacity;
@@ -6998,7 +7458,13 @@
           const r = await fetch('/api/image/decode-psd', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ data_b64: btoa(bin) }) });
           const d = await r.json().catch(() => ({}));
           if (!r.ok || !d.ok) throw new Error(d.message || 'Falha ao ler .PSD');
-          loadImageUrlIntoEditor(d.data_url, file.name.replace(/\.[^.]+$/, ''));
+          if (d.btpic && Array.isArray(d.btpic.layers)) {
+            await loadBtpicData(d.btpic, file.name);
+            if (window.setStatus) setStatus(`📂 "${file.name}" aberto com ${d.btpic.layers.length} camada(s) do PSD.` + ((d.warnings || []).length ? ' Avisos: ' + d.warnings.join(' ') : ''));
+          } else {
+            loadImageUrlIntoEditor(d.data_url, file.name.replace(/\.[^.]+$/, ''));
+            if ((d.warnings || []).length && window.setStatus) setStatus(d.warnings.join(' '));
+          }
         } catch (e) { alert('Não foi possível abrir o PSD: ' + e.message); }
         finally { if (window.hideLoading) hideLoading(); }
       })();
@@ -7423,6 +7889,7 @@
         if (ld.panelOverflow) nl.panelOverflow = true;
         if (ld.panelHiddenFrame) nl.panelHiddenFrame = true;
         if (ld.textData && typeof ld.textData === 'object') nl.textData = ld.textData;
+        if (ld.psdText && typeof ld.psdText === 'object') nl.psdText = ld.psdText;
         if (ld.btmask && typeof ld.btmask === 'object') nl.btmask = ld.btmask;
       if (ld.data_url && !nl.isGroup) {
         await new Promise(res => {
@@ -9508,6 +9975,15 @@
     } else {
       window.edOpenWordArt(null, $('ed-txt-val')?.value || '', state.pendingTextPt);
     }
+  };
+
+  // Texto PSD complexo entrou como raster; o texto extraído fica guardado
+  // (psdText) e só vira editável por decisão explícita do usuário.
+  window.edRecoverPsdText = function () {
+    const l = curLayer();
+    if (!l || l.textData || !l.psdText || !l.psdText.suggestedTextData) return;
+    applyTextData(JSON.parse(JSON.stringify(l.psdText.suggestedTextData)), l, null);
+    if (window.setStatus) setStatus('🅣 Texto PSD recuperado como editável — confira fonte/métrica (Ctrl+Z desfaz).');
   };
 
   window.edRasterizeTextLayer = function () {

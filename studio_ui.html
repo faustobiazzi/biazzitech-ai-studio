@@ -193,7 +193,7 @@
       </div>
     </div>
     <div class="proj-exp-filter">
-      <input id="proj-exp-filter" placeholder="Filtrar arquivos..." oninput="projRenderTree()">
+      <input id="proj-exp-filter" placeholder="Filtrar arquivos... (ex.: *.psd)" title="Texto busca por parte do nome/caminho; * é curinga: *.psd, *.ps*, *nome*, nome*.ext" aria-label="Filtrar arquivos da árvore (aceita curinga, ex.: *.psd)" oninput="projRenderTree()">
     </div>
     <div class="proj-exp-sort">
       <label for="proj-exp-sort">Organizar:</label>
@@ -445,6 +445,13 @@
     <select id="gallery-owner" class="gallery-owner" style="display:none" onchange="document.getElementById('image-gallery').innerHTML=''; loadGallery()" title="Administradores veem as imagens de todos os usuários">
       <option value="all">Galeria: de todos os usuários</option>
       <option value="mine">Galeria: só as minhas</option>
+    </select>
+    <input id="gallery-search" class="gallery-owner" type="search" placeholder="Buscar na galeria... (ex.: *.psd)" title="Busca por nome, descrição/prompt e caminho; * é curinga: *.psd, *.ps*, *nome*, nome*.ext" aria-label="Buscar na galeria (aceita curinga, ex.: *.psd)" oninput="applyGalleryFilters()">
+    <select id="gallery-sort" class="gallery-owner" onchange="setGallerySort(this.value)" title="Organizar os cartões da galeria" aria-label="Organizar galeria">
+      <option value="default">Organizar: padrão</option>
+      <option value="type">Organizar: tipo/extensão (agrupado)</option>
+      <option value="name-asc">Organizar: nome A–Z</option>
+      <option value="name-desc">Organizar: nome Z–A</option>
     </select>
     <select id="gallery-story" class="gallery-owner" onchange="filterGalleryByStory()" title="Filtrar galeria por universo / história">
       <option value="">Todas as histórias</option>
@@ -909,6 +916,18 @@
             <option value="screen">Tela (luz)</option>
             <option value="overlay">Sobrepor</option>
             <option value="lighter">Adicionar (brilho)</option>
+            <option value="darken">Escurecer</option>
+            <option value="lighten">Clarear</option>
+            <option value="color-dodge">Subexposição de cor</option>
+            <option value="color-burn">Superexposição de cor</option>
+            <option value="hard-light">Luz forte</option>
+            <option value="soft-light">Luz suave</option>
+            <option value="difference">Diferença</option>
+            <option value="exclusion">Exclusão</option>
+            <option value="hue">Matiz</option>
+            <option value="saturation">Saturação</option>
+            <option value="color">Cor</option>
+            <option value="luminosity">Luminosidade</option>
           </select>
         </label>
       </div>
@@ -2198,6 +2217,9 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
         <option value="320x440">320×440 (máximo)</option>
       </select>
     </label>
+    <label style="font-size:var(--fs-md);display:inline-flex;align-items:center;gap:5px;cursor:pointer" title="Opt-in: borra miniaturas da Galeria e a prévia da árvore de imagens que você marcou manualmente como conteúdo adulto (menu de contexto). Desligado por padrão; desligado, nada borra e as marcações continuam guardadas. Sem detector automático nesta etapa.">
+      <input type="checkbox" id="cfg-adult-blur" onchange="btSetAdultBlur(this.checked)"> Borrar prévias de conteúdo adulto (marcação manual)
+    </label>
     <span id="cfg-start-msg" style="font-size:var(--fs-md);color:var(--muted)"></span>
   </div>
   <div id="cfg-pane-providers" class="cfg-pane" style="display:none">
@@ -2259,7 +2281,7 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
         <h3 style="margin:0 0 10px 0;font-size:var(--fs-xl);color:var(--accent)">🗂 Datalog de Alterações (Majors &amp; Minors)</h3>
         <div style="display:flex;flex-direction:column;gap:8px;font-size:var(--fs-lg);line-height:1.5">
           <div>
-            <strong>v1.13.0 (Atual)</strong> — <b>Atualização consolidada:</b> acessibilidade por teclado/foco; arquivos do servidor para admin via rede com menu de contexto completo na árvore; obras hierárquicas; Galeria com imagens dos projetos, árvore lateral colapsável, miniaturas ajustáveis e ações em menu de contexto; prévia ao passar o mouse; PSD/PSB/XCF/LIP/ORA/KRA e formatos vizinhos; acentos em textos antigos preservados; cancelar carregamentos; árvore preservando colapso e scroll; modo compacto da moldura do app em uma linha com botões externos no menu ☰; correções de usabilidade e desempenho.<br>
+            <strong>v1.13.0 (Atual)</strong> — <b>Atualização consolidada:</b> acessibilidade por teclado/foco; arquivos do servidor para admin via rede com menu de contexto completo na árvore; obras hierárquicas; Galeria com imagens dos projetos, árvore lateral colapsável, miniaturas ajustáveis e ações em menu de contexto; prévia ao passar o mouse; PSD/PSB/XCF/LIP/ORA/KRA e formatos vizinhos; acentos em textos antigos preservados; cancelar carregamentos; árvore preservando colapso e scroll; modo compacto da moldura do app em uma linha com botões externos no menu ☰; PSD/PSB abre em camadas editáveis (editor, árvore e Galeria, com .btpic anexo) e texto PSD simples entra editável (raster original preservado até editar; complexo fica raster com texto guardado p/ recuperar); busca com curinga (*.psd) e organizar por tipo/extensão na árvore e na Galeria; marcação manual de conteúdo adulto com opt-in para borrar prévias da Galeria/árvore (sem detector, revelar temporário sem desmarcar); menu de contexto nas camadas dos editores de imagem e vídeo (propriedades, ordem ±1/±2/frente/trás, duplicar, texto) e miniatura da página com o mesmo raster do preview; correções de usabilidade e desempenho.<br>
             <strong>v1.12.29</strong> — <b>Árvore estável:</b> colapso de obra/pasta e scroll preservados ao selecionar/abrir e no rerender.<br>
             <strong>v1.12.28</strong> — <b>Cancelar carregamento:</b> barras de progresso e loader de abrir arquivo do projeto têm botão Cancelar (AbortController), pra não ficar preso esperando.<br>
             <strong>v1.12.27</strong> — <b>PSD grayscale abre e pré-visualiza:</b> decoder do composite cobre Grayscale/Indexed/CMYK/Lab/Bitmap, 1/8/16/32 bits, raw/RLE/ZIP e PSB (só stdlib, lite incluso); miniatura não quebra mais no seek do Pillow nem devolve PSD cru; PSD/BMP/TIF abrem no Editor de Imagens pelo projeto, galeria e arquivo local.<br>
@@ -2709,7 +2731,7 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
     </div>
     <label class="mini-btn" style="cursor:pointer;text-align:center;padding:8px">
       📂 Escolher arquivo (JPG, BMP, GIF, PNG, PSD ou BTPIC)
-      <input type="file" id="gal-imp-file" accept=".jpg,.jpeg,.bmp,.gif,.png,.psd,.btpic,image/*" style="display:none" onchange="onGalleryImportFile(this)">
+      <input type="file" id="gal-imp-file" accept=".jpg,.jpeg,.bmp,.gif,.png,.psd,.psb,.btpic,image/*" style="display:none" onchange="onGalleryImportFile(this)">
     </label>
     <div id="gal-imp-prev-wrap" style="display:none;flex-direction:column;align-items:center;gap:6px;padding:8px;border:1px solid var(--border);border-radius:8px;background:repeating-conic-gradient(#1c2028 0% 25%,#252a35 0% 50%) 50%/16px 16px">
       <img id="gal-imp-preview" alt="Pré-visualização" style="max-width:100%;max-height:220px;object-fit:contain;border-radius:4px">

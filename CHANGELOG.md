@@ -4,6 +4,11 @@
 > Versao resumida: inclusoes de recursos e correcoes de usabilidade e desempenho.
 
 ## v1.13.0 — 2026-12-18
+- **Menu de contexto nas camadas (imagem + vídeo)**
+- **PSD/PSB abre em camadas**
+- **Texto PSD editável**
+- **Conteúdo adulto (marcação manual, opt-in)**
+- **Busca com curinga + organizar por tipo nos dois lugares**
 - **Atualização consolidada (1.12.11–1.12.29)**
 
 ## v1.12.29 — 2026-12-18

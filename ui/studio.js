@@ -780,11 +780,112 @@ function galleryFmtSize(n) {
   return (n / 1048576).toFixed(1) + ' MB';
 }
 
+
+// ----- conteudo adulto: marcacao manual + borrar previas (opt-in) -----
+// Sem detector nesta etapa: so o usuario marca/desmarca (menu de contexto
+// da Galeria e da arvore). Opt-in desligado por padrao; desligado, nada
+// borra e as marcacoes continuam guardadas/editaveis. Revelar e
+// temporario por item nesta sessao e nunca desmarca.
+const BT_ADULT_BLUR_KEY = 'bt_adult_blur';
+const btAdultRevealed = new Set();
+function btAdultBlurEnabled() {
+  try { return localStorage.getItem(BT_ADULT_BLUR_KEY) === '1'; } catch (e) { return false; }
+}
+function btSetAdultBlur(on) {
+  try { localStorage.setItem(BT_ADULT_BLUR_KEY, on ? '1' : '0'); } catch (e) {}
+  const cb = document.getElementById('cfg-adult-blur');
+  if (cb) cb.checked = !!on;
+  document.querySelectorAll('#image-gallery .img-card').forEach(btRefreshAdultCard);
+  if (window.projHideHoverPreview) window.projHideHoverPreview();
+  setStatus(on ? 'Prévias de imagens marcadas como conteúdo adulto serão borradas.'
+               : 'Borrar prévias de conteúdo adulto desligado (marcações guardadas).');
+}
+window.btAdultBlurEnabled = btAdultBlurEnabled;
+window.btSetAdultBlur = btSetAdultBlur;
+async function btSetAdultMark(path, fileName, adult) {
+  const r = await fetch('/api/image/adult-mark', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path: path || '', file_name: fileName || '', adult: !!adult }),
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok || !d.ok) throw new Error(d.message || ('HTTP ' + r.status));
+  return d;
+}
+window.btSetAdultMark = btSetAdultMark;
+function btAdultCardKey(card) {
+  return card.dataset.path || card.dataset.file || card.dataset.name || '';
+}
+function btRefreshAdultCard(card) {
+  if (!card || !card.dataset) return;
+  const img = card.querySelector(':scope > img');
+  const btn = card.querySelector(':scope > .bt-adult-reveal');
+  if (!img || !btn) return;
+  const marked = card.dataset.adult === '1';
+  const revealed = btAdultRevealed.has(btAdultCardKey(card));
+  const blurred = marked && btAdultBlurEnabled() && !revealed;
+  img.classList.toggle('bt-adult-blurred', blurred);
+  card.classList.toggle('bt-adult-card-blurred', blurred);
+  btn.style.display = (marked && btAdultBlurEnabled()) ? '' : 'none';
+  btn.classList.toggle('bt-adult-reveal-on', revealed && marked && btAdultBlurEnabled());
+  btn.textContent = blurred ? 'Conteúdo adulto — clique para revelar' : 'Ocultar prévia';
+  btn.setAttribute('aria-pressed', revealed ? 'true' : 'false');
+  btn.setAttribute('aria-label', blurred
+    ? 'Conteúdo adulto. Revelar prévia temporariamente, sem desmarcar'
+    : 'Ocultar prévia de conteúdo adulto novamente');
+  if (blurred) {
+    if (img.dataset.btAlt == null) img.dataset.btAlt = img.alt || '';
+    img.alt = 'Imagem marcada como conteúdo adulto (prévia borrada)';
+    img.title = 'Conteúdo adulto — use o selo para revelar ou o menu para abrir';
+  } else if (img.dataset.btAlt != null) {
+    img.alt = img.dataset.btAlt;
+    img.title = card.dataset.source === 'project'
+      ? 'Clique para abrir no Editor de Imagens' : 'Clique para abrir';
+  }
+}
+window.btRefreshAdultCard = btRefreshAdultCard;
+function btAttachAdultCard(card, adult) {
+  card.dataset.adult = adult ? '1' : '0';
+  const btn = el('button', 'bt-adult-reveal', 'Conteúdo adulto — clique para revelar');
+  btn.type = 'button';
+  btn.setAttribute('aria-pressed', 'false');
+  btn.onclick = e => {
+    e.preventDefault(); e.stopPropagation();
+    const key = btAdultCardKey(card);
+    if (btAdultRevealed.has(key)) btAdultRevealed.delete(key);
+    else btAdultRevealed.add(key);
+    btRefreshAdultCard(card);
+  };
+  card.appendChild(btn);
+  btRefreshAdultCard(card);
+  return btn;
+}
+function btAdultMenuItem(card, path, fileName) {
+  const marked = card.dataset.adult === '1';
+  return {
+    label: marked ? 'Desmarcar conteúdo adulto (seguro)' : 'Marcar como conteúdo adulto',
+    title: 'Marcação manual guardada no Studio; o arquivo original não muda',
+    action: async () => {
+      try {
+        const d = await btSetAdultMark(path, fileName, !marked);
+        card.dataset.adult = d.adult_content ? '1' : '0';
+        if (d.adult_content) btAdultRevealed.delete(btAdultCardKey(card));
+        btRefreshAdultCard(card);
+        setStatus(d.adult_content ? 'Marcada como conteúdo adulto.'
+                                  : 'Desmarcada: tratada como segura.');
+      } catch (e) { alert('Não deu para marcar: ' + e.message); }
+    },
+  };
+}
+
 function buildImageCard(data, prompt) {
   const effectivePrompt = prompt !== undefined ? prompt : (data.prompt || '');
   const src = data.data_url || data.url;
   const card = el('div', 'img-card');
   if (data.file_name) card.dataset.file = data.file_name;
+  card.dataset.name = data.file_name || data.label || '';
+  card.dataset.ext = ((data.file_name || '').match(/\.[a-z0-9]+$/i) || [''])[0].toLowerCase();
+  card.dataset.search = [data.file_name, data.label, effectivePrompt, data.model,
+    data.universe_name, data.work_title].filter(Boolean).join(' ');
   if (data.url) card.dataset.url = data.url;
   const img = el('img');
   img.src = src;
@@ -897,8 +998,10 @@ function buildImageCard(data, prompt) {
         data.prompt ? 'Prompt: ' + data.prompt : 'Sem prompt registrado.',
         'Caminho: ' + (data.saved_path || '—'),
       ].filter(Boolean).join('\n')) },
+    btAdultMenuItem(card, data.saved_path || '', data.file_name || ''),
     { label: '🗑 Excluir', className: 'danger', disabled: noFile, action: deleteIt },
   ]);
+  btAttachAdultCard(card, !!data.adult_content);
   card.appendChild(footer);
   return card;
 }
@@ -977,6 +1080,10 @@ function buildProjectImageCard(im) {
   card.dataset.universeId = im.universe_id || '';
   card.dataset.workId = im.work_id || '';
   card.dataset.folder = im.folder || '';
+  card.dataset.name = im.name || '';
+  card.dataset.ext = (im.ext || ((im.name || '').match(/\.[a-z0-9]+$/i) || [''])[0]).toLowerCase();
+  card.dataset.search = [im.name, im.path, im.folder, im.prompt,
+    im.universe_name, im.work_title].filter(Boolean).join(' ');
   const img = el('img');
   img.loading = 'lazy'; img.alt = im.name || 'Imagem do projeto';
   img.title = 'Clique para abrir no Editor de Imagens';
@@ -1066,27 +1173,103 @@ function buildProjectImageCard(im) {
         im.prompt ? 'Prompt: ' + im.prompt : 'Sem prompt/metadados de geração registrados.',
         'Caminho: ' + im.path,
       ].filter(Boolean).join('\n')) },
+    btAdultMenuItem(card, im.path, ''),
     { label: '🗑 Excluir arquivo…', className: 'danger', action: async () => {
         if (!confirm('Excluir “' + im.name + '” do disco do servidor?\n\n' + im.path)) return;
         try { await projectFileAction(im, 'delete'); card.remove(); setStatus('Arquivo excluído.'); }
         catch (e) { alert(e.message); }
       } },
   ]);
+  btAttachAdultCard(card, !!im.adult_content);
   card.appendChild(footer);
   return card;
 }
 
 function applyGalleryProjectFilter() {
   const f = galleryProjectFilter;
-  document.querySelectorAll('#image-gallery .img-card[data-source="project"]').forEach(c => {
-    const ok = (!f.universe_id || c.dataset.universeId === f.universe_id)
-      && (!f.work_id || c.dataset.workId === f.work_id)
-      && (!f.folder || c.dataset.folder === f.folder || (c.dataset.folder || '').startsWith(f.folder + '/'));
-    c.style.display = ok ? '' : 'none';
-  });
   document.querySelectorAll('#gallery-project-tree button').forEach(b =>
     b.classList.toggle('active', b.dataset.filter === JSON.stringify(f)));
+  applyGalleryFilters();
 }
+
+// Filtro unificado da Galeria: historia + pasta de projeto + busca com
+// curinga (*.psd etc., mesmo matcher da arvore). Um so lugar decide o
+// display, para um filtro nao desfazer o outro.
+function applyGalleryFilters() {
+  const story = document.getElementById('gallery-story')?.value || '';
+  const q = document.getElementById('gallery-search')?.value || '';
+  const f = galleryProjectFilter;
+  const match = window.btWildcardMatch
+    || ((query, texts) => !query || texts.join(' ').toLowerCase()
+        .includes(String(query).toLowerCase()));
+  document.querySelectorAll('#image-gallery .img-card').forEach(c => {
+    let ok = true;
+    if (story === '__none__') ok = !(c.dataset.universeId || c.dataset.workId);
+    else if (story.startsWith('u:')) ok = c.dataset.universeId === story.slice(2);
+    else if (story.startsWith('w:')) ok = c.dataset.workId === story.slice(2);
+    if (ok && c.dataset.source === 'project') {
+      ok = (!f.universe_id || c.dataset.universeId === f.universe_id)
+        && (!f.work_id || c.dataset.workId === f.work_id)
+        && (!f.folder || c.dataset.folder === f.folder
+            || (c.dataset.folder || '').startsWith(f.folder + '/'));
+    }
+    if (ok && q.trim()) {
+      ok = match(q, [c.dataset.name || c.dataset.file || '',
+                     c.dataset.search || '', c.dataset.path || '']);
+    }
+    c.style.display = ok ? '' : 'none';
+  });
+}
+window.applyGalleryFilters = applyGalleryFilters;
+
+// Organizar galeria: padrao (ordem de chegada) / tipo-extensao agrupado
+// (extensao + nome) / nome. Reordena os cartoes no DOM; a ordem padrao
+// e restaurada pelo indice gravado na primeira ordenacao.
+let gallerySortMode = 'default';
+try { gallerySortMode = localStorage.getItem('bt_gallery_sort') || 'default'; } catch (e) {}
+function galleryCardName(c) {
+  return String(c.dataset.name || c.dataset.file || '').toLowerCase();
+}
+function applyGallerySort() {
+  const gal = document.getElementById('image-gallery');
+  if (!gal) return;
+  const cards = [...gal.querySelectorAll(':scope > .img-card')];
+  cards.forEach((c, i) => {
+    if (c.dataset.defaultIndex == null) c.dataset.defaultIndex = String(i);
+  });
+  const byName = (a, b) => galleryCardName(a).localeCompare(
+    galleryCardName(b), 'pt-BR', { sensitivity: 'base', numeric: true });
+  if (gallerySortMode === 'type') {
+    cards.sort((a, b) => String(a.dataset.ext || '')
+      .localeCompare(String(b.dataset.ext || '')) || byName(a, b));
+  } else if (gallerySortMode === 'name-asc') cards.sort(byName);
+  else if (gallerySortMode === 'name-desc') cards.sort((a, b) => byName(b, a));
+  else cards.sort((a, b) => Number(a.dataset.defaultIndex)
+    - Number(b.dataset.defaultIndex));
+  cards.forEach(c => gal.appendChild(c));
+}
+function setGallerySort(mode) {
+  gallerySortMode = ['type', 'name-asc', 'name-desc'].includes(mode)
+    ? mode : 'default';
+  try { localStorage.setItem('bt_gallery_sort', gallerySortMode); } catch (e) {}
+  applyGallerySort();
+}
+window.setGallerySort = setGallerySort;
+window.btGallerySortCards = (cards, mode) => {
+  const byName = (a, b) => String(a.name || '').toLowerCase().localeCompare(
+    String(b.name || '').toLowerCase(), 'pt-BR',
+    { sensitivity: 'base', numeric: true });
+  const arr = cards.slice();
+  if (mode === 'type') arr.sort((a, b) => String(a.ext || '')
+    .localeCompare(String(b.ext || '')) || byName(a, b));
+  else if (mode === 'name-asc') arr.sort(byName);
+  else if (mode === 'name-desc') arr.sort((a, b) => byName(b, a));
+  return arr;
+};
+(function initGallerySort() {
+  const sel = document.getElementById('gallery-sort');
+  if (sel) sel.value = gallerySortMode;
+})();
 
 function applyGalleryTreeCollapsed(collapsed) {
   const sb = document.getElementById('gallery-project-sidebar');
@@ -1199,8 +1382,8 @@ async function loadProjectGalleryImages() {
     (d.images || []).forEach(im => gal.appendChild(buildProjectImageCard(im)));
     if (sidebar) sidebar.style.display = '';
     renderGalleryProjectTree(d.universes || [], d.images || []);
-    if (window.filterGalleryByStory) filterGalleryByStory();
-    applyGalleryProjectFilter();
+    applyGallerySort();
+    applyGalleryFilters();
   } catch (e) {
     if (sidebar) sidebar.style.display = ''; if (nav) nav.textContent = 'Imagens dos projetos: ' + e.message;
   }
@@ -1209,6 +1392,10 @@ async function loadProjectGalleryImages() {
 let _loadingGallery = false;
 let galleryAdmin = false, galleryMe = '';
 
+document.addEventListener('DOMContentLoaded', () => {
+  const cb = document.getElementById('cfg-adult-blur');
+  if (cb) cb.checked = btAdultBlurEnabled();
+});
 async function loadGallery(notify) {
   if (_loadingGallery) return;
   _loadingGallery = true;
@@ -1245,6 +1432,8 @@ async function loadGallery(notify) {
     for (const im of list) {
       let card = byFile.get(im.file_name);
       if (card) {
+        card.dataset.adult = im.adult_content ? '1' : '0';
+        btRefreshAdultCard(card);
         // Se a imagem foi editada/alterada no disco, reconstrói o cartão com o cache-buster novo
         if (im.url && card.dataset.url && card.dataset.url !== im.url) {
           const fresh = buildImageCard(im, im.prompt || '');
@@ -1258,6 +1447,8 @@ async function loadGallery(notify) {
       }
     }
     if (source === 'both') await loadProjectGalleryImages();
+    applyGallerySort();
+    applyGalleryFilters();
     if (notify) setStatus(list.length + ' imagem(ns) sincronizada(s) na galeria.');
   } catch (e) {} finally {
     _loadingGallery = false;
@@ -4655,7 +4846,7 @@ window.onGalleryImportFile = async function (input) {
       dataUrl = await composeBtpicPreview(data, bw, bh);
       btpicJson = txt;
       dims = `${bw}×${bh}px · ${data.layers.length} camada(s) (.btpic)`;
-    } else if (ext === 'psd') {
+    } else if (ext === 'psd' || ext === 'psb') {
       // O servidor aceita até 60 MB por pedido; em base64 o arquivo cresce ~4/3.
       if (file.size * 4 / 3 > 58 * 1024 * 1024) {
         throw new Error(`PSD grande demais (${(file.size / 1048576).toFixed(1)} MB; máx. ~43 MB). Exporte uma versão achatada/menor.`);
@@ -4674,7 +4865,13 @@ window.onGalleryImportFile = async function (input) {
       const d = await r.json().catch(() => ({}));
       if (!r.ok || !d.ok) throw new Error(d.message || 'Falha ao ler .PSD');
       dataUrl = d.data_url;
-      dims = `${d.width}×${d.height}px · PSD mesclado`;
+      if (d.btpic && Array.isArray(d.btpic.layers)) {
+        btpicJson = JSON.stringify(d.btpic);
+        dims = `${d.width}×${d.height}px · PSD com ${d.btpic.layers.length} camada(s) (projeto .btpic anexo)`;
+      } else {
+        dims = `${d.width}×${d.height}px · PSD mesclado`;
+      }
+      if ((d.warnings || []).length) dims += ' · ' + d.warnings.join(' ');
     } else {
       const rawUrl = await new Promise((res, rej) => {
         const rd = new FileReader();
