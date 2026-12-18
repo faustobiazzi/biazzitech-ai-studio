@@ -183,8 +183,8 @@ class NetworkFilesTest(unittest.TestCase):
         def load(p):
             with open(os.path.join(root, p), encoding="utf-8") as f:
                 return f.read()
-        self.assertEqual(load("VERSION").strip(), "1.13.0")
-        self.assertIn("v1.13.0 (Atual)", load("studio_ui.html"))
+        self.assertEqual(load("VERSION").strip(), "1.13.1")
+        self.assertIn("v1.13.1 (Atual)", load("studio_ui.html"))
         self.assertIn("## v1.12.14", load("CHANGELOG.md"))
         js = load("ui/project_ide.js")
         for frag in ("projFileContextMenu", "oncontextmenu", "open_system",

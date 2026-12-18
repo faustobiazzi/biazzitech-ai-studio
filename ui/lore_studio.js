@@ -4,8 +4,368 @@
     universes: [],
     roles: [],
     activeUid: '',
-    activeWorkId: ''
+    activeWorkId: '',
+    focusKey: ''
   };
+
+  function esc(v) {
+    return String(v == null ? '' : v).replace(/[&<>"']/g, c => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[c]));
+  }
+
+  async function reload(focusKey) {
+    if (focusKey) st.focusKey = focusKey;
+    await loadLoreUniverses();
+    if (st.focusKey) {
+      const el = document.querySelector(`[data-lore-focus="${st.focusKey}"]`);
+      if (el) el.focus({ preventScroll: true });
+      st.focusKey = '';
+    }
+  }
+
+  // Menu de contexto acessível, mesmo padrão dos menus de camada:
+  // botão direito ou Shift+F10/Menu, setas/Home/End/Esc, foco volta.
+  function closeMenu() {
+    const m = $('lore-ctx-menu');
+    if (m) m.remove();
+    document.removeEventListener('mousedown', menuOutside, true);
+  }
+  function menuOutside(e) {
+    const m = $('lore-ctx-menu');
+    if (m && !m.contains(e.target)) closeMenu();
+  }
+  function showMenu(x, y, items, returnEl) {
+    closeMenu();
+    const menu = document.createElement('div');
+    menu.id = 'lore-ctx-menu';
+    menu.className = 'vid-ctx-menu lore-ctx-menu';
+    menu.setAttribute('role', 'menu');
+    menu.style.display = 'flex';
+    const btns = [];
+    items.forEach(it => {
+      if (it.sep) {
+        const hr = document.createElement('div');
+        hr.className = 'lore-ctx-sep';
+        hr.setAttribute('role', 'separator');
+        menu.appendChild(hr);
+        return;
+      }
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.setAttribute('role', 'menuitem');
+      b.textContent = it.label;
+      if (it.danger) b.style.color = '#ff8a80';
+      if (it.disabled) {
+        b.disabled = true;
+        if (it.reason) b.title = it.reason;
+      }
+      b.onclick = async () => {
+        closeMenu();
+        try { await it.action(); }
+        catch (e) { alert(e.message); }
+        if (returnEl && document.contains(returnEl)) returnEl.focus({ preventScroll: true });
+      };
+      menu.appendChild(b);
+      btns.push(b);
+    });
+    document.body.appendChild(menu);
+    const r = menu.getBoundingClientRect();
+    menu.style.left = Math.max(4, Math.min(x, innerWidth - r.width - 8)) + 'px';
+    menu.style.top = Math.max(4, Math.min(y, innerHeight - r.height - 8)) + 'px';
+    document.addEventListener('mousedown', menuOutside, true);
+    menu.addEventListener('keydown', e => {
+      const enabled = btns.filter(b => !b.disabled);
+      const i = enabled.indexOf(document.activeElement);
+      let n = null;
+      if (e.key === 'ArrowDown') n = enabled[(i + 1) % enabled.length];
+      else if (e.key === 'ArrowUp') n = enabled[(i - 1 + enabled.length) % enabled.length];
+      else if (e.key === 'Home') n = enabled[0];
+      else if (e.key === 'End') n = enabled[enabled.length - 1];
+      else if (e.key === 'Escape') {
+        closeMenu();
+        if (returnEl) returnEl.focus({ preventScroll: true });
+        return;
+      } else return;
+      e.preventDefault();
+      if (n) n.focus();
+    });
+    const first = btns.find(b => !b.disabled);
+    if (first) first.focus();
+  }
+  function menuAtEvent(e, items, el) {
+    e.preventDefault();
+    e.stopPropagation();
+    const r = el.getBoundingClientRect();
+    const x = e.clientX || r.left;
+    const y = e.clientY || r.bottom;
+    showMenu(x, y, items, el);
+  }
+  function menuKeys(e, itemsFn, el) {
+    if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
+      menuAtEvent(e, itemsFn(), el);
+      return true;
+    }
+    return false;
+  }
+
+  // Diálogo direto no objeto (editar/inserir), Esc cancela sem mudar.
+  function showDialog(title, bodyHtml, onSave) {
+    const prevFocus = document.activeElement;
+    const overlay = document.createElement('div');
+    overlay.className = 'lore-dialog-overlay';
+    overlay.innerHTML = `<div class="lore-dialog" role="dialog" aria-modal="true" aria-label="${esc(title)}">
+      <h3>${esc(title)}</h3><div class="lore-dialog-body">${bodyHtml}</div>
+      <div class="lore-dialog-actions">
+        <button type="button" class="mini-btn key-save" data-save>Salvar</button>
+        <button type="button" class="mini-btn" data-cancel>Cancelar</button>
+      </div></div>`;
+    document.body.appendChild(overlay);
+    const close = () => {
+      overlay.remove();
+      if (prevFocus && document.contains(prevFocus)) prevFocus.focus({ preventScroll: true });
+    };
+    overlay.querySelector('[data-cancel]').onclick = close;
+    overlay.addEventListener('mousedown', e => { if (e.target === overlay) close(); });
+    overlay.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
+    overlay.querySelector('[data-save]').onclick = async () => {
+      try {
+        if (await onSave(overlay) !== false) close();
+      } catch (err) { alert(err.message); }
+    };
+    const first = overlay.querySelector('input,select,textarea');
+    if (first) { first.focus(); if (first.select) first.select(); }
+    return overlay;
+  }
+  const field = (label, inner) =>
+    `<label class="lore-field"><span>${esc(label)}</span>${inner}</label>`;
+
+  function universeDialog(u, insert) {
+    // u = editar; insert = {beforeId} ou {afterId} para criar na posição
+    const title = u ? `Editar universo — ${u.name}`
+      : insert && insert.beforeId ? 'Novo universo (antes deste)'
+      : insert && insert.afterId ? 'Novo universo (depois deste)'
+      : 'Novo universo';
+    showDialog(title,
+      field('Nome', `<input id="ld-name" value="${esc(u ? u.name : '')}">`) +
+      field('Descrição', `<input id="ld-desc" value="${esc(u ? (u.description || '') : '')}">`) +
+      (u ? field('Posição (1 = primeiro)',
+        `<input id="ld-pos" type="number" min="1" max="${st.universes.length}" value="${st.universes.findIndex(x => x.id === u.id) + 1}">`) : ''),
+      async ov => {
+        const name = ov.querySelector('#ld-name').value.trim();
+        if (!name) { alert('Informe o nome do universo.'); return false; }
+        const description = ov.querySelector('#ld-desc').value;
+        if (u) {
+          await apiPost({ action: 'update_universe', universe_id: u.id, name, description });
+          const pos = parseInt(ov.querySelector('#ld-pos').value, 10);
+          const cur = st.universes.findIndex(x => x.id === u.id) + 1;
+          if (pos && pos !== cur) {
+            await apiPost({ action: 'move_universe', universe_id: u.id, to: pos - 1 });
+          }
+          await reload('u:' + u.id);
+        } else {
+          const created = await apiPost({
+            action: 'create_universe', name, description,
+            before_id: insert && insert.beforeId || null,
+            after_id: insert && insert.afterId || null
+          });
+          st.activeUid = created.id;
+          st.activeWorkId = '';
+          await reload('u:' + created.id);
+        }
+      });
+  }
+
+  function descendantsOf(u, wid) {
+    const out = new Set();
+    const walk = id => (u.works || []).forEach(w => {
+      if ((w.parent_id || null) === id && !out.has(w.id)) { out.add(w.id); walk(w.id); }
+    });
+    walk(wid);
+    return out;
+  }
+
+  function workDialog(u, w, create) {
+    // w = editar; create = {parentId, beforeId, afterId}
+    const title = w ? `Editar obra — ${w.title}` : 'Nova obra';
+    const roleOpts = (st.roles || []).map(r =>
+      `<option value="${esc(r.id)}" ${w && w.role === r.id ? 'selected' : ''}>${esc(r.label)}</option>`).join('');
+    const uniOpts = st.universes.map(x =>
+      `<option value="${esc(x.id)}" ${x.id === u.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('');
+    const ov = showDialog(title,
+      field('Título', `<input id="ld-title" value="${esc(w ? w.title : '')}">`) +
+      field('Papel', `<select id="ld-role">${roleOpts}</select>`) +
+      (w ? field('Universo', `<select id="ld-uni">${uniOpts}</select>`) : '') +
+      field('Obra pai', '<select id="ld-parent"></select>') +
+      field('Ordem cronológica (posição)',
+        `<input id="ld-order" type="number" min="1" value="${w ? w.order : (u.works || []).length + 1}">`) +
+      field('Resumo', `<input id="ld-summary" value="${esc(w ? (w.summary || '') : '')}">`),
+      async ov2 => {
+        const wtitle = ov2.querySelector('#ld-title').value.trim();
+        if (!wtitle) { alert('Informe o título da obra.'); return false; }
+        const role = ov2.querySelector('#ld-role').value;
+        const parentId = ov2.querySelector('#ld-parent').value || null;
+        const order = parseInt(ov2.querySelector('#ld-order').value, 10) || null;
+        const summary = ov2.querySelector('#ld-summary').value;
+        if (w) {
+          const destUid = ov2.querySelector('#ld-uni').value;
+          if (destUid !== u.id) {
+            await apiPost({ action: 'move_work', universe_id: u.id, work_id: w.id,
+              dest_universe_id: destUid, parent_id: parentId });
+            await apiPost({ action: 'upsert_work', universe_id: destUid, work_id: w.id,
+              title: wtitle, role, order, summary, parent_id: parentId });
+            st.activeUid = destUid;
+          } else {
+            await apiPost({ action: 'upsert_work', universe_id: u.id, work_id: w.id,
+              title: wtitle, role, order, summary, parent_id: parentId });
+          }
+          await reload('w:' + w.id);
+        } else {
+          const created = await apiPost({ action: 'upsert_work', universe_id: u.id,
+            title: wtitle, role, summary, parent_id: parentId,
+            order: (create && (create.beforeId || create.afterId)) ? null : order,
+            before_id: create && create.beforeId || null,
+            after_id: create && create.afterId || null });
+          await reload('w:' + created.id);
+        }
+      });
+    const parentSel = ov.querySelector('#ld-parent');
+    const uniSel = ov.querySelector('#ld-uni');
+    const fillParents = () => {
+      const target = st.universes.find(x => x.id === (uniSel ? uniSel.value : u.id)) || u;
+      const banned = w ? descendantsOf(u, w.id) : new Set();
+      if (w) banned.add(w.id);
+      const cur = w && target.id === u.id ? (w.parent_id || '')
+        : create && create.parentId ? create.parentId : '';
+      parentSel.innerHTML = '<option value="">(sem pai)</option>' +
+        (target.works || []).filter(x => !banned.has(x.id)).map(x =>
+          `<option value="${esc(x.id)}" ${x.id === cur ? 'selected' : ''}>${'  '.repeat(x.depth || 0)}${esc(x.title)}</option>`).join('');
+    };
+    fillParents();
+    if (uniSel) uniSel.onchange = fillParents;
+  }
+
+  async function moveUniverse(u, body) {
+    await apiPost({ action: 'move_universe', universe_id: u.id, ...body });
+    await reload('u:' + u.id);
+  }
+  async function moveWork(u, w, body) {
+    await apiPost({ action: 'move_work', universe_id: u.id, work_id: w.id, ...body });
+    await reload('w:' + w.id);
+  }
+
+  function universeMenuItems(u) {
+    const i = st.universes.findIndex(x => x.id === u.id);
+    const n = st.universes.length;
+    const at = (cond, reason) => cond ? { disabled: true, reason } : {};
+    return [
+      { label: '✎ Editar / propriedades…', action: () => universeDialog(u) },
+      { sep: true },
+      { label: '＋ Novo universo antes…', action: () => universeDialog(null, { beforeId: u.id }) },
+      { label: '＋ Novo universo depois…', action: () => universeDialog(null, { afterId: u.id }) },
+      { label: '＋ Nova obra neste universo…', action: () => { st.activeUid = u.id; renderUniversesList(); renderUniverseDetail(); workDialog(u, null, {}); } },
+      { sep: true },
+      { label: '↑ Subir uma', ...at(i <= 0, 'Já é o primeiro'), action: () => moveUniverse(u, { delta: -1 }) },
+      { label: '↑↑ Subir duas', ...at(i <= 0, 'Já é o primeiro'), action: () => moveUniverse(u, { delta: -2 }) },
+      { label: '⤒ Trazer para o início', ...at(i <= 0, 'Já é o primeiro'), action: () => moveUniverse(u, { to: 'start' }) },
+      { label: '↓ Descer uma', ...at(i >= n - 1, 'Já é o último'), action: () => moveUniverse(u, { delta: 1 }) },
+      { label: '↓↓ Descer duas', ...at(i >= n - 1, 'Já é o último'), action: () => moveUniverse(u, { delta: 2 }) },
+      { label: '⤓ Enviar para o fim', ...at(i >= n - 1, 'Já é o último'), action: () => moveUniverse(u, { to: 'end' }) },
+      { sep: true },
+      { label: '⎘ Duplicar estrutura (sem fatos)', action: async () => {
+          const c = await apiPost({ action: 'duplicate_universe', universe_id: u.id });
+          st.activeUid = c.id; await reload('u:' + c.id);
+        } },
+      { label: '🗑 Excluir universo…', danger: true, action: () => loreAskDelete(u) },
+    ];
+  }
+  window.loreUniverseContextMenu = async function (e, uid) {
+    if (!st.universes.length) await loadLoreUniverses();
+    const u = st.universes.find(x => x.id === uid);
+    if (u) menuAtEvent(e, universeMenuItems(u), e.currentTarget || document.body);
+  };
+
+  function workMenuItems(u, w) {
+    const siblings = (u.works || []).filter(
+      x => (x.parent_id || null) === (w.parent_id || null));
+    const i = siblings.findIndex(x => x.id === w.id);
+    const n = siblings.length;
+    const at = (cond, reason) => cond ? { disabled: true, reason } : {};
+    return [
+      { label: '✎ Editar / propriedades…', action: () => workDialog(u, w) },
+      { sep: true },
+      { label: '＋ Nova obra antes…', action: () => workDialog(u, null, { beforeId: w.id }) },
+      { label: '＋ Nova obra depois…', action: () => workDialog(u, null, { afterId: w.id }) },
+      { label: '＋ Nova obra filha…', action: () => workDialog(u, null, { parentId: w.id }) },
+      { sep: true },
+      { label: '↑ Subir uma', ...at(i <= 0, 'Primeira entre as irmãs'), action: () => moveWork(u, w, { delta: -1 }) },
+      { label: '↑↑ Subir duas', ...at(i <= 0, 'Primeira entre as irmãs'), action: () => moveWork(u, w, { delta: -2 }) },
+      { label: '⤒ Trazer para o início', ...at(i <= 0, 'Primeira entre as irmãs'), action: () => moveWork(u, w, { to: 'start' }) },
+      { label: '↓ Descer uma', ...at(i >= n - 1, 'Última entre as irmãs'), action: () => moveWork(u, w, { delta: 1 }) },
+      { label: '↓↓ Descer duas', ...at(i >= n - 1, 'Última entre as irmãs'), action: () => moveWork(u, w, { delta: 2 }) },
+      { label: '⤓ Enviar para o fim', ...at(i >= n - 1, 'Última entre as irmãs'), action: () => moveWork(u, w, { to: 'end' }) },
+      { sep: true },
+      { label: '⎘ Duplicar estrutura (sem fatos)', action: async () => {
+          const c = await apiPost({ action: 'duplicate_work', universe_id: u.id, work_id: w.id });
+          await reload('w:' + c.id);
+        } },
+      { label: '🗑 Excluir obra…', danger: true, action: async () => {
+          if (!confirm(`Excluir a obra "${w.title}"? As filhas sobem para o pai dela e os fatos ligados ficam no universo.`)) return;
+          await apiPost({ action: 'delete_work', universe_id: u.id, work_id: w.id });
+          await reload('u:' + u.id);
+        } },
+    ];
+  }
+
+  function smallBtn(label, title, onclick, disabled) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'ed-layer-btn';
+    b.textContent = label;
+    b.title = title;
+    b.setAttribute('aria-label', title);
+    if (disabled) b.disabled = true;
+    b.onclick = async e => {
+      e.stopPropagation();
+      try { await onclick(e); } catch (err) { alert(err.message); }
+    };
+    return b;
+  }
+
+  // Arrastar para reordenar (antes/depois conforme a metade do alvo).
+  let dragPayload = null;
+  function makeDraggable(el, payload, onDrop) {
+    el.draggable = true;
+    el.addEventListener('dragstart', e => {
+      dragPayload = payload;
+      e.dataTransfer.effectAllowed = 'move';
+      try { e.dataTransfer.setData('text/plain', payload.id); } catch (err) {}
+    });
+    el.addEventListener('dragend', () => { dragPayload = null; });
+    el.addEventListener('dragover', e => {
+      if (!dragPayload || dragPayload.kind !== payload.kind
+          || dragPayload.id === payload.id) return;
+      e.preventDefault();
+      const r = el.getBoundingClientRect();
+      el.classList.toggle('lore-drop-before', e.clientY < r.top + r.height / 2);
+      el.classList.toggle('lore-drop-after', e.clientY >= r.top + r.height / 2);
+    });
+    el.addEventListener('dragleave', () =>
+      el.classList.remove('lore-drop-before', 'lore-drop-after'));
+    el.addEventListener('drop', async e => {
+      el.classList.remove('lore-drop-before', 'lore-drop-after');
+      if (!dragPayload || dragPayload.kind !== payload.kind
+          || dragPayload.id === payload.id) return;
+      e.preventDefault();
+      const r = el.getBoundingClientRect();
+      const before = e.clientY < r.top + r.height / 2;
+      const dragged = dragPayload;
+      dragPayload = null;
+      try { await onDrop(dragged, before); }
+      catch (err) { alert(err.message); }
+    });
+  }
+
 
   function $(id) { return document.getElementById(id); }
 
@@ -175,27 +535,53 @@
     const box = $('lore-u-list');
     if (!box) return;
     box.innerHTML = '';
-    st.universes.forEach(u => {
+    st.universes.forEach((u, idx) => {
       const card = document.createElement('div');
       card.className = 'lore-card' + (u.id === st.activeUid ? ' active' : '');
       card.style.cursor = 'pointer';
-      card.onclick = () => { st.activeUid = u.id; st.activeWorkId = ''; renderUniversesList(); renderUniverseDetail(); };
+      card.tabIndex = 0;
+      card.dataset.loreFocus = 'u:' + u.id;
+      card.setAttribute('role', 'button');
+      card.setAttribute('aria-label',
+        `Universo ${u.name}, posição ${idx + 1} de ${st.universes.length}. Enter seleciona, Shift+F10 abre o menu.`);
+      const select = () => {
+        st.activeUid = u.id; st.activeWorkId = '';
+        renderUniversesList(); renderUniverseDetail();
+        const el = document.querySelector(`[data-lore-focus="u:${u.id}"]`);
+        if (el) el.focus({ preventScroll: true });
+      };
+      card.onclick = select;
+      card.onkeydown = async e => {
+        if (menuKeys(e, () => universeMenuItems(u), card)) return;
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); select(); }
+        else if (e.altKey && e.key === 'ArrowUp') { e.preventDefault(); await moveUniverse(u, { delta: -1 }); }
+        else if (e.altKey && e.key === 'ArrowDown') { e.preventDefault(); await moveUniverse(u, { delta: 1 }); }
+      };
+      card.oncontextmenu = e => menuAtEvent(e, universeMenuItems(u), card);
+      makeDraggable(card, { kind: 'universe', id: u.id }, async (dragged, before) => {
+        const du = st.universes.find(x => x.id === dragged.id);
+        if (du) await moveUniverse(du, before ? { before_id: u.id } : { after_id: u.id });
+      });
 
       const top = document.createElement('div');
       top.style.display = 'flex'; top.style.justifyContent = 'space-between'; top.style.alignItems = 'center';
       const title = document.createElement('strong');
       title.textContent = u.name;
-      const del = document.createElement('button');
-      del.className = 'ed-layer-btn'; del.textContent = '✕'; del.title = 'Excluir universo';
-      del.onclick = async e => {
-        e.stopPropagation();
-        loreAskDelete(u);
-      };
-      top.append(title, del);
+      const actions = document.createElement('span');
+      actions.style.display = 'flex'; actions.style.gap = '2px';
+      actions.append(
+        smallBtn('↑', `Subir ${u.name}`, () => moveUniverse(u, { delta: -1 }), idx === 0),
+        smallBtn('↓', `Descer ${u.name}`, () => moveUniverse(u, { delta: 1 }), idx === st.universes.length - 1),
+        smallBtn('✎', `Editar ${u.name}`, () => universeDialog(u)),
+        smallBtn('⋯', `Menu de ${u.name}`, e => menuAtEvent(e, universeMenuItems(u), card)),
+        smallBtn('✕', 'Excluir universo', () => loreAskDelete(u)),
+      );
+      top.append(title, actions);
 
       const sub = document.createElement('span');
       sub.className = 'ref-name';
-      sub.textContent = `${u.migrated ? '📁 pasta de projeto' : 'JSON (legado)'} · ${(u.works || []).length} obra(s) · ${(u.events || []).length} fato(s)`;
+      sub.textContent = `${u.migrated ? '📁 pasta de projeto' : 'JSON (legado)'} · ${(u.works || []).length} obra(s) · ${(u.events || []).length} fato(s)`
+        + (u.description ? ` · ${u.description}` : '');
       card.append(top, sub);
       box.appendChild(card);
     });
@@ -216,7 +602,8 @@
       .join('');
 
     box.innerHTML = `
-      <div class="ss-subhead"><strong>📚 ${u.name}</strong><span class="ref-name">Pastas vinculadas são lidas direto do disco (zero cópias)</span></div>
+      <div class="ss-subhead"><strong>📚 ${esc(u.name)}</strong><span class="ref-name">Pastas vinculadas são lidas direto do disco (zero cópias) · botão direito/Shift+F10 num universo ou obra abre o menu (editar, inserir, reordenar)</span>
+        <button type="button" class="mini-btn" id="lore-edit-universe">✎ Editar universo</button></div>
 
       <div class="lore-card">
         <strong>1. Obras / Histórias no Guarda-Chuva (ordem cronológica)</strong>
@@ -276,16 +663,46 @@
       </div>
     `;
 
+    const editU = $('lore-edit-universe');
+    if (editU) editU.onclick = () => universeDialog(u);
+
     // Render obras
     const lwList = $('lw-list');
     (u.works || []).forEach(w => {
+      const siblings = (u.works || []).filter(
+        x => (x.parent_id || null) === (w.parent_id || null));
+      const si = siblings.findIndex(x => x.id === w.id);
       const row = document.createElement('div');
-      row.style.display = 'flex'; row.style.gap = '6px'; row.style.alignItems = 'center'; row.style.marginLeft = ((w.depth || 0) * 18) + 'px';
-      row.innerHTML = `<span class="lore-badge">${w.order}. ${w.role}</span><strong>${w.title}</strong><span class="ref-name" style="flex:1">${w.summary || ''}</span>`;
-      const del = document.createElement('button');
-      del.className = 'ed-layer-btn'; del.textContent = '✕';
-      del.onclick = async () => { await apiPost({ action: 'delete_work', universe_id: u.id, work_id: w.id }); await loadLoreUniverses(); };
-      row.appendChild(del);
+      row.className = 'lore-work-row';
+      row.style.marginLeft = ((w.depth || 0) * 18) + 'px';
+      row.tabIndex = 0;
+      row.dataset.loreFocus = 'w:' + w.id;
+      row.setAttribute('aria-label',
+        `Obra ${w.title}, ordem ${w.order}. Shift+F10 abre o menu, Alt+setas reordenam.`);
+      row.innerHTML = `<span class="lore-badge">${w.order}. ${esc(w.role)}</span><strong>${esc(w.title)}</strong><span class="ref-name" style="flex:1">${esc(w.summary || '')}</span>`;
+      row.onkeydown = async e => {
+        if (menuKeys(e, () => workMenuItems(u, w), row)) return;
+        if (e.altKey && e.key === 'ArrowUp') { e.preventDefault(); await moveWork(u, w, { delta: -1 }); }
+        else if (e.altKey && e.key === 'ArrowDown') { e.preventDefault(); await moveWork(u, w, { delta: 1 }); }
+        else if (e.key === 'Enter') { e.preventDefault(); workDialog(u, w); }
+      };
+      row.oncontextmenu = e => menuAtEvent(e, workMenuItems(u, w), row);
+      row.ondblclick = () => workDialog(u, w);
+      makeDraggable(row, { kind: 'work', id: w.id }, async (dragged, before) => {
+        const dw = (u.works || []).find(x => x.id === dragged.id);
+        if (dw) await moveWork(u, dw, before ? { before_id: w.id } : { after_id: w.id });
+      });
+      row.append(
+        smallBtn('↑', `Subir ${w.title}`, () => moveWork(u, w, { delta: -1 }), si === 0),
+        smallBtn('↓', `Descer ${w.title}`, () => moveWork(u, w, { delta: 1 }), si === siblings.length - 1),
+        smallBtn('✎', `Editar ${w.title}`, () => workDialog(u, w)),
+        smallBtn('⋯', `Menu de ${w.title}`, e => menuAtEvent(e, workMenuItems(u, w), row)),
+        smallBtn('✕', `Excluir ${w.title}`, async () => {
+          if (!confirm(`Excluir a obra "${w.title}"? As filhas sobem para o pai dela.`)) return;
+          await apiPost({ action: 'delete_work', universe_id: u.id, work_id: w.id });
+          await reload('u:' + u.id);
+        }),
+      );
       lwList.appendChild(row);
     });
 
@@ -297,7 +714,7 @@
       sc.paths.forEach(p => {
         const row = document.createElement('div');
         row.style.display = 'flex'; row.style.gap = '6px'; row.style.alignItems = 'center';
-        row.innerHTML = `<span class="lore-badge">${sc.label}</span><span class="ref-name" style="flex:1;word-break:break-all">${p}</span>`;
+        row.innerHTML = `<span class="lore-badge">${esc(sc.label)}</span><span class="ref-name" style="flex:1;word-break:break-all">${esc(p)}</span>`;
         const del = document.createElement('button');
         del.className = 'ed-layer-btn'; del.textContent = '✕'; del.title = 'Desvincular (não apaga do disco)';
         del.onclick = async () => { await apiPost({ action: 'unlink_path', universe_id: u.id, work_id: sc.id || null, path: p }); await loadLoreUniverses(); };
@@ -354,6 +771,7 @@
       plan = await apiPost({ action: 'delete_plan', universe_id: u.id });
     } catch (e) { return alert(e.message); }
     const overlay = document.createElement('div');
+    overlay.className = 'bt-modal-overlay';
     overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;z-index:9999';
     const box = document.createElement('div');
     box.style.cssText = 'background:var(--hatch-widget-surface,#fff);color:var(--hatch-widget-text,#111);border-radius:10px;padding:16px;max-width:640px;width:92%;max-height:84vh;overflow:auto';
@@ -365,7 +783,7 @@
         ${check}<span style="flex:1;word-break:break-all"><strong>${name}</strong><br><span class="ref-name">${f.location} · ${tag}</span></span>
         <button class="mini-btn" data-open-loc="${i}">📂 Abrir local</button></div>`;
     }).join('') || '<div class="ref-name">Nenhum arquivo vinculado.</div>';
-    box.innerHTML = `<h3 style="margin-top:0">Excluir universo "${u.name}"?</h3>
+    box.innerHTML = `<h3 style="margin-top:0">Excluir universo "${esc(u.name)}"?</h3>
       <p class="ref-name">Escolha o que acontece com os arquivos. Nada é apagado sem esta confirmação.</p>
       <div>${filesHtml}</div>
       <p class="ref-name">Deletar apaga a <strong>pasta do projeto inteira</strong>${plan.migrated ? ` (${plan.inside_project} arquivo(s) dentro dela)` : ''} + só os arquivos externos <strong>marcados</strong> acima. Externo sem marca NÃO é apagado. Manter só retira os dados de conexão (entrada no lore_universes.json + project.json) e deixa os arquivos órfãos no disco.</p>

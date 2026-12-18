@@ -99,6 +99,86 @@ class TestAutoHideStatic(unittest.TestCase):
         self.assertIn("den.disabled = true", self.js)
 
 
+class TestModalAboveRibbon(unittest.TestCase):
+    """Regressão 1.13.1: ribbon auto-ocultar sobre Universos & Coerência.
+
+    Causa: .overlay tinha z-index 50 e a ribbon 80/90. Modal aberto
+    também não pode revelar a ribbon por hover/foco/toque/menu.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.js = load("ui", "studio.js")
+        cls.css = load("ui", "studio.css")
+        cls.html = load("studio_ui.html")
+        cls.lore = load("ui", "lore_studio.js")
+        cls.m3d = load("ui", "model3d_studio.js")
+
+    def _z(self, name):
+        import re
+        m = re.search(rf"--{name}: (\d+);", self.css)
+        self.assertIsNotNone(m, name)
+        return int(m.group(1))
+
+    def test_z_scale_modal_above_ribbon_below_context_menu(self):
+        self.assertLess(self._z("z-ribbon"), self._z("z-ribbon-panel"))
+        self.assertLess(self._z("z-ribbon-panel"), self._z("z-hover-preview"))
+        self.assertLess(self._z("z-hover-preview"), self._z("z-modal"))
+        self.assertLess(self._z("z-modal"), self._z("z-context-menu"))
+        self.assertIn("z-index: var(--z-modal)", self.css)
+        self.assertIn("z-index: var(--z-ribbon)", self.css)
+        self.assertIn("z-index: var(--z-ribbon-panel)", self.css)
+        self.assertIn("z-index: var(--z-hover-preview)", self.css)
+        # Universos usa .overlay sem z inline: herda a escala.
+        lore = self.html[self.html.index('id="lore-overlay"'):]
+        self.assertNotIn("z-index", lore[:lore.index(">")])
+
+    def test_modal_open_state_blocks_reveal_all_ribbons(self):
+        for token in ("BT_MODAL_SELECTOR", "btAnyModalOpen",
+                      "btSyncModalOpenState", "btInitModalOpenWatch",
+                      "bt-modal-open", "MutationObserver"):
+            self.assertIn(token, self.js)
+        for sel in (".overlay", ".lore-dialog-overlay", ".bt-modal-overlay",
+                    "#ed-print-preview-overlay"):
+            self.assertIn(sel, self.js)
+        # Overlays dinâmicos sem .overlay ganham a marca de modal.
+        self.assertIn("overlay.className = 'bt-modal-overlay'", self.lore)
+        self.assertIn("ov.className = 'bt-modal-overlay'", self.m3d)
+        # Hover, toque/alça, foco e ligar auto-ocultar consultam o estado.
+        self.assertGreaterEqual(self.js.count("btSyncModalOpenState()"), 5)
+        self.assertIn("if (btModalOpenState || document.body.classList.contains('bt-modal-open')) return false;",
+                      self.js)
+        # CSS vence hover/foco/menu e o painel em fluxo do vídeo.
+        self.assertIn("body.bt-modal-open.rib-autohide .rib-autohide-panel {", self.css)
+        self.assertIn("visibility: hidden !important", self.css)
+        self.assertIn("body.bt-modal-open.rib-autohide #ed-pane-video .rib-autohide-panel { display: none !important; }",
+                      self.css)
+        self.assertIn("body.bt-modal-open.rib-autohide .rib-autohide-handle { pointer-events: none; }",
+                      self.css)
+
+    def test_modal_visibility_pure(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node não disponível")
+        start = self.js.index("function btIsModalOverlayVisible")
+        fn = self.js[start:self.js.index("\n}\n", start) + 3]
+        harness = fn + (
+            "console.log([btIsModalOverlayVisible('flex','visible',1),"
+            "btIsModalOverlayVisible('none','visible',1),"
+            "btIsModalOverlayVisible('flex','hidden',1),"
+            "btIsModalOverlayVisible('flex','visible',0)].join(','));\n")
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".js", delete=False) as tf:
+            tf.write(harness)
+            tmp = tf.name
+        try:
+            res = subprocess.run([node, tmp], capture_output=True, text=True,
+                                 encoding="utf-8", errors="replace", timeout=30)
+        finally:
+            os.unlink(tmp)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(res.stdout.strip(), "true,false,false,false")
+
+
 class TestWideCanvasTab(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

@@ -201,18 +201,163 @@ def _require_universe(data, uid, owner="", is_admin=True):
     return u
 
 
+def _ensure_universe_orders(data):
+    """Migração estável: universo antigo sem ``order`` (ou com colisão)
+    ganha a ordem da lista atual, sem embaralhar nada. Devolve True se
+    algo mudou (quem chamou persiste)."""
+    universes = data.get("universes") or []
+    orders = []
+    for u in universes:
+        try:
+            orders.append(int(u.get("order")))
+        except (TypeError, ValueError):
+            orders.append(None)
+    if all(o is not None and o > 0 for o in orders) and len(set(orders)) == len(orders):
+        return False
+    ranked = sorted(range(len(universes)),
+                      key=lambda i: (orders[i] if orders[i] else 10 ** 9, i))
+    changed = False
+    for pos, i in enumerate(ranked, 1):
+        if universes[i].get("order") != pos:
+            universes[i]["order"] = pos
+            changed = True
+    return changed
+
+
+def _visible_universes(data, owner="", is_admin=True):
+    """Universos acessíveis na ordem persistida (desempate estável)."""
+    _ensure_universe_orders(data)
+    indexed = [(i, u) for i, u in enumerate(data.get("universes") or [])
+               if _can_access(u, owner, is_admin)]
+    indexed.sort(key=lambda t: (int(t[1].get("order") or 0), t[0]))
+    return [u for _, u in indexed]
+
+
+def _apply_universe_sequence(data, sequence):
+    """Grava ``order`` 1..N na sequência visível, preservando os slots
+    de ordem ocupados por universos de outros donos (não acessíveis)."""
+    slots = sorted(int(u.get("order") or 0) for u in sequence)
+    if len(set(slots)) != len(slots) or (slots and slots[0] <= 0):
+        slots = list(range(1, len(sequence) + 1))
+        # sem slots confiáveis: renumera todo mundo pela posição atual
+        everyone = sorted(data.get("universes") or [],
+                            key=lambda u: int(u.get("order") or 0))
+        seq_ids = [u.get("id") for u in sequence]
+        pos = {uid: i for i, uid in enumerate(seq_ids)}
+        ordered = []
+        it = iter(sequence)
+        for u in everyone:
+            ordered.append(next(it) if u.get("id") in pos else u)
+        for i, u in enumerate(ordered, 1):
+            u["order"] = i
+        return
+    for slot, u in zip(slots, sequence):
+        u["order"] = slot
+
+
+def _move_in_sequence(sequence, item, delta=None, to=None,
+                      before_id=None, after_id=None):
+    """Move ``item`` dentro de ``sequence`` (lista mutável de dicts com
+    id). delta = ±1/±2; to = 'start'/'end'/índice 0-based; before/after
+    = id do vizinho alvo. Devolve a nova sequência."""
+    seq = [x for x in sequence if x.get("id") != item.get("id")]
+    idx = next((i for i, x in enumerate(sequence)
+                if x.get("id") == item.get("id")), len(seq))
+    if before_id or after_id:
+        target_id = before_id or after_id
+        t = next((i for i, x in enumerate(seq) if x.get("id") == target_id), None)
+        if t is None:
+            raise ValueError("Item de referência não encontrado.")
+        idx = t if before_id else t + 1
+    elif to is not None:
+        if to == "start":
+            idx = 0
+        elif to == "end":
+            idx = len(seq)
+        else:
+            idx = int(to)
+    elif delta is not None:
+        idx = idx + int(delta)
+    idx = max(0, min(idx, len(seq)))
+    seq.insert(idx, item)
+    return seq
+
+
 def list_universes(owner="", is_admin=True):
     with _lock:
         data = _load()
-        out = []
-        for u in data["universes"]:
-            if not _can_access(u, owner, is_admin):
-                continue
-            out.append(_enrich(u))
-        return out
+        if _ensure_universe_orders(data):
+            _save(data)  # migração de ordem, uma vez, atômica
+        return [_enrich(u) for u in _visible_universes(data, owner, is_admin)]
 
 
-def create_universe(name, description="", owner="", as_folder=True):
+def update_universe(uid, name=None, description=None, owner="", is_admin=True):
+    """Edita nome/descrição sem tocar obras, fatos ou vínculos."""
+    with _lock:
+        data = _load()
+        u = _require_universe(data, uid, owner, is_admin)
+        if name is not None:
+            name = (name or "").strip()
+            if not name:
+                raise ValueError("Informe o nome do universo.")
+            u["name"] = name
+        if description is not None:
+            u["description"] = (description or "").strip()
+        _save(data)
+        return _enrich(u)
+
+
+def move_universe(uid, delta=None, to=None, before_id=None, after_id=None,
+                  owner="", is_admin=True):
+    """Reordena o universo entre os acessíveis e persiste a ordem."""
+    with _lock:
+        data = _load()
+        u = _require_universe(data, uid, owner, is_admin)
+        seq = _visible_universes(data, owner, is_admin)
+        seq = _move_in_sequence(seq, u, delta=delta, to=to,
+                                before_id=before_id, after_id=after_id)
+        _apply_universe_sequence(data, seq)
+        _save(data)
+        return [x.get("id") for x in seq]
+
+
+def duplicate_universe(uid, owner="", is_admin=True):
+    """Duplica a ESTRUTURA (obras/hierarquia/ordem), sem fatos e sem
+    vínculos de arquivo — nada é copiado do disco."""
+    with _lock:
+        data = _load()
+        src = _require_universe(data, uid, owner, is_admin)
+        seq = _visible_universes(data, owner, is_admin)
+        id_map = {}
+        works = []
+        for w in _sorted_works(src.get("works")):
+            nid = uuid.uuid4().hex[:10]
+            id_map[w.get("id")] = nid
+            works.append({
+                "id": nid, "title": w.get("title") or "Obra",
+                "role": w.get("role") or "acessoria",
+                "order": int(w.get("order") or 0),
+                "summary": w.get("summary") or "",
+                "parent_id": id_map.get(w.get("parent_id")),
+                "linked_paths": [],
+            })
+        u = {
+            "id": uuid.uuid4().hex[:10],
+            "name": (src.get("name") or "Universo") + " (cópia)",
+            "description": src.get("description") or "",
+            "owner": src.get("owner") or "",
+            "linked_paths": [], "works": works, "events": [],
+            "created_at": time.time(), "order": 10 ** 9,
+        }
+        data["universes"].append(u)
+        seq = _move_in_sequence(seq + [u], u, after_id=uid)
+        _apply_universe_sequence(data, seq)
+        _save(data)
+        return _enrich(u)
+
+
+def create_universe(name, description="", owner="", as_folder=True,
+                    position=None, before_id=None, after_id=None):
     """Cria um universo. Por padrão ele já nasce como pasta de projeto
     (<data>/projetos/<nome>/ + project.json); ``as_folder=False`` cria só
     a entrada no lore_universes.json (formato antigo — usado pela
@@ -234,7 +379,17 @@ def create_universe(name, description="", owner="", as_folder=True):
             "events": [],
             "created_at": time.time(),
         }
+        u["order"] = 10 ** 9
         data["universes"].append(u)
+        if position is not None or before_id or after_id:
+            seq = _visible_universes(data, owner, True)
+            seq = _move_in_sequence(
+                seq, u,
+                to=(int(position) - 1) if position is not None else None,
+                before_id=before_id, after_id=after_id)
+            _apply_universe_sequence(data, seq)
+        else:
+            _ensure_universe_orders(data)
         _save(data)
         if as_folder:
             try:
@@ -305,6 +460,10 @@ def delete_universe(uid, owner="", is_admin=True, mode="keep", confirm_paths=Non
                 except OSError:
                     pass
         data["universes"] = [x for x in data["universes"] if x.get("id") != uid]
+        _ensure_universe_orders(data)
+        seq = sorted(data["universes"], key=lambda x: int(x.get("order") or 0))
+        for i, x in enumerate(seq, 1):
+            x["order"] = i
         _save(data)
         return {
             "universe_id": uid, "mode": mode,
@@ -414,7 +573,115 @@ def open_file_location(uid, path, owner="", is_admin=True):
     return {"opened": ap}
 
 
-def upsert_work(uid, title, role="principal", order=1, summary="", work_id=None, owner="", is_admin=True, parent_id=None):
+def _normalize_work_orders(u, sequence_ids=None):
+    """Renumerar 1..N sem colisão seguindo a sequência DFS dada (ou a
+    atual). A ordem exibida é a cronológica/hierárquica."""
+    works = u.get("works") or []
+    if sequence_ids is None:
+        sequence_ids = [w.get("id") for w in _sorted_works(works)]
+    by_id = {w.get("id"): w for w in works}
+    seen = set()
+    pos = 1
+    for wid in sequence_ids:
+        w = by_id.get(wid)
+        if w is not None and wid not in seen:
+            w["order"] = pos
+            pos += 1
+            seen.add(wid)
+    for w in _sorted_works(works):
+        if w.get("id") not in seen:
+            by_id[w.get("id")]["order"] = pos
+            pos += 1
+            seen.add(w.get("id"))
+
+
+def _work_subtree_ids(u, work_id):
+    """Obra + descendentes, na ordem DFS atual."""
+    out = []
+    children = {}
+    for w in u.get("works") or []:
+        children.setdefault(w.get("parent_id") or "", []).append(w)
+    def walk(wid):
+        out.append(wid)
+        for c in sorted(children.get(wid, []), key=_work_key):
+            walk(c.get("id"))
+    walk(work_id)
+    return out
+
+
+def _validate_parent(works, work_id, parent_id):
+    if not parent_id:
+        return None
+    if parent_id == work_id or not any(w.get("id") == parent_id for w in works):
+        raise ValueError("Obra pai inválida.")
+    cur, seen = parent_id, set()
+    while cur and cur not in seen:
+        if cur == work_id:
+            raise ValueError("Obra pai criaria ciclo.")
+        seen.add(cur)
+        cur = next((w.get("parent_id") for w in works if w.get("id") == cur), None)
+    return parent_id
+
+
+def _place_work_block(u, work_id, delta=None, to=None,
+                      before_id=None, after_id=None):
+    """Move o bloco (obra + filhas) entre as IRMÃS e renumera tudo.
+    before/after podem apontar para qualquer obra: o bloco entra antes
+    dela / depois da subárvore dela, virando irmã do alvo se preciso."""
+    works = u.get("works") or []
+    work = next((w for w in works if w.get("id") == work_id), None)
+    if work is None:
+        raise ValueError("Obra não encontrada.")
+    block = _work_subtree_ids(u, work_id)
+    block_set = set(block)
+    seq = [w.get("id") for w in _sorted_works(works)
+           if w.get("id") not in block_set]
+    if before_id or after_id:
+        target_id = before_id or after_id
+        target = next((w for w in works if w.get("id") == target_id), None)
+        if target is None or target_id in block_set:
+            raise ValueError("Obra de referência inválida.")
+        work["parent_id"] = target.get("parent_id") or None
+        if before_id:
+            idx = seq.index(target_id)
+        else:
+            tblock = [i for i in _work_subtree_ids(u, target_id)
+                      if i in seq]
+            idx = seq.index(tblock[-1]) + 1 if tblock else len(seq)
+    else:
+        siblings = [w for w in _sorted_works(works)
+                    if (w.get("parent_id") or None) == (work.get("parent_id") or None)]
+        sib_ids = [w.get("id") for w in siblings]
+        cur = sib_ids.index(work_id)
+        if to == "start":
+            dest = 0
+        elif to == "end":
+            dest = len(sib_ids) - 1
+        elif to is not None:
+            dest = int(to)
+        elif delta is not None:
+            dest = cur + int(delta)
+        else:
+            dest = cur
+        dest = max(0, min(dest, len(sib_ids) - 1))
+        others = [i for i in sib_ids if i != work_id]
+        if dest >= len(others):
+            last = others[-1] if others else None
+            if last is None:
+                idx = len(seq)
+            else:
+                tblock = [i for i in _work_subtree_ids(u, last) if i in seq]
+                idx = seq.index(tblock[-1]) + 1 if tblock else len(seq)
+        else:
+            idx = seq.index(others[dest])
+    seq[idx:idx] = block
+    _normalize_work_orders(u, seq)
+    return work
+
+
+def upsert_work(uid, title, role="principal", order=1, summary="", work_id=None,
+                owner="", is_admin=True, parent_id=None,
+                before_id=None, after_id=None):
     title = (title or "").strip()
     if not title:
         raise ValueError("Informe o título da obra/história.")
@@ -424,33 +691,168 @@ def upsert_work(uid, title, role="principal", order=1, summary="", work_id=None,
         data = _load()
         u = _require_universe(data, uid, owner, is_admin)
         works = u.setdefault("works", [])
-        parent_id = parent_id or None
-        if parent_id:
-            if parent_id == work_id or not any(w.get("id")==parent_id for w in works):
-                raise ValueError("Obra pai inválida.")
-            # ciclo: pai nao pode ser descendente
-            cur=parent_id; seen=set()
-            while cur and cur not in seen:
-                if cur == work_id: raise ValueError("Obra pai criaria ciclo.")
-                seen.add(cur); cur=next((w.get("parent_id") for w in works if w.get("id")==cur),None)
-        if work_id:
-            for w in works:
-                if w.get("id") == work_id:
-                    w.update({"title": title, "role": role, "order": int(order or 0), "summary": (summary or "").strip(), "parent_id": parent_id})
-                    _save(data)
-                    return w
+        target_ref = before_id or after_id
+        if target_ref and parent_id is None:
+            ref = next((w for w in works if w.get("id") == target_ref), None)
+            if ref is None:
+                raise ValueError("Obra de referência não encontrada.")
+            parent_id = ref.get("parent_id") or None
+        parent_id = _validate_parent(works, work_id, parent_id or None)
+        existing = next((w for w in works if w.get("id") == work_id), None) \
+            if work_id else None
+        if existing is not None:
+            old_parent = existing.get("parent_id") or None
+            old_order = int(existing.get("order") or 0)
+            existing.update({"title": title, "role": role,
+                             "summary": (summary or "").strip(),
+                             "parent_id": parent_id})
+            if target_ref:
+                _place_work_block(u, work_id, before_id=before_id,
+                                  after_id=after_id)
+            elif parent_id != old_parent:
+                # mudou de pai: entra no fim das novas irmãs
+                _place_work_block(u, work_id, to="end")
+            elif order is not None and int(order or 0) != old_order:
+                # ordem do formulário é a posição cronológica global:
+                block = _work_subtree_ids(u, work_id)
+                seq = [w.get("id") for w in _sorted_works(works)
+                       if w.get("id") not in set(block)]
+                idx = max(0, min(int(order or 1) - 1, len(seq)))
+                if parent_id:
+                    pblock = [i for i in _work_subtree_ids(u, parent_id)
+                              if i in seq]
+                    if pblock:
+                        lo = seq.index(pblock[0]) + 1
+                        hi = seq.index(pblock[-1]) + 1
+                        idx = max(lo, min(idx, hi))
+                seq[idx:idx] = block
+                _normalize_work_orders(u, seq)
+            else:
+                _normalize_work_orders(u)
+            _save(data)
+            return existing
         w = {
             "id": uuid.uuid4().hex[:10],
             "title": title,
             "role": role,
-            "order": int(order or len(works) + 1),
+            "order": 10 ** 9,
             "summary": (summary or "").strip(),
             "parent_id": parent_id,
             "linked_paths": [],
         }
         works.append(w)
+        if target_ref:
+            _place_work_block(u, w["id"], before_id=before_id,
+                              after_id=after_id)
+        elif order is not None:
+            # posição cronológica pedida: insere empurrando as demais
+            block = [w["id"]]
+            seq = [x.get("id") for x in _sorted_works(
+                [x for x in works if x.get("id") != w["id"]])]
+            idx = max(0, min(int(order or 1) - 1, len(seq)))
+            # com pai, a posição fica dentro da subárvore do pai
+            if parent_id:
+                pblock = [i for i in _work_subtree_ids(u, parent_id)
+                          if i in seq]
+                if pblock:
+                    lo = seq.index(pblock[0]) + 1
+                    hi = seq.index(pblock[-1]) + 1
+                    idx = max(lo, min(idx, hi))
+            seq[idx:idx] = block
+            _normalize_work_orders(u, seq)
+        else:
+            _normalize_work_orders(u)
         _save(data)
         return w
+
+
+def move_work(uid, work_id, delta=None, to=None, before_id=None,
+              after_id=None, parent_id="__keep__", dest_universe_id=None,
+              owner="", is_admin=True):
+    """Reordena entre irmãs, muda de pai e/ou de universo, preservando
+    filhas, vínculos e fatos ligados às obras movidas."""
+    with _lock:
+        data = _load()
+        u = _require_universe(data, uid, owner, is_admin)
+        work = next((w for w in u.get("works", [])
+                     if w.get("id") == work_id), None)
+        if work is None:
+            raise ValueError("Obra não encontrada.")
+        if dest_universe_id and dest_universe_id != uid:
+            dest = _require_universe(data, dest_universe_id, owner, is_admin)
+            block_ids = _work_subtree_ids(u, work_id)
+            block_set = set(block_ids)
+            moved = [w for w in u.get("works", [])
+                     if w.get("id") in block_set]
+            new_parent = None if parent_id == "__keep__" else (parent_id or None)
+            _validate_parent(dest.get("works", []), work_id, new_parent)
+            u["works"] = [w for w in u.get("works", [])
+                          if w.get("id") not in block_set]
+            for w in moved:
+                if w.get("id") == work_id:
+                    w["parent_id"] = new_parent
+            dest.setdefault("works", []).extend(moved)
+            # fatos das obras movidas acompanham; referências cruzadas
+            # (linked_works) continuam válidas pelo id.
+            staying, going = [], []
+            for ev in u.get("events", []):
+                (going if ev.get("work_id") in block_set else staying).append(ev)
+            u["events"] = staying
+            dest.setdefault("events", []).extend(going)
+            _normalize_work_orders(u)
+            if before_id or after_id or delta is not None or to is not None:
+                _place_work_block(dest, work_id, delta=delta, to=to,
+                                  before_id=before_id, after_id=after_id)
+            else:
+                _place_work_block(dest, work_id, to="end")
+            _save(data)
+            return {"universe_id": dest_universe_id, "work_id": work_id}
+        if parent_id != "__keep__":
+            new_parent = _validate_parent(u.get("works", []), work_id,
+                                          parent_id or None)
+            if new_parent != (work.get("parent_id") or None):
+                work["parent_id"] = new_parent
+                if not (before_id or after_id or delta is not None
+                        or to is not None):
+                    _place_work_block(u, work_id, to="end")
+                    _save(data)
+                    return {"universe_id": uid, "work_id": work_id}
+        _place_work_block(u, work_id, delta=delta, to=to,
+                          before_id=before_id, after_id=after_id)
+        _save(data)
+        return {"universe_id": uid, "work_id": work_id}
+
+
+def duplicate_work(uid, work_id, owner="", is_admin=True):
+    """Duplica a estrutura da obra (com filhas), sem fatos e sem
+    vínculos de arquivo, logo depois da original."""
+    with _lock:
+        data = _load()
+        u = _require_universe(data, uid, owner, is_admin)
+        works = u.setdefault("works", [])
+        src = next((w for w in works if w.get("id") == work_id), None)
+        if src is None:
+            raise ValueError("Obra não encontrada.")
+        id_map = {}
+        copies = []
+        for wid in _work_subtree_ids(u, work_id):
+            w = next(x for x in works if x.get("id") == wid)
+            nid = uuid.uuid4().hex[:10]
+            id_map[wid] = nid
+            copies.append({
+                "id": nid,
+                "title": (w.get("title") or "Obra")
+                         + (" (cópia)" if wid == work_id else ""),
+                "role": w.get("role") or "acessoria", "order": 10 ** 9,
+                "summary": w.get("summary") or "",
+                "parent_id": id_map.get(w.get("parent_id"))
+                             if wid != work_id else (w.get("parent_id") or None),
+                "linked_paths": [],
+            })
+        works.extend(copies)
+        _place_work_block(u, copies[0]["id"], after_id=work_id)
+        _save(data)
+        return copies[0]
 
 
 def delete_work(uid, work_id, owner="", is_admin=True):
@@ -461,6 +863,7 @@ def delete_work(uid, work_id, owner="", is_admin=True):
         for w in u.get("works",[]):
             if w.get("parent_id")==work_id: w["parent_id"]=gone.get("parent_id")
         u["works"] = [w for w in u.get("works", []) if w.get("id") != work_id]
+        _normalize_work_orders(u)
         _save(data)
 
 

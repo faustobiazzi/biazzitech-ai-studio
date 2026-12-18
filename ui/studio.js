@@ -4455,7 +4455,51 @@ window.btToggleRibbonDensity = function () {
 // sendo o mecanismo (CSS desliga o overlay no breakpoint mobile).
 const RIB_AUTOHIDE_KEY = 'bt_rib_autohide';
 function ribAutoHideSaved(saved) { return saved === '1'; }
+// Modal/tela sobreposta aberta trava a revelação da ribbon: ela fica
+// atrás do overlay (z-index) e hover/foco/toque não a trazem para a
+// frente. Vale para qualquer overlay, não só Universos & Coerência.
+const BT_MODAL_SELECTOR = '.overlay, .lore-dialog-overlay, .bt-modal-overlay, #ed-print-preview-overlay';
+function btIsModalOverlayVisible(display, visibility, rectCount) {
+  return display !== 'none' && visibility !== 'hidden' && rectCount > 0;
+}
+function btAnyModalOpen() {
+  if (typeof document === 'undefined' || !document.querySelectorAll) return false;
+  return [...document.querySelectorAll(BT_MODAL_SELECTOR)].some(el => {
+    const s = getComputedStyle(el);
+    return btIsModalOverlayVisible(s.display, s.visibility, el.getClientRects().length);
+  });
+}
+let btModalOpenState = false;
+function btSyncModalOpenState() {
+  if (typeof document === 'undefined' || !document.body) return false;
+  const open = btAnyModalOpen();
+  if (open && !btModalOpenState) {
+    // Ao abrir, desfaz qualquer revelação em curso (hover/foco/toque):
+    // fechar o modal não deve ressuscitar a ribbon já aberta.
+    document.querySelectorAll('.doc-ribbon').forEach(rib => {
+      rib.classList.remove('rib-autohide-hover', 'rib-autohide-open', 'rib-autohide-focus');
+      ribAutoHideSync(rib);
+    });
+  }
+  btModalOpenState = open;
+  document.body.classList.toggle('bt-modal-open', open);
+  return open;
+}
+let btModalObserverStarted = false;
+function btInitModalOpenWatch() {
+  if (btModalObserverStarted || typeof document === 'undefined' || !document.body) return;
+  btModalObserverStarted = true;
+  btSyncModalOpenState();
+  new MutationObserver(() => btSyncModalOpenState()).observe(document.body, {
+    childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style'],
+  });
+}
+if (typeof window !== 'undefined') {
+  window.btAnyModalOpen = btAnyModalOpen;
+  window.btSyncModalOpenState = btSyncModalOpenState;
+}
 function ribAutoHideRevealed(rib) {
+  if (btModalOpenState || document.body.classList.contains('bt-modal-open')) return false;
   if (!document.body.classList.contains('rib-autohide')) return true;
   if (rib.classList.contains('rib-autohide-hover')) return true;
   if (rib.classList.contains('rib-autohide-open')) return true;
@@ -4476,7 +4520,7 @@ window.btSetRibbonAutoHide = function (enabled, save, sourceRib) {
     if (!on || rib !== sourceRib) {
       rib.classList.remove('rib-autohide-hover', 'rib-autohide-open');
     }
-    if (on && rib === sourceRib) rib.classList.add('rib-autohide-hover');
+    if (on && rib === sourceRib && !btSyncModalOpenState()) rib.classList.add('rib-autohide-hover');
     ribAutoHideSync(rib);
   });
   if (save !== false) { try { localStorage.setItem(RIB_AUTOHIDE_KEY, on ? '1' : '0'); } catch (e) { /* ok */ } }
@@ -4513,12 +4557,14 @@ function ribInitAutoHide(rib, tabs) {
   if (quick) quick.appendChild(label); else tabs.appendChild(label);
   handle.addEventListener('click', e => {
     e.stopPropagation();
+    if (btSyncModalOpenState()) return;
     if (!document.body.classList.contains('rib-autohide')) return;
     rib.classList.toggle('rib-autohide-open');
     ribAutoHideSync(rib);
   });
   rib.addEventListener('pointerenter', e => {
     if (e.pointerType === 'touch') return;
+    if (btSyncModalOpenState()) return;
     if (!document.body.classList.contains('rib-autohide')) return;
     rib.classList.add('rib-autohide-hover');
     ribAutoHideSync(rib);
@@ -4528,7 +4574,10 @@ function ribInitAutoHide(rib, tabs) {
     rib.classList.remove('rib-autohide-hover');
     ribAutoHideSync(rib);
   });
-  rib.addEventListener('focusin', () => { rib.classList.add('rib-autohide-focus'); ribAutoHideSync(rib); });
+  rib.addEventListener('focusin', () => {
+    if (btSyncModalOpenState()) { rib.classList.remove('rib-autohide-focus'); ribAutoHideSync(rib); return; }
+    rib.classList.add('rib-autohide-focus'); ribAutoHideSync(rib);
+  });
   rib.addEventListener('focusout', e => {
     if (!e.relatedTarget || !rib.contains(e.relatedTarget)) {
       rib.classList.remove('rib-autohide-focus');
@@ -4541,6 +4590,7 @@ function ribInitAutoHide(rib, tabs) {
 // Todas as faixas (ribbons) podem ser recolhidas: botão ▴ na linha das abas ou duplo clique numa aba.
 // Recolhida, fica só a linha das abas; clicar numa aba abre de novo.
 function btInitCollapsibles() {
+  btInitModalOpenWatch();
   // Estilo expandido da ribbon (v1.10.12): agrupa e verticaliza os botões
   // antes de aplicar a densidade salva, para a compacta guardar o HTML já
   // estilizado em data-rib-full e a expandida restaurá-lo.
@@ -5065,7 +5115,7 @@ if (typeof window !== 'undefined') {
   const focusables = root => [...root.querySelectorAll(
     'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]),' +
     ' textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')].filter(visible);
-  const openDialogs = () => [...document.querySelectorAll('.overlay, #ed-print-preview-overlay')]
+  const openDialogs = () => [...document.querySelectorAll(BT_MODAL_SELECTOR)]
     .filter(visible)
     .sort((a, b) => (parseInt(getComputedStyle(a).zIndex) || 0) - (parseInt(getComputedStyle(b).zIndex) || 0));
 

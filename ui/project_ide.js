@@ -171,7 +171,10 @@
       const pathsCount = (u.linked_paths || []).length + (u.works || []).reduce((a, w) => a + (w.linked_paths || []).length, 0);
       const isAct = u.id === projState.activeUid;
       return `
-        <div class="proj-card${isAct ? ' active-proj' : ''}">
+        <div class="proj-card${isAct ? ' active-proj' : ''}" tabindex="0" data-proj-universe="${esc(u.id)}"
+             aria-label="Projeto ${esc(u.name)}. Shift+F10 abre o menu (editar, inserir, reordenar)."
+             oncontextmenu="return loreUniverseContextMenu(event, '${esc(u.id)}')"
+             onkeydown="if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) loreUniverseContextMenu(event, '${esc(u.id)}')">
           <div class="proj-card-title">
             <span>📚 ${esc(u.name)}</span>
             ${isAct ? '<span class="badge">Aberto</span>' : ''}

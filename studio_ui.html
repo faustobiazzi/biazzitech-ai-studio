@@ -2,7 +2,7 @@
 <html lang="pt-BR">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>BiazziTech Studio</title>
 <link rel="stylesheet" href="/ui/studio.css">
 <link rel="manifest" href="/manifest.webmanifest">
@@ -28,11 +28,11 @@
     <button id="mob-nav-btn" class="mini-btn mob-only-btn" aria-expanded="false" onclick="btToggleMobNav()" title="Abrir/fechar menu de navegação">☰ Menu</button>
   </div>
   <div class="tabs">
-    <button class="tab-btn active" data-tab="projects" onclick="switchTab('projects', this)">📁 Projetos</button>
-    <button class="tab-btn" data-tab="editors" onclick="switchTab('editors', this)">📝 Editores</button>
-    <button class="tab-btn" data-tab="image" onclick="switchTab('image', this)">🖼️ Galeria e geração de imagens</button>
-    <button class="tab-btn" data-tab="chat" onclick="switchTab('chat', this)">🧠 Auxiliar de Código &amp; Lore</button>
-    <button class="tab-btn" data-tab="config" onclick="switchTab('config', this)">⚙️ Configurações</button>
+    <button class="tab-btn active" data-tab="projects" aria-label="Projetos" title="Projetos" onclick="switchTab('projects', this)">📁 Projetos</button>
+    <button class="tab-btn" data-tab="editors" aria-label="Editores" title="Editores" onclick="switchTab('editors', this)">📝 Editores</button>
+    <button class="tab-btn" data-tab="image" aria-label="Galeria e geração de imagens" title="Galeria e geração de imagens" onclick="switchTab('image', this)">🖼️ Galeria e geração de imagens</button>
+    <button class="tab-btn" data-tab="chat" aria-label="Auxiliar de Código e Lore" title="Auxiliar de Código &amp; Lore" onclick="switchTab('chat', this)">🧠 Auxiliar de Código &amp; Lore</button>
+    <button class="tab-btn" data-tab="config" aria-label="Configurações" title="Configurações" onclick="switchTab('config', this)">⚙️ Configurações</button>
     <button id="proj-explorer-toggle" class="mini-btn" style="display:none;margin-left:auto" onclick="projToggleExplorer()" title="Mostrar/ocultar explorador lateral de arquivos do projeto">◧ Explorador</button>
     <button id="proj-close-btn" class="mini-btn danger" style="display:none" onclick="projCloseProject()" title="Fechar projeto atual, verificar alterações não salvas e voltar à tela de Projetos">✖ Fechar Projeto</button>
   </div>
@@ -2281,7 +2281,8 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
         <h3 style="margin:0 0 10px 0;font-size:var(--fs-xl);color:var(--accent)">🗂 Datalog de Alterações (Majors &amp; Minors)</h3>
         <div style="display:flex;flex-direction:column;gap:8px;font-size:var(--fs-lg);line-height:1.5">
           <div>
-            <strong>v1.13.0 (Atual)</strong> — <b>Atualização consolidada:</b> acessibilidade por teclado/foco; arquivos do servidor para admin via rede com menu de contexto completo na árvore; obras hierárquicas; Galeria com imagens dos projetos, árvore lateral colapsável, miniaturas ajustáveis e ações em menu de contexto; prévia ao passar o mouse; PSD/PSB/XCF/LIP/ORA/KRA e formatos vizinhos; acentos em textos antigos preservados; cancelar carregamentos; árvore preservando colapso e scroll; modo compacto da moldura do app em uma linha com botões externos no menu ☰; PSD/PSB abre em camadas editáveis (editor, árvore e Galeria, com .btpic anexo) e texto PSD simples entra editável (raster original preservado até editar; complexo fica raster com texto guardado p/ recuperar); busca com curinga (*.psd) e organizar por tipo/extensão na árvore e na Galeria; marcação manual de conteúdo adulto com opt-in para borrar prévias da Galeria/árvore (sem detector, revelar temporário sem desmarcar); menu de contexto nas camadas dos editores de imagem e vídeo (propriedades, ordem ±1/±2/frente/trás, duplicar, texto) e miniatura da página com o mesmo raster do preview; correções de usabilidade e desempenho.<br>
+            <strong>v1.13.1 (Atual)</strong> — <b>Layout mobile/intermediário:</b> moldura externa numa linha no celular (logo encurta, Compacto e ☰ Menu inteiros, Guia/cafézinho dentro do menu, abas roláveis sem "…"), Gerador/Modelo/Referências quebrando sem cortar, controles da Galeria em grade enxuta (2–3 colunas), sidebar de pastas legível/gaveta no mobile e topo/prompt respeitando barra de status e navegação do Android (safe-area + insets nativos). <b>Universos e obras editáveis/reordenáveis:</b> menu de contexto acessível (botão direito/Shift+F10) em universo e obra na tela Universos &amp; Coerência e nos cartões de projeto — editar/propriedades, inserir antes/depois, nova obra filha, subir/descer uma ou duas, início/fim, duplicar estrutura sem fatos, excluir com confirmação — com botões ↑/↓, Alt+setas e arrastar; ordem persistida (universo ganha ordem própria, obra renumera sem colisão, pai move com as filhas) refletida em árvore, Galeria e seletores, sem recriar nada. <b>Ribbon nunca sobre modal:</b> com Auto-ocultar ligado, a ribbon não aparece mais em primeiro plano sobre Universos &amp; Coerência nem qualquer modal — modal aberto fica acima e bloqueia revelar a ribbon por hover/foco/toque até fechar.<br>
+            <strong>v1.13.0</strong> — <b>Atualização consolidada:</b> acessibilidade por teclado/foco; arquivos do servidor para admin via rede com menu de contexto completo na árvore; obras hierárquicas; Galeria com imagens dos projetos, árvore lateral colapsável, miniaturas ajustáveis e ações em menu de contexto; prévia ao passar o mouse; PSD/PSB/XCF/LIP/ORA/KRA e formatos vizinhos; acentos em textos antigos preservados; cancelar carregamentos; árvore preservando colapso e scroll; modo compacto da moldura do app em uma linha com botões externos no menu ☰; PSD/PSB abre em camadas editáveis (editor, árvore e Galeria, com .btpic anexo) e texto PSD simples entra editável (raster original preservado até editar; complexo fica raster com texto guardado p/ recuperar); busca com curinga (*.psd) e organizar por tipo/extensão na árvore e na Galeria; marcação manual de conteúdo adulto com opt-in para borrar prévias da Galeria/árvore (sem detector, revelar temporário sem desmarcar); menu de contexto nas camadas dos editores de imagem e vídeo (propriedades, ordem ±1/±2/frente/trás, duplicar, texto) e miniatura da página com o mesmo raster do preview; correções de usabilidade e desempenho.<br>
             <strong>v1.12.29</strong> — <b>Árvore estável:</b> colapso de obra/pasta e scroll preservados ao selecionar/abrir e no rerender.<br>
             <strong>v1.12.28</strong> — <b>Cancelar carregamento:</b> barras de progresso e loader de abrir arquivo do projeto têm botão Cancelar (AbortController), pra não ficar preso esperando.<br>
             <strong>v1.12.27</strong> — <b>PSD grayscale abre e pré-visualiza:</b> decoder do composite cobre Grayscale/Indexed/CMYK/Lab/Bitmap, 1/8/16/32 bits, raw/RLE/ZIP e PSB (só stdlib, lite incluso); miniatura não quebra mais no seek do Pillow nem devolve PSD cru; PSD/BMP/TIF abrem no Editor de Imagens pelo projeto, galeria e arquivo local.<br>

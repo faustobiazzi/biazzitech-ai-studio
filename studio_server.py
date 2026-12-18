@@ -4504,7 +4504,25 @@ class StudioHandler(BaseHTTPRequestHandler):
             me, adm = self._owner(), self._is_admin()
             try:
                 if act == "create_universe":
-                    res = lore_universe.create_universe(req.get("name"), req.get("description"), owner=me)
+                    res = lore_universe.create_universe(
+                        req.get("name"), req.get("description"), owner=me,
+                        position=req.get("position"),
+                        before_id=req.get("before_id"),
+                        after_id=req.get("after_id"))
+                elif act == "update_universe":
+                    res = lore_universe.update_universe(
+                        req.get("universe_id"), name=req.get("name"),
+                        description=req.get("description"),
+                        owner=me, is_admin=adm)
+                elif act == "move_universe":
+                    res = lore_universe.move_universe(
+                        req.get("universe_id"), delta=req.get("delta"),
+                        to=req.get("to"), before_id=req.get("before_id"),
+                        after_id=req.get("after_id"),
+                        owner=me, is_admin=adm)
+                elif act == "duplicate_universe":
+                    res = lore_universe.duplicate_universe(
+                        req.get("universe_id"), owner=me, is_admin=adm)
                 elif act == "delete_universe":
                     # Exclusão com pergunta explícita (ver lore_studio.js):
                     # mode=keep (padrão) só desvincula; mode=delete apaga a
@@ -4527,8 +4545,24 @@ class StudioHandler(BaseHTTPRequestHandler):
                 elif act == "upsert_work":
                     res = lore_universe.upsert_work(
                         req.get("universe_id"), req.get("title"), req.get("role") or "principal",
-                        req.get("order") or 1, req.get("summary") or "", req.get("work_id"), owner=me, is_admin=adm, parent_id=req.get("parent_id"),
+                        req.get("order"), req.get("summary") or "", req.get("work_id"),
+                        owner=me, is_admin=adm, parent_id=req.get("parent_id"),
+                        before_id=req.get("before_id"),
+                        after_id=req.get("after_id"),
                     )
+                elif act == "move_work":
+                    res = lore_universe.move_work(
+                        req.get("universe_id"), req.get("work_id"),
+                        delta=req.get("delta"), to=req.get("to"),
+                        before_id=req.get("before_id"),
+                        after_id=req.get("after_id"),
+                        parent_id=req.get("parent_id", "__keep__"),
+                        dest_universe_id=req.get("dest_universe_id"),
+                        owner=me, is_admin=adm)
+                elif act == "duplicate_work":
+                    res = lore_universe.duplicate_work(
+                        req.get("universe_id"), req.get("work_id"),
+                        owner=me, is_admin=adm)
                 elif act == "delete_work":
                     lore_universe.delete_work(req.get("universe_id"), req.get("work_id"), owner=me, is_admin=adm)
                     res = True

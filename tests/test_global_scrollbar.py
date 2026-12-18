@@ -202,6 +202,9 @@ class TestGlobalScrollbar(unittest.TestCase):
             ".vid-kf-props::-webkit-scrollbar",
             "#m3d-obj-bar::-webkit-scrollbar",
             "#ed-pages-strip-tools::-webkit-scrollbar",
+            # Abas do menu mobile rolam sem barra visível (v1.13.1),
+            # como as toolbars horizontais acima.
+            "body.mob-nav-open header .tabs::-webkit-scrollbar",
         }
         for group in found:
             for sel in group.split(","):

@@ -19,7 +19,7 @@ class T(unittest.TestCase):
             self.assertEqual([f["name"] for f in scopes["Obra-Pai"]["files"]],["root.md"])
             self.assertEqual(scopes["Obra-A"]["depth"],1)
     def test_ui_and_version(self):
-        self.assertIn("data-depth",(ROOT/"ui/project_ide.js").read_text())
-        self.assertIn("lw-parent",(ROOT/"ui/lore_studio.js").read_text())
-        self.assertEqual((ROOT/"VERSION").read_text().strip(),"1.13.0")
+        self.assertIn("data-depth",(ROOT/"ui/project_ide.js").read_text(encoding="utf-8"))
+        self.assertIn("lw-parent",(ROOT/"ui/lore_studio.js").read_text(encoding="utf-8"))
+        self.assertEqual((ROOT/"VERSION").read_text().strip(),"1.13.1")
 if __name__=="__main__":unittest.main()

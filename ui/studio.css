@@ -39,6 +39,14 @@
   --fs-ico-sm: 14px;  /* glifo de botão compacto / ícone pequeno */
   --fs-ico: 20px;     /* glifo de botão vertical da ribbon */
   --fs-display: 30px; /* coração do "Pague um cafézinho" */
+  /* Escala de empilhamento global: palco/ribbon < prévia hover < modal
+     < menus de contexto/dropdowns próprios < diálogos sobre modal.
+     Modal nunca fica atrás da ribbon auto-ocultar (bug 1.13.1). */
+  --z-ribbon: 80;
+  --z-ribbon-panel: 90;
+  --z-hover-preview: 190;
+  --z-modal: 200;
+  --z-context-menu: 9999;
 }
 * { box-sizing: border-box; margin: 0; padding: 0; }
 html { height: 100%; }
@@ -476,7 +484,7 @@ select:focus, input:focus, textarea:focus {
                   padding: 8px 10px; font-weight: 700; font-size: var(--fs-md); cursor: pointer; }
 .user-chip { font-size: var(--fs-md); color: var(--muted); display: inline-flex; gap: 6px; align-items: center; }
 .overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.72); display: flex; align-items: center;
-           justify-content: center; z-index: 50; }
+           justify-content: center; z-index: var(--z-modal); }
 .login-box { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 20px;
              width: min(320px, 90vw); display: flex; flex-direction: column; gap: 8px; }
 .access-body { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 14px; }
@@ -781,6 +789,21 @@ body.ed-layer-dragging, body.ed-layer-dragging * { cursor: grabbing !important; 
 .lore-hit { border-left: 3px solid var(--accent); padding: 6px 8px; background: var(--panel); border-radius: 4px; font-size: var(--fs-md); }
 .lore-hit pre { margin: 4px 0 0; white-space: pre-wrap; font-family: inherit; color: var(--muted); font-size: var(--fs-md); }
 @media (max-width: 760px) { .lore-split { grid-template-columns: 1fr; } }
+.lore-work-row { display: flex; gap: 6px; align-items: center; padding: 2px 4px; border-radius: 4px; }
+.lore-work-row:focus-visible, .lore-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.lore-drop-before { box-shadow: inset 0 2px 0 var(--accent); }
+.lore-drop-after { box-shadow: inset 0 -2px 0 var(--accent); }
+.lore-ctx-sep { height: 1px; background: var(--border); margin: 3px 4px; }
+.lore-dialog-overlay { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: flex;
+  align-items: center; justify-content: center; z-index: 10000; }
+.lore-dialog { background: var(--panel); color: var(--text, inherit); border: 1px solid var(--border);
+  border-radius: 10px; padding: 16px; width: min(440px, 94vw); max-height: 88vh; overflow: auto;
+  display: flex; flex-direction: column; gap: 10px; }
+.lore-dialog h3 { margin: 0; }
+.lore-dialog-body { display: flex; flex-direction: column; gap: 8px; }
+.lore-field { display: flex; flex-direction: column; gap: 3px; font-size: var(--fs-md); }
+.lore-field input, .lore-field select { width: 100%; box-sizing: border-box; }
+.lore-dialog-actions { display: flex; gap: 8px; justify-content: flex-end; }
 
 /* ----- Editor de Documentos (.DOCX / .PDF) ----- */
 .doc-workspace { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 270px; overflow: hidden; }
@@ -902,7 +925,7 @@ mark.doc-find-mark { background: #fde047; color: #111827; border-radius: 2px; pa
 .proj-file.active { background: rgba(255,193,7,0.16); color: #ffd54f; font-weight: 600; }
 .proj-file-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .proj-file-ext { font-size: var(--fs-xs); color: var(--muted); text-transform: uppercase; }
-.proj-hover-preview { position: fixed; z-index: 220; pointer-events: none; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 8px; box-shadow: 0 10px 28px rgba(0,0,0,0.5); display: flex; flex-direction: column; gap: 5px; box-sizing: border-box; }
+.proj-hover-preview { position: fixed; z-index: var(--z-hover-preview); pointer-events: none; background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 8px; box-shadow: 0 10px 28px rgba(0,0,0,0.5); display: flex; flex-direction: column; gap: 5px; box-sizing: border-box; }
 .proj-hover-preview img { display: block; margin: 0 auto; object-fit: contain; border-radius: 4px; background: repeating-conic-gradient(rgba(255,255,255,0.08) 0% 25%, transparent 0% 50%) 0 0/14px 14px; }
 .proj-hover-icon { font-size: var(--fs-3xl); text-align: center; line-height: 1.2; }
 .proj-hover-name { font-size: var(--fs-sm); font-weight: 600; color: var(--fg); word-break: break-all; }
@@ -1502,7 +1525,7 @@ body.light-mode .tab-btn.active {
 .rib-autohide-handle { display: none; }
 .rib-autohide-panel { display: flex; flex-direction: column; min-width: 0; }
 .rib-autohide-toggle { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; font-size: var(--fs-sm); cursor: pointer; padding: 2px 4px; }
-body.rib-autohide .doc-ribbon { position: relative; z-index: 80; flex-shrink: 0; }
+body.rib-autohide .doc-ribbon { position: relative; z-index: var(--z-ribbon); flex-shrink: 0; }
 body.rib-autohide .rib-autohide-handle {
   display: block; width: 100%; height: 18px; padding: 0 10px; text-align: left;
   background: var(--panel); color: var(--muted); border: none; border-bottom: 1px solid var(--border);
@@ -1510,7 +1533,7 @@ body.rib-autohide .rib-autohide-handle {
 }
 body.rib-autohide .rib-autohide-handle:hover { color: var(--fg); background: var(--bg); }
 body.rib-autohide .rib-autohide-panel {
-  position: absolute; left: 0; right: 0; top: 100%; z-index: 90;
+  position: absolute; left: 0; right: 0; top: 100%; z-index: var(--z-ribbon-panel);
   background: var(--panel); border-bottom: 1px solid var(--border);
   box-shadow: 0 10px 24px rgba(0,0,0,0.45);
   opacity: 0; visibility: hidden; pointer-events: none; transform: translateY(-4px);
@@ -1523,6 +1546,17 @@ body.rib-autohide .doc-ribbon:focus-within .rib-autohide-panel,
 body.rib-autohide .doc-ribbon:has(.rib-overflow-menu[style*="flex"]) .rib-autohide-panel {
   opacity: 1; visibility: visible; pointer-events: auto; transform: none;
 }
+/* Modal/tela sobreposta aberta: ribbon fica atrás e NÃO revela por
+   hover, foco, toque ou menu de overflow. O JS põe bt-modal-open no
+   body ao detectar qualquer overlay visível e limpa as classes de
+   revelação; ao fechar, o auto-ocultar volta ao comportamento normal.
+   Menus dentro do modal têm z próprio acima dele e não são afetados. */
+body.bt-modal-open.rib-autohide .rib-autohide-panel {
+  opacity: 0 !important; visibility: hidden !important;
+  pointer-events: none !important; transform: translateY(-4px) !important;
+}
+body.bt-modal-open.rib-autohide .rib-autohide-handle { pointer-events: none; }
+body.bt-modal-open.rib-autohide #ed-pane-video .rib-autohide-panel { display: none !important; }
 /* Vídeo: a barra de controles (Play/Frame/Trecho/zoom) é o primeiro
    item abaixo da ribbon; se o painel auto-ocultar fosse overlay, ele
    cobriria justamente essa barra ao abrir. No editor de vídeo o painel
@@ -1961,3 +1995,142 @@ button:disabled, select:disabled, input:disabled, textarea:disabled { cursor: no
 .bt-adult-reveal:hover, .bt-adult-reveal:focus-visible { background: #000; outline: 2px solid var(--accent); outline-offset: 2px; }
 .proj-hover-imgwrap { position: relative; display: block; overflow: hidden; border-radius: 4px; }
 .bt-adult-hover-badge { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); padding: 5px 9px; border-radius: 999px; border: 1px solid #fff; background: rgba(0,0,0,0.78); color: #fff; font-size: var(--fs-xs); font-weight: 700; white-space: nowrap; }
+
+/* ── MOBILE/INTERMEDIÁRIO: moldura, Gerador e Galeria (v1.13.1) ──
+   Prints Android (~360 CSS px) e janela desktop estreita: topo
+   sobreposto pela barra de status (edge-to-edge, targetSdk 35),
+   abas virando "…", Gerador/Modelo/Referências cortados à direita
+   (toolbar mobile era nowrap com rolagem escondida), controles da
+   Galeria empilhados em largura total comendo a altura e sidebar
+   de pastas espremendo a grade. Correção em camadas:
+   - safe-area no topo/rodapé (com viewport-fit=cover) e insets
+     nativos no app Android (MainActivity);
+   - até 1100 px: toolbars do Gerador quebram em linhas, controles
+     da Galeria viram grade (3 colunas; 2 até 640 px), sidebar de
+     pastas com largura legível e nomes quebrando sem cortar;
+   - até 768 px: moldura externa numa linha (logo encurta, Compacto
+     e ☰ Menu sempre inteiros), Guia/cafézinho/instalar descem para
+     a segunda linha do menu aberto, abas rolam na horizontal com o
+     rótulo inteiro, sidebar de pastas vira gaveta sobre a grade
+     (recolhida, volta a ser trilho de 40 px) e o composer respeita
+     a área segura inferior. Desktop largo não muda. */
+header {
+  padding-top: calc(10px + env(safe-area-inset-top, 0px));
+  padding-left: calc(14px + env(safe-area-inset-left, 0px));
+  padding-right: calc(14px + env(safe-area-inset-right, 0px));
+}
+body.frame-compact header { padding-top: calc(4px + env(safe-area-inset-top, 0px)); }
+.status-line {
+  padding-bottom: calc(4px + env(safe-area-inset-bottom, 0px));
+  padding-left: calc(14px + env(safe-area-inset-left, 0px));
+  padding-right: calc(14px + env(safe-area-inset-right, 0px));
+}
+
+@media (max-width: 1100px) {
+  /* Gerador/Modelo/Proporção e Referências: quebram, nunca cortam. */
+  #view-image > .toolbar {
+    flex-wrap: wrap; overflow-x: visible; white-space: normal;
+  }
+  #view-image > .toolbar > * { flex-shrink: 1; min-width: 0; }
+  #view-image > .toolbar .inline-controls { display: contents; }
+  #view-image > .toolbar select,
+  #view-image > .toolbar input:not([type="checkbox"]) {
+    flex: 1 1 170px; min-width: 0; max-width: 100%;
+  }
+  #view-image > .toolbar label { flex: 0 0 auto; }
+  #view-image .ref-bar .ref-name { flex: 1 1 100%; order: 10; }
+  #view-image .ref-bar .assist-toggle { margin-left: 0; }
+
+  /* Controles da Galeria em grade enxuta, não pilha de largura total. */
+  .gallery-controls {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-auto-flow: dense; gap: 6px; padding: 8px 10px 4px;
+  }
+  .gallery-controls .gallery-owner,
+  .gallery-controls .gallery-import-btn {
+    width: 100%; min-width: 0; min-height: 40px; padding: 6px 8px;
+    font-size: var(--fs-md);
+  }
+  .gallery-controls #gallery-search { grid-column: span 2; }
+  .gallery-controls .gallery-thumb-size { width: 100%; }
+  .gallery-controls .gallery-thumb-size .mini-btn { flex: 0 0 40px; min-height: 40px; }
+  .gallery-controls .gallery-thumb-size-value { flex: 1 1 auto; min-width: 0; padding: 6px 4px; }
+
+  /* Sidebar de pastas: largura legível, nome quebra em vez de cortar. */
+  .gallery-project-sidebar { flex-basis: 240px; width: 240px; }
+  .gallery-project-tree button,
+  .gallery-project-tree summary {
+    white-space: normal; overflow-wrap: anywhere; line-height: 1.35;
+  }
+}
+
+@media (max-width: 640px) {
+  .gallery-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .gallery-controls #gallery-search { grid-column: 1 / -1; }
+}
+
+@media (max-width: 768px), (max-height: 520px) {
+  header {
+    flex-wrap: wrap;
+    padding-top: calc(6px + env(safe-area-inset-top, 0px));
+    padding-left: calc(8px + env(safe-area-inset-left, 0px));
+    padding-right: calc(8px + env(safe-area-inset-right, 0px));
+  }
+  /* Moldura numa linha: logo encurta, Compacto e Menu inteiros. */
+  .brand { flex-wrap: nowrap; min-width: 0; }
+  .brand > span:first-child {
+    flex: 1 1 auto; min-width: 0; white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis;
+  }
+  #frame-compact-btn, #mob-nav-btn {
+    flex: 0 0 auto; min-height: 40px; white-space: nowrap;
+  }
+  /* Menu aberto: Guia/cafézinho/instalar na segunda linha, sem
+     empurrar Compacto/Menu para fora nem sobrepor o logo. */
+  body.mob-nav-open .brand { flex-wrap: wrap; }
+  body.mob-nav-open header .brand #btn-install,
+  body.mob-nav-open header .brand [onclick*="openGuideModal"],
+  body.mob-nav-open header .brand .coffee-btn {
+    order: 3; flex: 1 1 140px; min-height: 40px; justify-content: center;
+  }
+  body.mob-nav-open header .brand .user-chip { order: 4; flex: 1 1 100%; }
+  /* Abas: linha rolável com rótulo inteiro (nada de "…"). */
+  body.mob-nav-open header .tabs {
+    flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden;
+    scrollbar-width: none; -webkit-overflow-scrolling: touch;
+  }
+  body.mob-nav-open header .tabs::-webkit-scrollbar { display: none; }
+  header .tabs .tab-btn {
+    flex: 0 0 auto; min-height: 40px; white-space: nowrap;
+    overflow: visible; text-overflow: clip;
+  }
+  header .tabs .mini-btn { flex: 0 0 auto; min-height: 40px; }
+
+  /* Sidebar de pastas vira gaveta sobre a grade; recolhida, trilho. */
+  .gallery-body { position: relative; }
+  .gallery-project-sidebar {
+    position: absolute; left: 8px; top: 6px; bottom: 10px; z-index: 30;
+    width: min(280px, 85vw); flex-basis: auto; margin: 0;
+    box-shadow: 4px 0 18px rgba(0, 0, 0, 0.45);
+  }
+  .gallery-project-sidebar.collapsed {
+    position: static; width: 40px; flex-basis: 40px; margin: 6px 0 10px 8px;
+    box-shadow: none;
+  }
+  #image-gallery { padding: 10px; }
+
+  /* Prompt + Gerar Arte acima da navegação/área segura. */
+  .composer {
+    padding: 8px calc(8px + env(safe-area-inset-right, 0px))
+             calc(8px + env(safe-area-inset-bottom, 0px))
+             calc(8px + env(safe-area-inset-left, 0px));
+    gap: 6px;
+  }
+  .composer textarea { min-width: 0; min-height: 46px; max-height: 110px; }
+  .composer .primary-btn { flex: 0 0 auto; padding: 10px 12px; }
+  .composer .mini-btn { flex: 0 1 auto; min-height: 40px; }
+  .status-line {
+    padding-left: calc(8px + env(safe-area-inset-left, 0px));
+    padding-right: calc(8px + env(safe-area-inset-right, 0px));
+  }
+}

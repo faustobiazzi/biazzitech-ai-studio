@@ -58,8 +58,8 @@ class TestMenuWiring(unittest.TestCase):
         self.assertIn('act in ("open_system", "reveal")', self.server)
 
     def test_version(self):
-        self.assertEqual(load("VERSION").strip(), "1.13.0")
-        self.assertIn("v1.13.0 (Atual)", load("studio_ui.html"))
+        self.assertEqual(load("VERSION").strip(), "1.13.1")
+        self.assertIn("v1.13.1 (Atual)", load("studio_ui.html"))
         self.assertIn("## v1.12.29", load("CHANGELOG.md"))
 
 

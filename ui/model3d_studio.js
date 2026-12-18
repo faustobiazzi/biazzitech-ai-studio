@@ -2727,6 +2727,7 @@ return base;`,
       const defTarget = Math.min(s.faces, heavy ? M3D_SUGGEST_FACES : Math.max(4, Math.round(s.faces / 2)));
       const dims = s.size.map(v => (Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(2))).join(' × ');
       const ov = document.createElement('div');
+      ov.className = 'bt-modal-overlay';
       ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:2147482000;display:flex;align-items:center;justify-content:center;padding:14px';
       ov.innerHTML = `
 <div role="dialog" aria-modal="true" style="background:var(--panel,#161b22);color:var(--text,#e6edf3);border:1px solid var(--border,#30363d);border-radius:12px;max-width:460px;width:100%;max-height:90vh;overflow:auto;padding:16px 18px;font-size:13px;box-shadow:0 12px 40px rgba(0,0,0,.5)">
