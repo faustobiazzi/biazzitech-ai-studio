@@ -19,6 +19,7 @@
     footnotes: [],
     notes: { universe_id: '', work_id: '', priority_refs: [], refs: [] },
     pdfRefUrl: '',
+    encoding: 'utf-8',  // codificação do .txt/.md aberto (preservada ao salvar)
     lastSyncedPage: 1,
     tocCollapsed: false,
     activePage: 0,
@@ -1561,6 +1562,7 @@
     docState.pdfRefUrl = '';
     docShowPdfPane(false);
     docState.diskPath = d.path || '';
+    docState.encoding = d.encoding || 'utf-8';
     docState.name = d.name || 'documento.docx';
     docState.notes = d.notes || { universe_id: '', work_id: '', priority_refs: [], refs: [] };
     docApplyCovers(d);
@@ -1723,7 +1725,7 @@
     try {
       const isBt = /\.btdoc$/i.test(docState.name || '');
       if (!fmt) {
-        fmt = isBt ? 'btdoc' : 'docx';
+        fmt = isBt ? 'btdoc' : (/\.(txt|md|srt|csv|rst|ya?ml)$/i.test(docState.name || '') ? 'text' : 'docx');
         if (fmt === 'docx' && docHasCovers() && !silent && toDisk && !docState.coverAskedDocx) {
           if (confirm('Este documento tem capa/contracapa, que não cabe no .docx.\n\nSalvar como projeto .btdoc (texto + capa + notas)? O .docx fica dentro dele e pode ser extraído com qualquer programa de zip.\n\nOK = salvar .btdoc ao lado    Cancelar = salvar só o .docx, sem a capa')) {
             fmt = 'btdoc';
@@ -1731,7 +1733,7 @@
           } else docState.coverAskedDocx = true;
         }
       }
-      const ext = fmt === 'btdoc' ? '.btdoc' : '.docx';
+      const ext = fmt === 'btdoc' ? '.btdoc' : (fmt === 'text' ? ((docState.name.match(/\.[^.]+$/) || ['.txt'])[0].toLowerCase()) : '.docx');
       let path = docState.diskPath;
       if (path && !path.toLowerCase().endsWith(ext)) path = toDisk && fmt === 'btdoc' && !saveAs ? path.replace(/\.[^.\\/]+$/, '') + ext : '';
       if (saveAs) path = '';
@@ -1745,8 +1747,8 @@
         path = pRes.path;
       }
       const docPayload = await prepareDocForExport();
-      const stem = (docState.name || 'documento').replace(/\.(docx|btdoc)$/i, '');
-      const body = { doc: docPayload, notes: docState.notes, path, name: stem + ext, to_disk: !!toDisk, format: fmt };
+      const stem = (docState.name || 'documento').replace(/\.(docx|btdoc|txt|md|srt|csv|rst|ya?ml)$/i, '');
+      const body = { doc: docPayload, notes: docState.notes, path, name: stem + ext, to_disk: !!toDisk, format: fmt, encoding: docState.encoding || 'utf-8' };
       if (fmt === 'btdoc') {
         body.covers = docCoversPayload();
         body.title = stem;

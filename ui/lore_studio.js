@@ -211,7 +211,7 @@
 
     const roleOpts = (st.roles || []).map(r => `<option value="${r.id}">${r.label}</option>`).join('');
     const workOpts = [`<option value="">(Universo geral)</option>`]
-      .concat((u.works || []).map(w => `<option value="${w.id}" ${w.id === st.activeWorkId ? 'selected' : ''}>[${w.order}] ${w.title} (${w.role})</option>`))
+      .concat((u.works || []).map(w => `<option value="${w.id}" ${w.id === st.activeWorkId ? 'selected' : ''}>${'  '.repeat(w.depth || 0)}[${w.order}] ${w.title} (${w.role})</option>`))
       .join('');
 
     box.innerHTML = `
@@ -220,8 +220,9 @@
       <div class="lore-card">
         <strong>1. Obras / Histórias no Guarda-Chuva (ordem cronológica)</strong>
         <div class="lore-form-row">
-          <input id="lw-title" placeholder="Título (ex.: Creatures of Darkness)">
+          <input id="lw-title" placeholder="Título (ex.: Obra-Inicial)">
           <select id="lw-role" style="max-width:120px">${roleOpts}</select>
+          <select id="lw-parent" title="Obra pai (opcional)"><option value="">(sem pai)</option>${(u.works || []).map(w => `<option value="${w.id}">${'  '.repeat(w.depth || 0)}${w.title}</option>`).join('')}</select>
           <input id="lw-order" type="number" min="1" value="${(u.works || []).length + 1}" style="max-width:56px" title="Ordem cronológica">
           <button class="mini-btn key-save" onclick="loreAddWork()">+ Obra</button>
         </div>
@@ -278,7 +279,7 @@
     const lwList = $('lw-list');
     (u.works || []).forEach(w => {
       const row = document.createElement('div');
-      row.style.display = 'flex'; row.style.gap = '6px'; row.style.alignItems = 'center';
+      row.style.display = 'flex'; row.style.gap = '6px'; row.style.alignItems = 'center'; row.style.marginLeft = ((w.depth || 0) * 18) + 'px';
       row.innerHTML = `<span class="lore-badge">${w.order}. ${w.role}</span><strong>${w.title}</strong><span class="ref-name" style="flex:1">${w.summary || ''}</span>`;
       const del = document.createElement('button');
       del.className = 'ed-layer-btn'; del.textContent = '✕';
@@ -417,7 +418,7 @@
         title,
         role: $('lw-role')?.value || 'principal',
         order: parseInt($('lw-order')?.value || '1', 10) || 1,
-        summary: $('lw-summary')?.value || ''
+        summary: $('lw-summary')?.value || '', parent_id: $('lw-parent')?.value || null
       });
       await loadLoreUniverses();
     } catch (e) { alert(e.message); }

@@ -46,6 +46,8 @@
 #bt-progress .btp-item.ok .btp-bar{background:#3fb950;width:100%}
 #bt-progress .btp-item.err .btp-bar{background:#f85149;width:100%}
 #bt-progress .btp-item.err .btp-detail{color:#f85149;white-space:normal}
+#bt-progress .btp-cancel{margin-top:8px;background:transparent;color:var(--text,#e6edf3);border:1px solid var(--border,#30363d);border-radius:6px;padding:4px 10px;cursor:pointer;font:inherit}
+#bt-progress .btp-cancel:hover{border-color:#f85149;color:#f85149}
 @keyframes btpInd{0%{left:-35%}100%{left:100%}}
 @keyframes btpIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}`;
       document.head.appendChild(css);
@@ -77,7 +79,9 @@
     if (!b) return;
     const el = document.createElement('div');
     el.className = 'btp-item';
-    el.innerHTML = '<div class="btp-title"><span></span><span class="btp-pct"></span></div><div class="btp-detail"></div><div class="btp-track"><div class="btp-bar"></div></div>';
+    el.innerHTML = '<div class="btp-title"><span></span><span class="btp-pct"></span></div><div class="btp-detail"></div><div class="btp-track"><div class="btp-bar"></div></div>' + (job.onCancel ? '<button type="button" class="btp-cancel">Cancelar</button>' : '');
+    const cancelBtn = el.querySelector('.btp-cancel');
+    if (cancelBtn) cancelBtn.onclick = () => { if (job.api) job.api.cancel(); };
     job.el = el;
     job.elTitle = el.querySelector('.btp-title span');
     job.elPct = el.querySelector('.btp-pct');
@@ -101,12 +105,26 @@
     const job = {
       id: ++seq, title: String(title || 'Processando'), detail: detail || '', frac: null,
       t0: Date.now(), el: null, state: '', finished: false,
+      onCancel: typeof opts.onCancel === 'function' ? opts.onCancel : null,
+      cancelled: false, api: null,
     };
     jobs.set(job.id, job);
     const delay = opts.immediate ? 0 : SHOW_DELAY;
     job.showTimer = setTimeout(() => mount(job), delay);
     const api = {
       id: job.id,
+      get cancelled() { return job.cancelled; },
+      cancel() {
+        if (job.finished) return;
+        job.cancelled = true;
+        job.finished = true;
+        job.state = 'err';
+        job.detail = 'Cancelado pelo usuário';
+        try { if (job.onCancel) job.onCancel(); } catch (e) {}
+        if (!job.el) mount(job);
+        render(job);
+        unmount(job, 1200);
+      },
       update(frac, text) {
         if (job.finished) return api;
         if (frac === null || frac === undefined || !isFinite(frac)) job.frac = null;
@@ -135,17 +153,20 @@
         unmount(job, 4500);
       },
     };
+    job.api = api;
     return api;
   }
 
   async function run(title, fn, detail) {
-    const job = start(title, detail);
+    const ac = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+    const job = start(title, detail, ac ? { onCancel: () => ac.abort() } : {});
+    job.signal = ac ? ac.signal : null;
     try {
       const r = await fn(job);
       job.done();
       return r;
     } catch (e) {
-      job.fail((e && e.message) || String(e));
+      if (!job.cancelled) job.fail((e && e.message) || String(e));
       throw e;
     }
   }
@@ -164,12 +185,14 @@
           const name = (blob && blob.name) || 'arquivo';
           const size = blob && blob.size;
           if (size > 64 * 1024) { // arquivos minúsculos leem instantâneo
-            const job = start('Abrindo ' + name, 'Lendo ' + fmtBytes(size) + '…');
+            const reader = this;
+            const job = start('Abrindo ' + name, 'Lendo ' + fmtBytes(size) + '…', { onCancel: () => { try { reader.abort(); } catch (e) {} } });
             const onProg = ev => { if (ev.lengthComputable) job.update(ev.loaded / ev.total, `Lendo ${fmtBytes(ev.loaded)} de ${fmtBytes(ev.total)}`); };
             const end = ev => {
               this.removeEventListener('progress', onProg);
               this.removeEventListener('loadend', end);
-              if (ev && ev.type === 'loadend' && this.error) job.fail('Não foi possível ler ' + name);
+              if (job.cancelled) { /* já mostrado como cancelado */ }
+              else if (ev && ev.type === 'loadend' && this.error) job.fail('Não foi possível ler ' + name);
               else job.done('Arquivo lido (' + fmtBytes(size) + ')');
             };
             this.addEventListener('progress', onProg);
@@ -211,7 +234,7 @@
     const origFetch = window.fetch;
     if (typeof origFetch === 'function') {
       window.fetch = function (input, init) {
-        let job = null, isGet = true;
+        let job = null, isGet = true, ac = null;
         try {
           const url = typeof input === 'string' ? input : (input && input.url) || String(input || '');
           const method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
@@ -223,17 +246,28 @@
           if (rule && (method !== 'GET' || /btpic|open|download/.test(path))) {
             const body = init && init.body;
             const size = typeof body === 'string' ? body.length : (body && (body.size || body.byteLength)) || 0;
-            job = start(rule[1], size > 0 ? `Enviando ${fmtBytes(size)} ao servidor…` : 'Aguardando o servidor…');
+            ac = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+            job = start(rule[1], size > 0 ? `Enviando ${fmtBytes(size)} ao servidor…` : 'Aguardando o servidor…',
+              ac ? { onCancel: () => ac.abort() } : {});
+            if (ac) {
+              const prev = init && init.signal;
+              if (prev) {
+                if (prev.aborted) ac.abort(prev.reason);
+                else prev.addEventListener('abort', () => ac.abort(prev.reason), { once: true });
+              }
+              init = Object.assign({}, init, { signal: ac.signal });
+            }
           }
         } catch (e) { job = null; }
-        const p = origFetch.apply(this, arguments);
+        const p = ac ? origFetch.call(this, input, init) : origFetch.apply(this, arguments);
         if (!job) return p;
         p.then(resp => {
           // GET sem resultado (ex.: imagem sem .btpic = 404) é resposta normal, não erro
           if (resp && (resp.ok || isGet)) job.done(resp.ok ? 'Concluído' : '');
           else job.fail('O servidor respondeu ' + (resp ? resp.status : 'com erro'));
         }, err => {
-          job.fail('Falha de conexão' + (err && err.message ? ': ' + err.message : ''));
+          if (job.cancelled || (err && err.name === 'AbortError')) { if (!job.cancelled) job.cancel(); }
+          else job.fail('Falha de conexão' + (err && err.message ? ': ' + err.message : ''));
         });
         return p;
       };

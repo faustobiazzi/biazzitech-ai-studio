@@ -967,7 +967,7 @@ class TestVtuberMaskStatic(unittest.TestCase):
         self.assertIn("Tutorial: monte sua própria personagem VTuber", html)
         self.assertIn("Lizandra é apenas o exemplo", html)
         self.assertIn("folha de personagem anime", html)
-        self.assertEqual(_load("VERSION").strip(), "1.12.11")
+        self.assertEqual(_load("VERSION").strip(), "1.13.0")
         for path in ("CHANGELOG.md", "docs/release_notes/v1.11.0.md",
                      "studio_ui.html"):
             src = _load(path)
@@ -983,7 +983,7 @@ class TestVtuberMaskStatic(unittest.TestCase):
         self.assertIn("secondaryPhysicsOffsets", js)
         self.assertIn('value="lizandra">Lizandra', html)
         self.assertIn('value="lagartixa">Coiso', html)
-        self.assertIn("arte/personagem do Fausto", html)
+        self.assertIn("personagem de exemplo do Studio", html)
         self.assertNotIn("#5b3a8e", js)
         self.assertNotIn("#6d45a8", js)
         for part in ("backAccessory", "tail", "crest", "hairBack", "earL",
@@ -996,7 +996,7 @@ class TestVtuberMaskStatic(unittest.TestCase):
     def test_lizandra_png_assets_and_expressions(self):
         import base64 as b64
         assets = _load("ui/lizandra_png.js")
-        self.assertIn("arte/personagem do Fausto", assets)
+        self.assertIn("personagem de exemplo do Studio", assets)
         entries = re.findall(r"P\.(\w+)=\{rect:\[([\d, ]+)\],w:(\d+),h:(\d+),"
                              r"src:'data:image/png;base64,([A-Za-z0-9+/=]+)'\}", assets)
         names = {e[0] for e in entries}
@@ -1115,7 +1115,7 @@ class TestVtuberCameraPip1122(unittest.TestCase):
         changelog = _load("CHANGELOG.md")
         self.assertIn("## v1.12.2", changelog)
         self.assertIn("## v1.12.1", changelog)
-        self.assertIn("v1.12.11 (Atual)", _load("studio_ui.html"))
+        self.assertIn("v1.13.0 (Atual)", _load("studio_ui.html"))
         self.assertIn("Câmera / rastrear", _load("docs/MANUAL_3D_E_EDICAO.md"))
         self.assertIn("v1.12.2", _load("docs/release_notes/v1.12.2.md"))
 

@@ -70,6 +70,47 @@ class TestPsdAndPdfExport(unittest.TestCase):
         self.assertIn(b"8BIMlsct", psd)
         self.assertIn(b"Pasta Quadrinho 1", psd)
 
+    def _build_raw_psd(self, w, h, channels, depth, mode, channel_bytes, comp=0):
+        hdr = struct.pack(">4sH6sHIIHH", b"8BPS", 1, b"\x00" * 6, channels, h, w, depth, mode)
+        secs = struct.pack(">III", 0, 0, 0)  # ColorMode, ImageResources, LayerMask
+        return hdr + secs + struct.pack(">H", comp) + channel_bytes
+
+    def test_decode_psd_grayscale_cmyk_16bit_and_thumb(self):
+        import os
+        import tempfile
+        import studio_server
+        import thumb_preview
+
+        # 1) Grayscale 8-bit RLE (mode=1, channels=1)
+        # 2x2: linha 0 = [10, 20], linha 1 = [30, 40] -> RLE literal (0x01 + 2 bytes)
+        rle_rows = struct.pack(">2H", 3, 3) + b"\x01\x0a\x14\x01\x1e\x28"
+        psd_gray = self._build_raw_psd(2, 2, 1, 8, 1, rle_rows, comp=1)
+        w, h, png = studio_server._decode_psd_merged_png(psd_gray)
+        self.assertEqual((w, h), (2, 2))
+        self.assertTrue(png.startswith(b"\x89PNG\r\n\x1a\n"))
+
+        # 2) Grayscale 16-bit raw (mode=1, channels=1, depth=16)
+        raw16 = struct.pack(">4H", 0x8000, 0x4000, 0xFF00, 0x0000)
+        psd_g16 = self._build_raw_psd(2, 2, 1, 16, 1, raw16, comp=0)
+        w, h, png16 = studio_server._decode_psd_merged_png(psd_g16)
+        self.assertEqual((w, h), (2, 2))
+        self.assertTrue(png16.startswith(b"\x89PNG\r\n\x1a\n"))
+
+        # 3) CMYK 8-bit raw (mode=4, channels=4)
+        psd_cmyk = self._build_raw_psd(1, 1, 4, 8, 4, b"\xff\x00\xff\xff", comp=0)
+        w, h, png_cmyk = studio_server._decode_psd_merged_png(psd_cmyk)
+        self.assertEqual((w, h), (1, 1))
+        self.assertTrue(png_cmyk.startswith(b"\x89PNG\r\n\x1a\n"))
+
+        # 4) thumb_preview nunca deve devolver image/psd cru
+        thumb_preview.clear_cache()
+        d = tempfile.mkdtemp()
+        p = os.path.join(d, "gray.psd")
+        with open(p, "wb") as f:
+            f.write(psd_gray)
+        r = thumb_preview.make_thumb(p, 120, 120)
+        self.assertNotEqual(r.get("mime"), "image/psd")
+
 
 if __name__ == "__main__":
     unittest.main()

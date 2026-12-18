@@ -105,9 +105,9 @@ class VideoCaptureHardeningTests(unittest.TestCase):
 
 class Docs1125Tests(unittest.TestCase):
     def test_version_and_docs(self):
-        self.assertEqual(_load("VERSION").strip(), "1.12.11")
+        self.assertEqual(_load("VERSION").strip(), "1.13.0")
         self.assertIn("## v1.12.5", _load("CHANGELOG.md"))
-        self.assertIn("v1.12.11 (Atual)", _load("studio_ui.html"))
+        self.assertIn("v1.13.0 (Atual)", _load("studio_ui.html"))
         self.assertIn("delegate **CPU**",
                       _load("docs/release_notes/v1.12.5.md"))
         self.assertIn("delegate CPU do MediaPipe",

@@ -41,7 +41,8 @@ WORK_ROLES = (
 ROLE_ORDER = {r[0]: idx for idx, r in enumerate(WORK_ROLES)}
 
 TEXT_EXTS = {".md", ".txt", ".json", ".rst", ".csv", ".yaml", ".yml"}
-SKIP_DIRS = {".git", ".hg", ".svn", "__pycache__", "node_modules", ".venv", "venv", "output"}
+SKIP_DIRS = {".git", ".hg", ".svn", "__pycache__", "node_modules", ".venv", "venv", "output",
+             "historico_conversas_antigravity"}
 MAX_FILE_BYTES = 2 * 1024 * 1024  # 2 MB por arquivo de texto vinculado
 
 
@@ -126,6 +127,18 @@ def _enrich(u):
     if pj is not None:
         uc["migrated"] = True
         uc["project_json_ok"] = True
+        # linked_paths relativos (formato project.json) resolvem contra a
+        # pasta do projeto; sem isso a arvore procurava no cwd do servidor
+        # e as obras apareciam com 0 arquivos.
+        uc["linked_paths"] = store.resolve_linked_paths(
+            pdir, u.get("linked_paths") or [], u.get("linked_paths_abs"))
+        works = []
+        for w in (u.get("works") or []):
+            wc = dict(w)
+            wc["linked_paths"] = store.resolve_linked_paths(
+                pdir, w.get("linked_paths") or [], w.get("linked_paths_abs"))
+            works.append(wc)
+        uc["works"] = _sorted_works(works)
         return uc
     uc["migrated"] = False
     uc["project_json_ok"] = False
@@ -148,8 +161,29 @@ def _find_universe(data, uid):
     return None
 
 
+def _work_key(w):
+    return (int(w.get("order") or 0), ROLE_ORDER.get(w.get("role"), 99), (w.get("title") or "").lower())
+
 def _sorted_works(works):
-    return sorted(works or [], key=lambda w: (int(w.get("order") or 0), ROLE_ORDER.get(w.get("role"), 99), (w.get("title") or "").lower()))
+    """Hierarquico: pai antes das filhas (DFS), compativel sem parent_id.
+    Orfa/ciclo vira raiz; cada obra ganha depth calculado."""
+    works=list(works or []); ids={w.get("id") for w in works}
+    children={}
+    for w in works:
+        pid=w.get("parent_id") or ""
+        if pid not in ids or pid==w.get("id"): pid=""
+        children.setdefault(pid,[]).append(w)
+    for v in children.values(): v.sort(key=_work_key)
+    out=[]; seen=set()
+    def walk(pid,depth):
+        for w in children.get(pid,[]):
+            if w.get("id") in seen: continue
+            seen.add(w.get("id")); wc=dict(w); wc["parent_id"]=pid or None; wc["depth"]=depth; out.append(wc); walk(w.get("id"),depth+1)
+    walk("",0)
+    for w in sorted(works,key=_work_key):
+        if w.get("id") not in seen:
+            wc=dict(w); wc["parent_id"]=None; wc["depth"]=0; out.append(wc); seen.add(w.get("id"))
+    return out
 
 
 def _can_access(u, owner="", is_admin=True):
@@ -380,7 +414,7 @@ def open_file_location(uid, path, owner="", is_admin=True):
     return {"opened": ap}
 
 
-def upsert_work(uid, title, role="principal", order=1, summary="", work_id=None, owner="", is_admin=True):
+def upsert_work(uid, title, role="principal", order=1, summary="", work_id=None, owner="", is_admin=True, parent_id=None):
     title = (title or "").strip()
     if not title:
         raise ValueError("Informe o título da obra/história.")
@@ -390,10 +424,19 @@ def upsert_work(uid, title, role="principal", order=1, summary="", work_id=None,
         data = _load()
         u = _require_universe(data, uid, owner, is_admin)
         works = u.setdefault("works", [])
+        parent_id = parent_id or None
+        if parent_id:
+            if parent_id == work_id or not any(w.get("id")==parent_id for w in works):
+                raise ValueError("Obra pai inválida.")
+            # ciclo: pai nao pode ser descendente
+            cur=parent_id; seen=set()
+            while cur and cur not in seen:
+                if cur == work_id: raise ValueError("Obra pai criaria ciclo.")
+                seen.add(cur); cur=next((w.get("parent_id") for w in works if w.get("id")==cur),None)
         if work_id:
             for w in works:
                 if w.get("id") == work_id:
-                    w.update({"title": title, "role": role, "order": int(order or 0), "summary": (summary or "").strip()})
+                    w.update({"title": title, "role": role, "order": int(order or 0), "summary": (summary or "").strip(), "parent_id": parent_id})
                     _save(data)
                     return w
         w = {
@@ -402,6 +445,7 @@ def upsert_work(uid, title, role="principal", order=1, summary="", work_id=None,
             "role": role,
             "order": int(order or len(works) + 1),
             "summary": (summary or "").strip(),
+            "parent_id": parent_id,
             "linked_paths": [],
         }
         works.append(w)
@@ -413,6 +457,9 @@ def delete_work(uid, work_id, owner="", is_admin=True):
     with _lock:
         data = _load()
         u = _require_universe(data, uid, owner, is_admin)
+        gone=next((w for w in u.get("works",[]) if w.get("id")==work_id),{})
+        for w in u.get("works",[]):
+            if w.get("parent_id")==work_id: w["parent_id"]=gone.get("parent_id")
         u["works"] = [w for w in u.get("works", []) if w.get("id") != work_id]
         _save(data)
 
@@ -755,7 +802,7 @@ def build_lore_context(uid, work_id="", query="", owner="", is_admin=True):
         lines.append("Obras em ordem cronológica:")
         for w in works:
             mark = " (OBRA ATUAL)" if w["id"] == work_id else ""
-            lines.append(f"- [{w.get('order', 0)}] {w['title']} ({w.get('role')}){mark}: {w.get('summary') or ''}")
+            lines.append("  "*int(w.get('depth') or 0)+f"- [{w.get('order', 0)}] {w['title']} ({w.get('role')}){mark}: {w.get('summary') or ''}")
 
     hits = search_universe(uid, query, limit=8)
     if hits:
@@ -766,16 +813,21 @@ def build_lore_context(uid, work_id="", query="", owner="", is_admin=True):
 
 
 PROJECT_FILE_EXTS = {
-    ".docx", ".pdf", ".md", ".txt", ".json",
-    ".png", ".jpg", ".jpeg", ".webp",
-    ".sff", ".zip",
+    ".docx", ".pdf", ".md", ".txt", ".json", ".srt",
+    ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".psd", ".psb", ".tif", ".tiff", ".svg", ".avif", ".lip",
+    ".ora", ".kra", ".xcf", ".tga", ".ico",
+    ".sff", ".zip", ".btdoc", ".btpic", ".btvideo", ".bt3d",
+    ".mp4", ".webm", ".mov", ".mp3", ".wav", ".ogg",
+    ".glb", ".gltf", ".obj", ".stl", ".blend",
 }
 
 
-def _iter_project_files(paths, limit_files=400):
+def _iter_project_files(paths, limit_files=None):
+    # limit_files=None: enumera tudo (quem chama decide quantos coleta e
+    # quantos so conta). Limite numerico mantido p/ compatibilidade.
     seen = set()
     for base in paths or []:
-        if len(seen) >= limit_files:
+        if limit_files is not None and len(seen) >= limit_files:
             break
         if os.path.isfile(base):
             ext = os.path.splitext(base)[1].lower()
@@ -786,7 +838,7 @@ def _iter_project_files(paths, limit_files=400):
             for root, dirs, files in os.walk(base):
                 dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not d.startswith("."))
                 for fn in sorted(files):
-                    if len(seen) >= limit_files:
+                    if limit_files is not None and len(seen) >= limit_files:
                         return
                     if fn.startswith("~$"):
                         continue
@@ -809,19 +861,50 @@ def list_project_tree(uid, owner="", is_admin=True, limit_files=400):
         data = _load()
         u = _enrich(_require_universe(data, uid, owner, is_admin))
 
-    scopes_def = [("", u["name"], "universo", 0, u.get("linked_paths") or [])]
+    # Obras PRIMEIRO, universo por ultimo (catch-all): se o universo
+    # vincula a pasta-mae (ex.: Dropbox/Universo-Exemplo) e cada obra vincula a
+    # subpasta, a deduplicacao global atribuia tudo ao universo e cada
+    # obra aparecia com 0 arquivos.
+    scopes_def = []
+    pdir = (u.get("project_dir") or "").strip()
     for w in _sorted_works(u.get("works")):
+        paths = list(w.get("linked_paths") or [])
+        # Destino fallback de mover/copiar/vincular (_dest_dir): obra sem
+        # pasta vinculada (ou só com arquivo vinculado, ex. Obra-Filha com
+        # o designdoc) recebe em <project_dir>/arquivos/<obra>. Sem
+        # escanear essa pasta aqui, o arquivo movido sumia da arvore.
+        if pdir:
+            paths.append(os.path.join(os.path.abspath(pdir),
+                                      store.FILES_DIRNAME,
+                                      store._slug(w.get("title") or "obra")))
         scopes_def.append((
             w["id"],
             w["title"],
             w.get("role") or "acessoria",
             int(w.get("order") or 0),
-            w.get("linked_paths") or [],
+            paths,
+            w.get("parent_id"), int(w.get("depth") or 0),
         ))
+    upaths = list(u.get("linked_paths") or [])
+    if pdir:
+        upaths.append(os.path.join(os.path.abspath(pdir),
+                                   store.FILES_DIRNAME,
+                                   store._slug(u.get("name") or "universo")))
+    scopes_def.append(("", u["name"], "universo", 0, upaths, None, 0))
 
     scopes = []
-    remaining = limit_files
+    # Limite POR OBRA/ESCOPO (nao global): o teto global de 400 fazia as
+    # primeiras obras na ordem de atribuicao consumirem tudo e as
+    # seguintes (obra-principal, Acessorias...) aparecerem zeradas. Cada escopo
+    # coleta ate limit_files e CONTA o restante (contador real), sem
+    # stat/payload dos excedentes. Teto de varredura por escopo protege
+    # o Yoga de pasta vinculada gigante: alem dele o contador vira
+    # "pelo menos N" (count_truncated).
+    per_scope = max(1, int(limit_files or 400))
+    scan_cap = max(per_scope, 20000)
     total_files = 0
+    total_count = 0
+    any_truncated = False
     # DEDUPLICAÇÃO entre escopos: o mesmo arquivo vinculado no universo E
     # na obra aparece UMA vez só, no primeiro escopo — sem isso a árvore
     # mostrava o arquivo gêmeo nas duas seções e clicar num selecionava o
@@ -835,39 +918,67 @@ def list_project_tree(uid, owner="", is_admin=True, limit_files=400):
         except OSError:
             return os.path.normcase(os.path.abspath(path))
 
-    for wid, title, role, order, paths in scopes_def:
+    # Atribuicao: filhas (mais profundas) antes do pai, senao pai com
+    # pasta-mae engole arquivos das filhas na deduplicacao. O escopo do
+    # UNIVERSO (work_id vazio) e SEMPRE o ultimo: ele vincula a pasta-mae
+    # (ex. Dropbox/Universo-Exemplo) e, pelo criterio de caminho mais longo, um
+    # arquivo vinculado longo (dossie .md na raiz) fazia o universo ser
+    # varrido antes das obras e roubar Obra-Principal/Sequencia/Acessorias
+    # na deduplicacao -- obras zeradas e pastas duplicadas na galeria.
+    assign_order = sorted(range(len(scopes_def)), key=lambda i: (
+        1 if not scopes_def[i][0] else 0,
+        -scopes_def[i][6],
+        -max((len(x) for x in scopes_def[i][4]), default=0)))
+    scopes_by_idx = {}
+    for idx in assign_order:
+        wid, title, role, order, paths, parent_id, depth = scopes_def[idx]
         items = []
-        if remaining > 0 and paths:
-            for fp, rel, ext in _iter_project_files(paths, limit_files=remaining):
+        scope_count = 0
+        count_truncated = False
+        if paths:
+            for fp, rel, ext in _iter_project_files(paths):
                 if os.path.basename(fp).lower() in ("project.json", "project_import.json"):
                     continue
                 canon = _canon(fp)
                 if canon in seen_global:
                     continue
                 seen_global.add(canon)
+                scope_count += 1
+                if scope_count > scan_cap:
+                    count_truncated = True
+                    break
+                if len(items) >= per_scope:
+                    continue
                 try:
-                    size = os.path.getsize(fp)
+                    _st = os.stat(fp)
+                    size, mtime = _st.st_size, _st.st_mtime
                 except OSError:
-                    size = 0
+                    size, mtime = 0, 0
                 items.append({
                     "name": os.path.basename(fp),
                     "rel": rel.replace("\\", "/"),
                     "path": fp,
                     "ext": ext,
                     "size": size,
+                    "mtime": mtime,
                 })
-                total_files += 1
-                remaining -= 1
-                if remaining <= 0:
-                    break
-        scopes.append({
+        total_files += len(items)
+        total_count += scope_count
+        scope_truncated = count_truncated or scope_count > len(items)
+        any_truncated = any_truncated or scope_truncated
+        scopes_by_idx[idx] = {
             "work_id": wid,
             "title": title,
             "role": role,
             "order": order,
             "linked_paths": list(paths),
+            "parent_id": parent_id, "depth": depth,
             "files": items,
-        })
+            "total_count": scope_count,
+            "truncated": scope_truncated,
+            "count_truncated": count_truncated,
+        }
+    scopes = [scopes_by_idx[i] for i in range(len(scopes_def))]
 
     return {
         "universe": {
@@ -878,8 +989,265 @@ def list_project_tree(uid, owner="", is_admin=True, limit_files=400):
         },
         "scopes": scopes,
         "total_files": total_files,
-        "truncated": remaining <= 0,
+        "total_count": total_count,
+        "truncated": any_truncated,
+        "limit_per_scope": per_scope,
     }
+
+GALLERY_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".psd", ".psb", ".tif", ".tiff", ".lip", ".btpic", ".svg", ".avif", ".ora", ".kra", ".xcf", ".tga", ".ico"}
+
+
+
+def _gallery_image_metadata(path):
+    """Prompt/modelo/settings de sidecar .json ou do .btpic, se existirem.
+
+    Leitura limitada (256 KB): imagem de projeto sem metadados simplesmente
+    nao ganha Reutilizar/Corrigir no menu; nada e inventado.
+    """
+    candidates = []
+    stem, ext = os.path.splitext(path or "")
+    if ext.lower() == ".btpic":
+        candidates.append(path)
+    candidates += [stem + ".json", (path or "") + ".json"]
+    for cand in candidates:
+        try:
+            if not cand or not os.path.isfile(cand) or os.path.getsize(cand) > 256 * 1024:
+                continue
+            with open(cand, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        meta = data.get("generation") if isinstance(data.get("generation"), dict) else data
+        out = {}
+        for key in ("prompt", "negative", "provider", "model"):
+            if isinstance(meta.get(key), str) and meta[key].strip():
+                out[key] = meta[key]
+        if isinstance(meta.get("settings"), dict):
+            out["settings"] = meta["settings"]
+        if out:
+            return out
+    return {}
+
+def list_project_gallery_images(owner="", is_admin=True, universe_id="", work_id="", limit=5000):
+    """Imagens dos projetos/obras p/ Galeria, com estrutura universo>obra>pastas."""
+    images, universes = [], []
+    for u in list_universes(owner=owner, is_admin=is_admin):
+        if universe_id and u["id"] != universe_id:
+            continue
+        works = [{"id": w["id"], "title": w["title"], "parent_id": w.get("parent_id"),
+                  "depth": int(w.get("depth") or 0)} for w in _sorted_works(u.get("works"))]
+        universes.append({"id": u["id"], "name": u["name"], "works": works})
+        try:
+            tree = list_project_tree(u["id"], owner=owner, is_admin=is_admin, limit_files=5000)
+        except Exception:
+            continue
+        for sc in tree.get("scopes") or []:
+            if work_id and sc.get("work_id") != work_id:
+                continue
+            for f in sc.get("files") or []:
+                if (f.get("ext") or "").lower() not in GALLERY_IMAGE_EXTS:
+                    continue
+                rel = (f.get("rel") or f.get("name") or "").replace("\\", "/")
+                folder = rel.rsplit("/", 1)[0] if "/" in rel else ""
+                images.append({**f, **_gallery_image_metadata(f.get("path") or ""),
+                               "rel": rel, "folder": folder,
+                               "universe_id": u["id"], "universe_name": u["name"],
+                               "work_id": sc.get("work_id") or "",
+                               "work_title": sc.get("title") or u["name"],
+                               "parent_id": sc.get("parent_id"),
+                               "depth": int(sc.get("depth") or 0)})
+                if len(images) >= max(1, int(limit or 5000)):
+                    return {"images": images, "universes": universes, "truncated": True}
+    return {"images": images, "universes": universes, "truncated": False}
+
+
+# ---------------------------------------------------------------- acoes de arquivo da arvore
+def _allowed_roots(view):
+    roots = []
+    pdir = (view.get("project_dir") or "").strip()
+    if pdir:
+        roots.append(os.path.abspath(pdir))
+    for base in (view.get("linked_paths") or []):
+        roots.append(os.path.abspath(os.path.expanduser(str(base))))
+    for w in (view.get("works") or []):
+        for base in (w.get("linked_paths") or []):
+            roots.append(os.path.abspath(os.path.expanduser(str(base))))
+    return roots
+
+
+def _require_inside(view, path):
+    """Caminho absoluto confinado as raizes vinculadas/projeto (anti traversal)."""
+    ap = os.path.abspath(os.path.expanduser(str(path or "")))
+    for root in _allowed_roots(view):
+        if ap == root or _inside(root, ap):
+            return ap
+    raise PermissionError("Esse caminho nao pertence a este projeto.")
+
+
+def _dest_dir(view, work_id):
+    """Pasta destino de uma obra: primeira pasta vinculada existente, senao
+    <project_dir>/arquivos/<obra>. Sem pasta vinculada nem project_dir: erro."""
+    if work_id:
+        w = next((x for x in (view.get("works") or []) if x.get("id") == work_id), None)
+        if not w:
+            raise ValueError("Obra nao encontrada.")
+        for base in (w.get("linked_paths") or []):
+            base = os.path.abspath(os.path.expanduser(str(base)))
+            if os.path.isdir(base):
+                return base
+        title = w.get("title") or "obra"
+    else:
+        for base in (view.get("linked_paths") or []):
+            base = os.path.abspath(os.path.expanduser(str(base)))
+            if os.path.isdir(base):
+                return base
+        title = view.get("name") or "universo"
+    pdir = (view.get("project_dir") or "").strip()
+    if pdir:
+        dest = os.path.join(os.path.abspath(pdir), store.FILES_DIRNAME, store._slug(title))
+        os.makedirs(dest, exist_ok=True)
+        return dest
+    raise ValueError("Obra/projeto sem pasta vinculada: vincule uma pasta antes.")
+
+
+def _unique_dest(dest_dir, name):
+    cand = os.path.join(dest_dir, name)
+    if not os.path.lexists(cand):
+        return cand
+    stem, ext = os.path.splitext(name)
+    for i in range(1, 1000):
+        cand = os.path.join(dest_dir, f"{stem} ({i}){ext}")
+        if not os.path.lexists(cand):
+            return cand
+    raise ValueError("Ja existem muitos arquivos com esse nome no destino.")
+
+
+def _make_link(src, dest):
+    """Vincula sem duplicar dados, multiplataforma: symlink (arquivo/pasta);
+    no Windows sem privilegio de symlink, junction p/ pasta (mklink /J, sem
+    admin) e hardlink p/ arquivo; ultimo recurso: copia. Devolve o tipo."""
+    try:
+        os.symlink(src, dest, target_is_directory=os.path.isdir(src))
+        return "symlink"
+    except OSError:
+        pass
+    if os.path.isdir(src):
+        if os.name == "nt":
+            r = subprocess.run(["cmd", "/c", "mklink", "/J", dest, src],
+                               capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+            if r.returncode == 0 and os.path.lexists(dest):
+                return "junction"
+        shutil.copytree(src, dest)
+        return "copia"
+    try:
+        os.link(src, dest)
+        return "hardlink"
+    except OSError:
+        shutil.copy2(src, dest)
+        return "copia"
+
+
+def open_with_system(path):
+    """Abre no editor padrao do sistema, abstraindo a plataforma:
+    Windows os.startfile, macOS open, Linux xdg-open."""
+    if os.name == "nt":
+        os.startfile(path)  # noqa: S606 - acao explicita do usuario local
+    elif sys.platform == "darwin":
+        subprocess.run(["open", path], timeout=15, encoding="utf-8", errors="replace")
+    else:
+        subprocess.run(["xdg-open", path], timeout=15, encoding="utf-8", errors="replace")
+    return {"opened": path}
+
+
+def reveal_in_file_manager(path, platform=None):
+    """Revela o arquivo no gerenciador do sistema (pasta real, selecionado
+    quando a plataforma permite): Windows explorer /select, macOS open -R,
+    Linux xdg-open na pasta. So faz sentido no PC do servidor."""
+    plat = platform or ("win32" if os.name == "nt" else sys.platform)
+    if plat.startswith("win"):
+        subprocess.run(["explorer", "/select,", os.path.normpath(path)],
+                       timeout=15, encoding="utf-8", errors="replace")
+    elif plat == "darwin":
+        subprocess.run(["open", "-R", path], timeout=15,
+                       encoding="utf-8", errors="replace")
+    else:
+        subprocess.run(["xdg-open", os.path.dirname(path) or "."],
+                       timeout=15, encoding="utf-8", errors="replace")
+    return {"revealed": path, "folder": os.path.dirname(path)}
+
+
+def file_action(uid, action, path, dest_work_id=None, dest_universe_id=None,
+                new_name=None, owner="", is_admin=True):
+    """Mover/copiar/vincular/renomear/excluir/abrir arquivo da arvore.
+
+    Origem confinada as pastas vinculadas/projeto do universo; destino
+    confinado a obra/projeto destino. Nunca sobrescreve (nome unico)."""
+    with _lock:
+        data = _load()
+        u = _require_universe(data, uid, owner, is_admin)
+        view = _enrich(u)
+        src = _require_inside(view, path)
+        if not os.path.lexists(src):
+            raise ValueError("Arquivo nao encontrado no disco.")
+        if action == "open_system":
+            return open_with_system(src)
+        if action == "reveal":
+            return reveal_in_file_manager(src)
+        if action == "duplicate":
+            dest = _unique_dest(os.path.dirname(src), os.path.basename(src))
+            if os.path.isdir(src):
+                shutil.copytree(src, dest)
+            else:
+                shutil.copy2(src, dest)
+            return {"path": dest, "name": os.path.basename(dest), "kind": "copia"}
+        if action == "rename":
+            name = os.path.basename(str(new_name or "").strip())
+            if not name or name in (".", ".."):
+                raise ValueError("Informe o novo nome.")
+            dest = _unique_dest(os.path.dirname(src), name)
+            os.rename(src, dest)
+            return {"path": dest, "name": os.path.basename(dest)}
+        if action == "delete":
+            if os.path.isdir(src) and not os.path.islink(src):
+                raise ValueError("Excluir pasta nao e suportado na arvore.")
+            os.unlink(src)
+            return {"deleted": src}
+        if action in ("move", "copy", "link"):
+            if dest_universe_id and dest_universe_id != uid:
+                du = _require_universe(data, dest_universe_id, owner, is_admin)
+                dview = _enrich(du)
+            else:
+                dview = view
+            dest_dir = _dest_dir(dview, dest_work_id)
+            if os.path.abspath(dest_dir) == os.path.dirname(src) and action == "move":
+                return {"path": src, "name": os.path.basename(src), "noop": True}
+            dest = _unique_dest(dest_dir, os.path.basename(src))
+            if action == "move":
+                shutil.move(src, dest)
+                return {"path": dest, "name": os.path.basename(dest), "kind": "move"}
+            if action == "copy":
+                if os.path.isdir(src):
+                    shutil.copytree(src, dest)
+                else:
+                    shutil.copy2(src, dest)
+                return {"path": dest, "name": os.path.basename(dest), "kind": "copia"}
+            kind = _make_link(src, dest)
+            return {"path": dest, "name": os.path.basename(dest), "kind": kind}
+        raise ValueError(f"Acao desconhecida: {action}")
+
+
+def download_target(uid, path, owner="", is_admin=True):
+    """Valida e devolve o caminho p/ download (abrir via rede)."""
+    with _lock:
+        data = _load()
+        view = _enrich(_require_universe(data, uid, owner, is_admin))
+    src = _require_inside(view, path)
+    if not os.path.isfile(src):
+        raise ValueError("Arquivo nao encontrado no disco.")
+    return src
+
 
 
 def create_sample_project(owner=""):

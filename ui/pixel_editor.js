@@ -2798,7 +2798,9 @@
     syncMarksLayer();
     syncSymmetryFromPage();
     syncPaperControls();
+    state._thumbDirty = true;
     renderLayersList();
+    renderPagesStrip();
     edFitView();
   };
 
@@ -4641,12 +4643,13 @@
       const thumb = document.createElement('img');
       thumb.alt = '';
       thumb.style.cssText = 'width:64px;height:96px;object-fit:contain;background:#fff;border-radius:3px;display:block';
-      if (e.thumb) thumb.src = e.thumb;
-      else if (i === state.activePage && state._thumbDirty && !state.joined) {
+      // Dirty vence thumb antigo: abrir outro arquivo/editar na mesma
+      // pagina nao pode manter a miniatura da imagem anterior.
+      if (i === state.activePage && state._thumbDirty && !state.joined) {
         e.thumb = pageThumbDataUrl();
         state._thumbDirty = false;
-        if (e.thumb) thumb.src = e.thumb;
       }
+      if (e.thumb) thumb.src = e.thumb;
       const lbl = document.createElement('span');
       lbl.style.cssText = 'font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:76px';
       const grip = document.createElement('span');
@@ -6924,7 +6927,13 @@
       state.sourceName = name || 'editada';
       state.btmaskSource = null;
       state.galleryFileName = ''; state.galleryOwnedFile = '';
+      state.projectPath = window.btProjectOriginPath || ''; window.btProjectOriginPath = '';
+      // Documento novo na mesma pagina: invalida miniatura anterior.
+      const entry = curPageEntry();
+      if (entry) entry.thumb = '';
+      state._thumbDirty = true;
       renderLayersList();
+      renderPagesStrip();
       edFitView();
     };
     img.src = url;
@@ -6978,6 +6987,23 @@
     const file = input.files && input.files[0];
     if (!file) return;
     if (/\.btmask$/i.test(file.name)) { window.edOpenBtmaskFile(input); return; }
+    if (/\.(ps[db]|ora|kra|xcf|lip)$/i.test(file.name)) {
+      input.value = '';
+      (async () => {
+        try {
+          if (window.showLoading) showLoading('Lendo arquivo .PSD...', 40, file.name);
+          const bytes = new Uint8Array(await file.arrayBuffer());
+          let bin = '';
+          for (let i = 0; i < bytes.length; i += 8192) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
+          const r = await fetch('/api/image/decode-psd', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ data_b64: btoa(bin) }) });
+          const d = await r.json().catch(() => ({}));
+          if (!r.ok || !d.ok) throw new Error(d.message || 'Falha ao ler .PSD');
+          loadImageUrlIntoEditor(d.data_url, file.name.replace(/\.[^.]+$/, ''));
+        } catch (e) { alert('Não foi possível abrir o PSD: ' + e.message); }
+        finally { if (window.hideLoading) hideLoading(); }
+      })();
+      return;
+    }
     const reader = new FileReader();
     reader.onload = () => loadImageUrlIntoEditor(reader.result, file.name.replace(/\.[^.]+$/, ''));
     reader.readAsDataURL(file);
@@ -7149,6 +7175,14 @@
     if ($('ed-exp-btpic-ver')) $('ed-exp-btpic-ver').value = 'auto';
     if ($('ed-exp-alt-optout')) $('ed-exp-alt-optout').checked = false;
     if ($('ed-exp-alt-pdf')) $('ed-exp-alt-pdf').checked = false;
+    const _orig = state.projectPath || '';
+    ['ed-exp-dest-original', 'ed-exp-dest-copy'].forEach(id => {
+      const o = $(id); if (o) o.style.display = _orig ? '' : 'none';
+    });
+    const _note = $('ed-exp-dest-path');
+    if (_note) _note.textContent = _orig
+      ? 'Arquivo original do projeto: ' + _orig + ' — “Salvar no original” sobrescreve esse caminho (backup automático antes); “cópia/.btpic” grava ao lado, sem tocar nele.'
+      : '';
     state._altWarnIgnored = false;
     window.edExportFmtChanged();
     m.style.display = 'flex';
@@ -7234,6 +7268,21 @@
     return Number.isFinite(n) ? n : null;
   }
 
+
+  async function saveToProjectFile(fmt, dataUrl, btpicTxt, mode) {
+    const orig = state.projectPath || '';
+    if (!orig) { alert('Esta imagem não veio de um arquivo de projeto.'); return; }
+    if (mode === 'original' && !confirm('Sobrescrever o arquivo original do projeto?\n\n' + orig + '\n\nUm backup (.bak com data/hora) será criado ao lado antes.')) return;
+    const r = await fetch('/api/project/save-image', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: orig, mode, format: fmt, data_url: dataUrl || '', btpic: btpicTxt || '' }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.ok) throw new Error(d.message || ('HTTP ' + r.status));
+    if (window.setStatus) setStatus('💾 Salvo em: ' + d.path + (d.backup ? ' (backup: ' + d.backup + ')' : ''));
+    if (window.loadGallery) loadGallery();
+  }
+
   async function exportFlatRaster(fmt, baseName, dest) {
     const proof = !!$('ed-exp-proof')?.checked;
     const flat = flattenToCanvas({ includeMarks: proof });
@@ -7256,6 +7305,11 @@
     const q = fmt === 'jpg' ? Math.max(0.1, Math.min(1, (parseInt($('ed-exp-q')?.value, 10) || 92) / 100)) : undefined;
     const fileName = `${baseName}${proof ? '_prova' : ''}.${fmt}`;
     const includeAlt = !($('ed-exp-alt-optout')?.checked);
+    if (dest === 'project-original' || dest === 'project-copy') {
+      try { await saveToProjectFile(fmt, fmt === 'png' ? pngDataUrlWithAltText(out.toDataURL(mime, q), includeAlt) : out.toDataURL(mime, q), '', dest === 'project-original' ? 'original' : 'copy'); }
+      catch (e) { alert('Não deu para salvar no projeto: ' + e.message); }
+      return;
+    }
     if (dest === 'gallery') {
       try { await saveRasterToGallery(fmt === 'png' ? pngDataUrlWithAltText(out.toDataURL(mime, q), includeAlt) : out.toDataURL(mime, q), fileName, needsBtpic()); }
       catch (e) { alert('Não deu para salvar na galeria: ' + e.message); }
@@ -7334,6 +7388,11 @@
       catch (e) { alert('Não deu para salvar na galeria: ' + e.message); }
       return;
     }
+    if (dest === 'project-original' || dest === 'project-copy') {
+      try { await saveToProjectFile('btpic', '', await buildBtpicJsonWithProgress(version), dest === 'project-original' ? 'original' : 'copy'); }
+      catch (e) { alert('Não deu para salvar no projeto: ' + e.message); }
+      return;
+    }
     const blob = new Blob([await buildBtpicJsonWithProgress(version)], { type: 'application/json' });
     await saveBlobWithDest(blob, `${baseName || 'projeto'}.btpic`, 'btpic', dest || 'browser', `💾 Projeto .btpic (${version}) salvo com todas as camadas e quadros sem crop!`);
   };
@@ -7408,6 +7467,7 @@
 
   async function loadBtpicData(data, displayName) {
     edInitOnce();
+    if (window.btProjectOriginPath) { state.projectPath = window.btProjectOriginPath; window.btProjectOriginPath = ''; }
     // Paleta gravada no arquivo: mescla na de trabalho (sem duplicar) e
     // reconstrói as amostras — é o round-trip salvar/reabrir.
     if (data && Array.isArray(data.custom_colors) && window.BTColorPicker) {
@@ -9261,6 +9321,7 @@
   // Núcleo puro da simetria, exposto para testes (tests/test_symmetry.py).
   window.BtSymmetry = { ops: symmetryOps, axes: symmetryAxisAngles, points: symmetryPoints };
   window.edLoadImageUrl = loadImageUrlIntoEditor;
+  window.edLoadBtpicData = loadBtpicData;
   window.edRender = renderAll;
 
   function bindLayersResizer() {

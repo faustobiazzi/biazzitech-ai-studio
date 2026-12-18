@@ -375,7 +375,7 @@ class SingleSelectorTests(unittest.TestCase):
     def test_server_from_path_strict_local_403_and_pick_file(self):
         srv = self._read("studio_server.py")
         # from_path recusado com 403 fora do localhost (antes era ValueError -> 400).
-        self.assertIn("Importar por caminho só funciona no PC local (localhost)", srv)
+        self.assertIn("Importar por caminho só funciona no PC local ou para administradores logados", srv)
         self.assertIn("O seletor de arquivos do PC só funciona no PC local (localhost)", srv)
         # Nova ação pick_file: diálogo comum do PC, com askopenfilename.
         self.assertIn('act == "pick_file"', srv)

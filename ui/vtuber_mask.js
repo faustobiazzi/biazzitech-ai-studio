@@ -521,8 +521,8 @@
     ctx.restore();
   }
 
-  // Lizandra (arte/personagem do Fausto): exemplo desenhado por código a
-  // partir das folhas dele. As folhas têm fundo branco e partes não
+  // Lizandra (personagem de exemplo do Studio): exemplo desenhado por código a
+  // partir das folhas de exemplo. As folhas têm fundo branco e partes não
   // separadas, então não são embutidas como asset/textura; o código mantém
   // transparência, leveza e partes animáveis (cabelo, crista, cauda etc.).
   function lizScales(ctx, cx, cy, rx, ry, color) {
@@ -754,7 +754,7 @@
     }
     ctx.restore();
   }
-  // Lizandra PNG-based: recortes fiéis das folhas do Fausto (ui/lizandra_png.js).
+  // Lizandra PNG-based: recortes fiéis das folhas de exemplo (ui/lizandra_png.js).
   // rect das partes está nas coordenadas da folha do busto; o modelo é
   // mapeado para o palco e os grupos cabeça/raiz se movem com os parâmetros.
   var LIZ_MODEL = { scale: 0.605, ox: 105, oy: -8 };

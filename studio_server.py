@@ -9,6 +9,7 @@ BiazziTech Studio & OpenAI-Compatible Local Proxy (Porta padrão: 9090)
 """
 
 import os
+import shutil
 import re
 import secrets
 import sys
@@ -42,10 +43,12 @@ import godot_export
 import sff_importer
 import sprite_export
 import psd_export
+import psd_decode
 import vectorize_svg
 import swf_importer
 import video_assets
 import lore_universe
+import thumb_preview
 import project_export
 
 _TOOLS_INSTALL_STATE = {"running": None, "last_msg": ""}
@@ -1274,77 +1277,9 @@ def _png_from_btpic(btpic_path: str) -> bytes:
 
 
 def _decode_psd_merged_png(psd_bytes: bytes):
-    """Decodifica a imagem mesclada de um .PSD 8-bit RGB/RGBA (raw ou RLE PackBits) para PNG bytes.
-
-    Cada linha RLE é lida pelo tamanho da tabela e cortada/completada em exatamente `w` bytes, para
-    que uma linha malformada não desalinhe o resto da imagem. Os canais são intercalados por fatias
-    (velocidade de C), não pixel a pixel.
-    """
-    if len(psd_bytes) < 26 or psd_bytes[:4] != b"8BPS":
-        raise ValueError("Arquivo .PSD inválido.")
-    ver, = struct.unpack(">H", psd_bytes[4:6])
-    if ver != 1:
-        raise ValueError("Apenas .PSD padrão (versão 1) é suportado.")
-    channels, h, w, depth, mode = struct.unpack(">HIIHH", psd_bytes[12:26])
-    if depth != 8 or mode != 3 or channels < 3 or w <= 0 or h <= 0 or w > 8192 or h > 8192:
-        raise ValueError(f"PSD não suportado (modo={mode}, bits={depth}, canais={channels}).")
-    pos = 26
-    for _ in range(3):  # Color Mode Data, Image Resources, Layer & Mask Info
-        sec_len, = struct.unpack(">I", psd_bytes[pos:pos + 4])
-        pos += 4 + sec_len
-    comp, = struct.unpack(">H", psd_bytes[pos:pos + 2])
-    pos += 2
-    n_ch = min(4, channels)
-    plane_sz = w * h
-    planes = []
-    src = memoryview(psd_bytes)
-    total = len(psd_bytes)
-    if comp == 0:
-        if pos + plane_sz * n_ch > total:
-            raise ValueError("Arquivo .PSD incompleto (imagem mesclada truncada).")
-        for ch in range(n_ch):
-            start = pos + ch * plane_sz
-            planes.append(src[start:start + plane_sz])
-    elif comp == 1:
-        # PackBits RLE: primeiro vem a tabela de comprimentos (channels * h * 2 bytes, big-endian)
-        n_rows = channels * h
-        if pos + n_rows * 2 > total:
-            raise ValueError("Arquivo .PSD incompleto (tabela RLE truncada).")
-        row_lens = struct.unpack(f">{n_rows}H", psd_bytes[pos:pos + n_rows * 2])
-        pos += n_rows * 2
-        for ch in range(n_ch):
-            plane = bytearray(plane_sz)
-            for row in range(h):
-                row_len = row_lens[ch * h + row]
-                end_row = min(pos + row_len, total)
-                line = bytearray()
-                p = pos
-                while p < end_row and len(line) < w:
-                    n = psd_bytes[p]
-                    p += 1
-                    if n < 128:  # literal: n+1 bytes
-                        k = n + 1
-                        line += src[p:min(p + k, end_row)]
-                        p += k
-                    elif n > 128:  # repetição: 257-n cópias do próximo byte
-                        if p < end_row:
-                            line += bytes((psd_bytes[p],)) * (257 - n)
-                        p += 1
-                    # n == 128: nada (no-op)
-                pos += row_len  # avança pela tabela, não pelo que foi lido
-                if len(line) != w:
-                    line = line[:w] if len(line) > w else line + b"\x00" * (w - len(line))
-                plane[row * w:(row + 1) * w] = line
-            planes.append(plane)
-    else:
-        raise ValueError(f"Compressão PSD não suportada ({comp}).")
-
-    rgba = bytearray(plane_sz * 4)
-    rgba[0::4] = planes[0]
-    rgba[1::4] = planes[1]
-    rgba[2::4] = planes[2]
-    rgba[3::4] = planes[3] if n_ch >= 4 else b"\xff" * plane_sz
-    return w, h, _encode_png_rgba(w, h, rgba)
+    """Imagem mesclada do PSD/PSB -> (w, h, PNG). Modos cinza/indexed/CMYK/Lab,
+    1/8/16/32 bits, raw/RLE/ZIP — ver psd_decode.py (só stdlib)."""
+    return psd_decode.decode_psd_png(psd_bytes)
 
 
 def _image_dimensions(data: bytes):
@@ -1773,6 +1708,13 @@ class StudioHandler(BaseHTTPRequestHandler):
     def _is_admin(self) -> bool:
         return access.decide("admin", self._is_local(), self._user())[0]
 
+    def _can_access_server_files(self) -> bool:
+        """Arquivos do disco do SERVIDOR: neste PC (localhost) ou admin
+        autenticado pela rede (LAN/Tailscale). Sem login ou usuario comum
+        pela rede continua bloqueado — caminho arbitrario e privilegio de
+        admin, nao de qualquer conta com chat/imagens."""
+        return self._is_local() or self._is_admin()
+
     def _can_see_image(self, name) -> bool:
         return self._is_admin() or image_owner(name) == self._owner()
 
@@ -2035,7 +1977,7 @@ class StudioHandler(BaseHTTPRequestHandler):
 
     def _project_allowed(self) -> bool:
         """Importar/exportar lê e escreve arquivos do disco: só no PC local ou admin."""
-        return self._is_local() or self._is_admin()
+        return self._can_access_server_files()
 
     def _project_jobs_dir(self):
         d = os.path.join(router.data_dir(), "project_jobs")
@@ -2388,12 +2330,42 @@ class StudioHandler(BaseHTTPRequestHandler):
                 self._send_json(500, {"ok": False, "message": f"Falha ao baixar o pacote: {e}"})
             return
 
+        if parsed_path == "/api/project/download":
+            if not self._guard_any(["chat", "imagens"]):
+                return
+            if not self._can_access_server_files():
+                self._send_json(403, {"ok": False, "message": "Arquivos do servidor só no PC local ou para administradores logados."})
+                return
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            try:
+                fp = lore_universe.download_target(
+                    (qs.get("universe_id") or [""])[0], (qs.get("path") or [""])[0],
+                    owner=self._owner(), is_admin=self._is_admin())
+            except Exception as e:
+                self._send_json(404, {"ok": False, "message": str(e)})
+                return
+            fname = os.path.basename(fp)
+            self.send_response(200)
+            self._security_headers()
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Disposition",
+                             "attachment; filename*=UTF-8''" + urllib.parse.quote(fname))
+            self.send_header("Content-Length", str(os.path.getsize(fp)))
+            self.end_headers()
+            with open(fp, "rb") as f:
+                while True:
+                    chunk = f.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+            return
+
         if parsed_path == "/api/project/preview":
             # pré-visualização de um arquivo do disco (texto ou imagem, até 2 MB)
             if not self._guard("chat"):
                 return
-            if not self._is_local():
-                self._send_json(403, {"ok": False, "message": "Pré-visualização só no PC local."})
+            if not self._can_access_server_files():
+                self._send_json(403, {"ok": False, "message": "Pré-visualização só no PC local ou para administradores logados."})
                 return
             qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             path = (qs.get("path") or [""])[0]
@@ -2410,8 +2382,9 @@ class StudioHandler(BaseHTTPRequestHandler):
                 with open(path, "rb") as f:
                     raw = f.read()
                 if ext in (".md", ".txt", ".json", ".csv", ".yaml", ".yml", ".rst"):
+                    _txt, _enc = doc_editor.decode_text_bytes(raw)
                     self._send_json(200, {"ok": True, "kind": "text", "size": size,
-                                          "text": raw.decode("utf-8", errors="replace")[:2000]})
+                                          "encoding": _enc, "text": _txt[:2000]})
                 elif ext in (".png", ".jpg", ".jpeg", ".webp", ".gif"):
                     mime = "image/jpeg" if ext in (".jpg", ".jpeg") else f"image/{ext[1:]}"
                     self._send_json(200, {"ok": True, "kind": "image", "size": size,
@@ -2420,6 +2393,53 @@ class StudioHandler(BaseHTTPRequestHandler):
                     self._send_json(200, {"ok": True, "kind": "file", "size": size})
             except OSError as e:
                 self._send_json(500, {"ok": False, "message": str(e)})
+            return
+
+        if parsed_path == "/api/project/gallery-images":
+            if not self._guard("chat"):
+                return
+            if not self._can_access_server_files():
+                self._send_json(403, {"ok": False, "message": "Imagens dos projetos só no PC local ou para administradores logados."})
+                return
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            res = lore_universe.list_project_gallery_images(
+                owner=self._owner(), is_admin=self._is_admin(),
+                universe_id=(qs.get("universe_id") or [""])[0],
+                work_id=(qs.get("work_id") or [""])[0])
+            self._send_json(200, {"ok": True, **res})
+            return
+
+        if parsed_path == "/api/project/thumb":
+            # miniatura leve p/ preview hover da arvore (imagem/.btpic/PDF)
+            if not self._guard("chat"):
+                return
+            if not self._can_access_server_files():
+                self._send_json(403, {"ok": False, "message": "Prévia só no PC local ou para administradores logados."})
+                return
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            path = (qs.get("path") or [""])[0]
+            if not path or not os.path.isfile(path):
+                self._send_json(404, {"ok": False, "message": "Arquivo não encontrado."})
+                return
+            def _dim(name, default, cap):
+                try:
+                    return max(32, min(cap, int((qs.get(name) or [default])[0])))
+                except (TypeError, ValueError):
+                    return default
+            try:
+                r = thumb_preview.make_thumb(
+                    path, _dim("w", 120, 320), _dim("h", 120, 440))
+            except OSError as e:
+                self._send_json(500, {"ok": False, "message": str(e)})
+                return
+            out = {"ok": True, "kind": r["kind"], "name": r.get("name"),
+                   "size": r.get("size"), "pages": r.get("pages"),
+                   "dims": r.get("dims"), "note": r.get("note"),
+                   "text": r.get("text")}
+            if r["kind"] == "image":
+                out["data_url"] = (f"data:{r['mime']};base64," +
+                                   base64.b64encode(r["bytes"]).decode("ascii"))
+            self._send_json(200, out)
             return
 
         if parsed_path == "/api/project/import/preview":
@@ -2447,8 +2467,9 @@ class StudioHandler(BaseHTTPRequestHandler):
                     raw = z.read(info)
                 ext = os.path.splitext(rel)[1].lower()
                 if ext in (".md", ".txt", ".json", ".csv", ".yaml", ".yml", ".rst"):
-                    self._send_json(200, {"ok": True, "kind": "text",
-                                          "text": raw.decode("utf-8", errors="replace")[:2000]})
+                    _txt, _enc = doc_editor.decode_text_bytes(raw)
+                    self._send_json(200, {"ok": True, "kind": "text", "encoding": _enc,
+                                          "text": _txt[:2000]})
                 elif ext in (".png", ".jpg", ".jpeg", ".webp", ".gif"):
                     mime = "image/jpeg" if ext in (".jpg", ".jpeg") else f"image/{ext[1:]}"
                     self._send_json(200, {"ok": True, "kind": "image",
@@ -3828,6 +3849,8 @@ class StudioHandler(BaseHTTPRequestHandler):
                         target_dir = filedialog.askdirectory(title="Escolha a pasta para extrair os componentes do .SWF")
                         root.destroy()
                     if target_dir:
+                        if not self._can_access_server_files():
+                            raise ValueError("Salvar em pasta do servidor só no PC local ou para administradores logados.")
                         saved = swf_importer.save_swf_components(parsed, target_dir)
                         saved_dir = target_dir
                         saved_count = len(saved)
@@ -3906,7 +3929,9 @@ class StudioHandler(BaseHTTPRequestHandler):
                 self._send_json(400, {"ok": False, "message": "Informe o prompt e o que saiu errado."})
                 return
             image = None
-            if req.get("image_name"):
+            if isinstance(req.get("image_data_url"), str) and req["image_data_url"].startswith("data:image/"):
+                image = req["image_data_url"][:12 * 1024 * 1024]
+            elif req.get("image_name"):
                 image = self._gallery_data_url(req["image_name"])
             try:
                 fixed = prompt_assist.fix(req["prompt"], req["problem"], image, req.get("model"),
@@ -3924,7 +3949,23 @@ class StudioHandler(BaseHTTPRequestHandler):
             b64 = req.get("data_b64") or ""
             try:
                 raw_psd = base64.b64decode(b64)
-                w, h, png = _decode_psd_merged_png(raw_psd)
+                if raw_psd.startswith(b"gimp xcf "):
+                    png = thumb_preview.xcf_png(raw_psd)
+                    if not png:
+                        raise ValueError("Arquivo .xcf sem composite legível.")
+                    w = h = 0
+                elif raw_psd[:15] == b"SQLite format 3":  # .lip
+                    png = thumb_preview.lip_preview_png(raw_psd)
+                    if not png:
+                        raise ValueError("Arquivo .lip sem CanvasPreview.")
+                    w = h = 0
+                elif raw_psd[:2] == b"PK":  # .ora/.kra: imagem mesclada do zip
+                    png = thumb_preview.container_merged_png(raw_psd)
+                    if not png:
+                        raise ValueError("Arquivo .ora/.kra sem imagem mesclada.")
+                    w = h = 0
+                else:
+                    w, h, png = _decode_psd_merged_png(raw_psd)
                 durl = "data:image/png;base64," + base64.b64encode(png).decode("ascii")
                 self._send_json(200, {"ok": True, "width": w, "height": h, "data_url": durl})
             except Exception as e:
@@ -4021,8 +4062,8 @@ class StudioHandler(BaseHTTPRequestHandler):
             path = (req.get("path") or "").strip()
             try:
                 if path:
-                    if not self._is_local():
-                        raise ValueError("Abrir caminho do disco só funciona no PC local.")
+                    if not self._can_access_server_files():
+                        raise ValueError("Abrir caminho do disco só funciona no PC local ou para administradores logados.")
                     with open(path, "rb") as f:
                         raw = f.read()
                 else:
@@ -4033,6 +4074,12 @@ class StudioHandler(BaseHTTPRequestHandler):
                     bt = doc_editor.read_btdoc(raw)
                     self._send_json(200, {"ok": True, "doc": bt["doc"], "notes": bt["notes"], "covers": bt["covers"],
                                           "manifest": bt["manifest"], "format": "btdoc", "path": path, "name": name})
+                    return
+                if os.path.splitext(name)[1].lower() in (".md", ".txt", ".srt", ".csv", ".rst", ".yaml", ".yml", ".json"):
+                    text, encoding = doc_editor.decode_text_bytes(raw)
+                    notes = doc_editor.load_sidecar_notes(path) if path else {"universe_id": "", "work_id": "", "refs": []}
+                    self._send_json(200, {"ok": True, "kind": "text", "doc": doc_editor.text_to_doc(text, name),
+                                          "text": text, "encoding": encoding, "notes": notes, "path": path, "name": name})
                     return
                 doc = doc_editor.read_docx(raw)
                 notes = doc_editor.load_sidecar_notes(path) if path else {"universe_id": "", "work_id": "", "refs": []}
@@ -4050,6 +4097,30 @@ class StudioHandler(BaseHTTPRequestHandler):
             path = (req.get("path") or "").strip()
             as_btdoc = req.get("format") == "btdoc" or path.lower().endswith(".btdoc")
             try:
+                if req.get("format") == "text":
+                    text = req.get("text")
+                    if not isinstance(text, str):
+                        text = doc_editor.doc_to_text(doc)
+                    data = doc_editor.encode_text_bytes(text, req.get("encoding") or "utf-8")
+                    if path and req.get("to_disk"):
+                        if not self._can_access_server_files():
+                            raise ValueError("Salvar direto no disco só funciona no PC local ou para administradores logados.")
+                        tmp = path + ".tmp"
+                        with open(tmp, "wb") as f:
+                            f.write(data)
+                        os.replace(tmp, path)
+                        self._send_json(200, {"ok": True, "path": path, "format": "text",
+                                              "encoding": req.get("encoding") or "utf-8"})
+                        return
+                    fname = re.sub(r"[^\w.-]", "_", os.path.basename(path or req.get("name") or "documento.txt"))
+                    self.send_response(200)
+                    self._security_headers()
+                    self.send_header("Content-Type", "text/plain; charset=" + (req.get("encoding") or "utf-8"))
+                    self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
                 if as_btdoc:
                     meta = {"title": req.get("title") or "", "editor": req.get("editor") or {}}
                     try:
@@ -4059,8 +4130,8 @@ class StudioHandler(BaseHTTPRequestHandler):
                         pass
                     data = doc_editor.write_btdoc(doc, notes, req.get("covers") or {}, meta)
                     if path and req.get("to_disk"):
-                        if not self._is_local():
-                            raise ValueError("Salvar direto no disco só funciona no PC local.")
+                        if not self._can_access_server_files():
+                            raise ValueError("Salvar direto no disco só funciona no PC local ou para administradores logados.")
                         tmp = path + ".tmp"
                         with open(tmp, "wb") as f:
                             f.write(data)
@@ -4079,8 +4150,8 @@ class StudioHandler(BaseHTTPRequestHandler):
                     return
                 docx_bytes = doc_editor.write_docx(doc)
                 if path and req.get("to_disk"):
-                    if not self._is_local():
-                        raise ValueError("Salvar direto no disco só funciona no PC local.")
+                    if not self._can_access_server_files():
+                        raise ValueError("Salvar direto no disco só funciona no PC local ou para administradores logados.")
                     with open(path, "wb") as f:
                         f.write(docx_bytes)
                     sp = doc_editor.save_sidecar_notes(path, notes)
@@ -4394,7 +4465,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                 elif act == "upsert_work":
                     res = lore_universe.upsert_work(
                         req.get("universe_id"), req.get("title"), req.get("role") or "principal",
-                        req.get("order") or 1, req.get("summary") or "", req.get("work_id"), owner=me, is_admin=adm,
+                        req.get("order") or 1, req.get("summary") or "", req.get("work_id"), owner=me, is_admin=adm, parent_id=req.get("parent_id"),
                     )
                 elif act == "delete_work":
                     lore_universe.delete_work(req.get("universe_id"), req.get("work_id"), owner=me, is_admin=adm)
@@ -4531,12 +4602,11 @@ class StudioHandler(BaseHTTPRequestHandler):
                     # servidor só COPIA o arquivo para a pasta do job (streaming,
                     # sem passar pelo corpo do POST). Por isso não esbarra no
                     # teto de 60 MB do MAX_BODY. Só funciona no PC local.
-                    # Local ESTRITO (127.0.0.1/::1, pelo endereço do cliente):
-                    # acesso pela LAN ou pelo Tailscale vem de outro aparelho,
-                    # então o arquivo não está no disco do servidor — nesse
-                    # caso cai no upload via rede.
-                    if not self._is_local():
-                        self._send_json(403, {"ok": False, "message": "Importar por caminho só funciona no PC local (localhost). A partir da rede, envie o pacote pelo upload."})
+                    # Caminho e do disco do SERVIDOR: localhost ou admin
+                    # autenticado pela rede (LAN/Tailscale). Usuario comum
+                    # pela rede cai no upload.
+                    if not self._can_access_server_files():
+                        self._send_json(403, {"ok": False, "message": "Importar por caminho só funciona no PC local ou para administradores logados. A partir da rede, envie o pacote pelo upload."})
                         return
                     src_path = (req.get("path") or "").strip()
                     if not src_path or not os.path.isfile(src_path):
@@ -4631,12 +4701,92 @@ class StudioHandler(BaseHTTPRequestHandler):
                 self._send_json(500, {"ok": False, "message": str(e)})
             return
 
+        if parsed_path == "/api/project/file-action":
+            if not self._guard_any(["chat", "imagens"], check_origin=True):
+                return
+            if not self._can_access_server_files():
+                self._send_json(403, {"ok": False, "message": "Arquivos do servidor só no PC local ou para administradores logados."})
+                return
+            req = self._read_json(body)
+            act = req.get("action") or ""
+            if act in ("open_system", "reveal") and not self._is_local():
+                # Editor do sistema abre na tela do servidor: pela rede o
+                # caminho certo e baixar (download) e abrir no aparelho.
+                self._send_json(403, {"ok": False, "message": "Abrir/revelar no sistema só no PC do servidor; pela rede, baixe o arquivo."})
+                return
+            try:
+                res = lore_universe.file_action(
+                    req.get("universe_id"), act, req.get("path"),
+                    dest_work_id=req.get("dest_work_id"),
+                    dest_universe_id=req.get("dest_universe_id"),
+                    new_name=req.get("new_name"),
+                    owner=self._owner(), is_admin=self._is_admin())
+                self._send_json(200, {"ok": True, "result": res})
+            except PermissionError as e:
+                self._send_json(403, {"ok": False, "message": str(e)})
+            except Exception as e:
+                self._send_json(400, {"ok": False, "message": str(e)})
+            return
+
+        if parsed_path == "/api/project/save-image":
+            # Salvar edicao no arquivo original do projeto (backup+confirmacao
+            # no cliente) ou como copia/.btpic ao lado dele.
+            if not self._guard("chat"):
+                return
+            if not self._can_access_server_files():
+                self._send_json(403, {"ok": False, "message": "Salvar no projeto só no PC local ou para administradores logados."})
+                return
+            try:
+                req = self._read_json()
+                orig = os.path.abspath(os.path.expanduser(str(req.get("path") or "")))
+                if not os.path.isfile(orig):
+                    raise ValueError("Arquivo original do projeto não encontrado.")
+                mode = req.get("mode") or "copy"
+                fmt = (req.get("format") or "").lower()
+                stem, orig_ext = os.path.splitext(orig)
+                if mode == "original":
+                    if fmt == "btpic" and orig_ext.lower() != ".btpic":
+                        raise ValueError("Original não é .btpic: use Salvar como cópia/.btpic.")
+                    dest = orig
+                elif mode == "copy":
+                    ext = ".btpic" if fmt == "btpic" else ("." + fmt if fmt in ("png", "jpg", "jpeg") else orig_ext)
+                    dest = stem + "_copia" + ext
+                    n = 2
+                    while os.path.exists(dest):
+                        dest = f"{stem}_copia{n}{ext}"; n += 1
+                else:
+                    raise ValueError("Modo de salvamento desconhecido.")
+                if fmt == "btpic":
+                    raw = str(req.get("btpic") or "").encode("utf-8")
+                    if not raw:
+                        raise ValueError("Projeto .btpic vazio.")
+                else:
+                    data_url = str(req.get("data_url") or "")
+                    if "," not in data_url:
+                        raise ValueError("Imagem vazia.")
+                    raw = base64.b64decode(data_url.split(",", 1)[1])
+                backup = ""
+                if mode == "original":
+                    import datetime as _dt
+                    backup = orig + ".bak." + _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+                    shutil.copy2(orig, backup)
+                tmp = dest + ".tmp-bt"
+                with open(tmp, "wb") as fh:
+                    fh.write(raw)
+                os.replace(tmp, dest)
+                self._send_json(200, {"ok": True, "path": dest, "backup": backup})
+            except PermissionError as e:
+                self._send_json(403, {"ok": False, "message": str(e)})
+            except Exception as e:
+                self._send_json(400, {"ok": False, "message": str(e)})
+            return
+
         if parsed_path == "/api/project/open-file":
             if not (access.decide("chat", self._is_local(), self._user())[0] or access.decide("imagens", self._is_local(), self._user())[0]):
                 self._send_json(403, {"ok": False, "message": "Sem permissão."})
                 return
-            if not self._is_local():
-                self._send_json(403, {"ok": False, "message": "Abertura direta de arquivos do projeto só funciona no PC local."})
+            if not self._can_access_server_files():
+                self._send_json(403, {"ok": False, "message": "Abertura direta de arquivos do projeto só funciona no PC local ou para administradores logados."})
                 return
             req = self._read_json(body)
             path = (req.get("path") or "").strip()
@@ -4648,7 +4798,12 @@ class StudioHandler(BaseHTTPRequestHandler):
             try:
                 with open(path, "rb") as f:
                     raw = f.read()
-                if ext == ".docx":
+                if ext == ".btdoc" or doc_editor.is_btdoc(raw):
+                    bt = doc_editor.read_btdoc(raw)
+                    self._send_json(200, {"ok": True, "kind": "btdoc", "doc": bt["doc"], "notes": bt["notes"],
+                                          "covers": bt["covers"], "manifest": bt["manifest"],
+                                          "format": "btdoc", "path": path, "name": name})
+                elif ext == ".docx":
                     doc = doc_editor.read_docx(raw)
                     notes = doc_editor.load_sidecar_notes(path)
                     self._send_json(200, {"ok": True, "kind": "docx", "doc": doc, "notes": notes, "path": path, "name": name})
@@ -4656,28 +4811,77 @@ class StudioHandler(BaseHTTPRequestHandler):
                     doc = doc_editor.read_pdf(raw)
                     b64 = base64.b64encode(raw).decode("ascii")
                     self._send_json(200, {"ok": True, "kind": "pdf", "doc": doc, "pdf_data_url": f"data:application/pdf;base64,{b64}", "path": path, "name": name})
-                elif ext in (".md", ".txt", ".json"):
-                    text = raw.decode("utf-8", errors="replace")
-                    blocks = [{"type": "h1" if ln.startswith("# ") else ("h2" if ln.startswith("## ") else ("h3" if ln.startswith("### ") else "p")),
-                               "runs": [{"text": ln.lstrip("# ").strip() if ln.startswith(("# ", "## ", "### ")) else ln}]}
-                              for ln in text.splitlines()] or [{"type": "p", "runs": [{"text": ""}]}]
-                    doc = {
-                        "title": os.path.splitext(name)[0],
-                        "blocks": blocks,
-                        "style": {"font": "Georgia", "size": 12, "line_height": 1.6, "margin_mm": 25},
-                        "header": "", "footer": "", "page_numbers": True,
-                    }
+                elif ext in (".md", ".txt", ".json", ".srt", ".csv", ".rst", ".yaml", ".yml"):
+                    text, encoding = doc_editor.decode_text_bytes(raw)
+                    doc = doc_editor.text_to_doc(text, name)
                     notes = {"universe_id": "", "work_id": "", "refs": [], "priority_refs": []}
                     if not name.lower().endswith(".studio.json"):
                         notes = doc_editor.load_sidecar_notes(path)
-                    self._send_json(200, {"ok": True, "kind": "text", "doc": doc, "text": text, "notes": notes, "path": path, "name": name})
-                elif ext in (".png", ".jpg", ".jpeg", ".webp"):
-                    mime = "image/jpeg" if ext in (".jpg", ".jpeg") else f"image/{ext[1:]}"
+                    self._send_json(200, {"ok": True, "kind": "text", "doc": doc, "text": text,
+                                          "encoding": encoding, "notes": notes, "path": path, "name": name})
+                elif ext in (".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".avif", ".ico"):
+                    mime = {".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+                            ".svg": "image/svg+xml", ".ico": "image/x-icon"}.get(ext, f"image/{ext[1:]}")
                     b64 = base64.b64encode(raw).decode("ascii")
                     self._send_json(200, {"ok": True, "kind": "image", "data_url": f"data:{mime};base64,{b64}", "path": path, "name": name})
+                elif ext in (".ora", ".kra"):
+                    merged = thumb_preview.container_merged_png(raw)
+                    if not merged:
+                        raise ValueError(f"{ext} sem imagem mesclada (mergedimage.png) para abrir.")
+                    b64 = base64.b64encode(merged).decode("ascii")
+                    self._send_json(200, {"ok": True, "kind": "image",
+                                          "data_url": f"data:image/png;base64,{b64}", "path": path, "name": name})
+                elif ext in (".xcf", ".lip"):
+                    png = (thumb_preview.xcf_png(raw) if ext == ".xcf"
+                           else thumb_preview.lip_preview_png(raw))
+                    if not png:
+                        raise ValueError(f"{ext} sem prévia legível: use Abrir com o editor do sistema ou baixar.")
+                    b64 = base64.b64encode(png).decode("ascii")
+                    self._send_json(200, {"ok": True, "kind": "image",
+                                          "data_url": f"data:image/png;base64,{b64}", "path": path, "name": name})
+                elif ext in (".psd", ".psb"):
+                    w, h, png = _decode_psd_merged_png(raw)
+                    b64 = base64.b64encode(png).decode("ascii")
+                    self._send_json(200, {"ok": True, "kind": "image", "width": w, "height": h,
+                                          "data_url": f"data:image/png;base64,{b64}", "path": path, "name": name})
+                elif ext == ".bmp":
+                    b64 = base64.b64encode(raw).decode("ascii")
+                    self._send_json(200, {"ok": True, "kind": "image",
+                                          "data_url": f"data:image/bmp;base64,{b64}", "path": path, "name": name})
+                elif ext in (".tif", ".tiff", ".tga"):
+                    shrunk = thumb_preview._shrink(raw, (4096, 4096))
+                    if not shrunk:
+                        raise ValueError(f"{ext} pede o Pillow (variante completa) para abrir no editor.")
+                    b64 = base64.b64encode(shrunk[0]).decode("ascii")
+                    self._send_json(200, {"ok": True, "kind": "image",
+                                          "data_url": f"data:{shrunk[1]};base64,{b64}", "path": path, "name": name})
                 elif ext == ".sff":
                     parsed = sff_importer.parse_sff(raw)
                     self._send_json(200, {"ok": True, "kind": "sff", "parsed": parsed, "path": path, "name": name})
+                elif ext == ".btpic":
+                    self._send_json(200, {"ok": True, "kind": "btpic",
+                                          "btpic": json.loads(raw.decode("utf-8")),
+                                          "path": path, "name": name})
+                elif ext == ".btvideo":
+                    self._send_json(200, {"ok": True, "kind": "btvideo",
+                                          "project": json.loads(raw.decode("utf-8")),
+                                          "path": path, "name": name})
+                elif ext == ".bt3d":
+                    self._send_json(200, {"ok": True, "kind": "bt3d",
+                                          "project": json.loads(raw.decode("utf-8")),
+                                          "path": path, "name": name})
+                elif ext in (".mp4", ".webm", ".mov", ".mp3", ".wav", ".ogg"):
+                    mime = {".mp4": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime",
+                            ".mp3": "audio/mpeg", ".wav": "audio/wav", ".ogg": "audio/ogg"}[ext]
+                    b64 = base64.b64encode(raw).decode("ascii")
+                    kind = "video" if mime.startswith("video") else "audio"
+                    self._send_json(200, {"ok": True, "kind": kind,
+                                          "data_url": f"data:{mime};base64,{b64}",
+                                          "path": path, "name": name})
+                elif ext in (".glb", ".gltf", ".obj", ".stl", ".blend"):
+                    self._send_json(200, {"ok": True, "kind": "model3d", "ext": ext,
+                                          "path": path, "name": name,
+                                          "message": "Modelo 3D: use Abrir com o editor do sistema ou baixar."})
                 elif ext == ".zip":
                     parsed = sprite_export.parse_spritesheet_zip(raw, name)
                     self._send_json(200, {"ok": True, "kind": "zip", "parsed": parsed, "path": path, "name": name})

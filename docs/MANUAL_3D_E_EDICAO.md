@@ -98,7 +98,7 @@ Guia rápido das novas ferramentas integradas entre o **Modelador 3D**, o **Edit
 - **Abrir:** editor de **Vídeo → Animação & Rig → 🎭 Máscara VTuber
   (mockup)**. A prévia tem fundo transparente; o quadriculado é só
   referência visual. O exemplo padrão é a **Lizandra** (arte/personagem
-  do Fausto), recortada em partes PNG transparentes das folhas dele:
+  do Fausto), recortada em partes PNG transparentes das folhas de exemplo:
   cabelo branco com pontas laranja, crista laranja/preta, escamas, olhos
   âmbar de pupila vertical, roupa preta/laranja e cauda. As expressões
   da folha (alegre/piscando, brava, triste/preocupada, surpresa,

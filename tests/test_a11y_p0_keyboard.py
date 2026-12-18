@@ -1,4 +1,4 @@
-"""P0 acessibilidade v1.12.11: seleção por teclado + foco pós-rerender.
+"""P0 acessibilidade v1.12.14: seleção por teclado + foco pós-rerender.
 
 Estático + node (helper puro/DOM mínimo simulado).
 """
@@ -85,9 +85,9 @@ class TestFiacao(unittest.TestCase):
 
     def test_foco_visivel_e_versao(self):
         self.assertIn(".vid-tl-cell:focus-visible", self.css)
-        self.assertEqual(_load("VERSION").strip(), "1.12.11")
-        self.assertIn("v1.12.11 (Atual)", self.html)
-        self.assertIn("## v1.12.11", _load("CHANGELOG.md"))
+        self.assertEqual(_load("VERSION").strip(), "1.13.0")
+        self.assertIn("v1.13.0 (Atual)", self.html)
+        self.assertIn("## v1.12.14", _load("CHANGELOG.md"))
 
 
 if __name__ == "__main__":

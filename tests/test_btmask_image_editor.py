@@ -14,7 +14,7 @@ class BtmaskImageEditorTests(unittest.TestCase):
         html = _load("studio_ui.html")
         js = _load("ui/pixel_editor.js")
         self.assertIn("🎭 Abrir .btmask", html)
-        self.assertIn('accept="image/*,.btmask"', html)
+        self.assertIn('accept="image/*,.btmask,.psd,.psb,.ora,.kra,.xcf,.lip"', html)
         self.assertIn('value="btmask"', html)
         self.assertIn("edOpenBtmaskFile", js)
         self.assertIn("data.format === 'biazzitech-mask'", js)
@@ -42,7 +42,7 @@ class BtmaskImageEditorTests(unittest.TestCase):
             self.assertIn(needle, mask, needle)
 
     def test_version_and_docs(self):
-        self.assertEqual(_load("VERSION").strip(), "1.12.11")
+        self.assertEqual(_load("VERSION").strip(), "1.13.0")
         for path in ("CHANGELOG.md", "docs/release_notes/v1.11.0.md",
                      "studio_ui.html", "docs/MANUAL_3D_E_EDICAO.md"):
             self.assertIn("v1.11.7", _load(path), path)

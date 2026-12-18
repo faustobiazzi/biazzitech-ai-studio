@@ -48,6 +48,85 @@ _WORD_HL_MAP = {
     "lightGray": "#e5e7eb",
 }
 
+# ---------------------------------------------------------------- Codificação de texto puro
+# .txt/.md antigos do Windows vêm em cp1252 (acentos viram � se lidos como
+# UTF-8 com replace). Detectamos BOM/UTF-16/UTF-8 e caímos para cp1252;
+# ao salvar de volta, a codificação original é preservada.
+_BOMS = ((b"\xff\xfe\x00\x00", "utf-32-le"), (b"\x00\x00\xfe\xff", "utf-32-be"),
+         (b"\xef\xbb\xbf", "utf-8-sig"), (b"\xff\xfe", "utf-16-le"),
+         (b"\xfe\xff", "utf-16-be"))
+
+
+def decode_text_bytes(raw):
+    """(texto, codificação) detectando BOM, UTF-16 sem BOM, UTF-8 e cp1252."""
+    raw = raw or b""
+    for bom, enc in _BOMS:
+        if raw.startswith(bom):
+            return raw[len(bom):].decode(enc, "replace"), enc
+    # UTF-16 sem BOM: muitos NULs de um lado só
+    if len(raw) >= 4:
+        sample = raw[:4096]
+        even_nuls = sample[0::2].count(0)
+        odd_nuls = sample[1::2].count(0)
+        pairs = max(1, len(sample) // 2)
+        if odd_nuls > pairs * 0.3 and even_nuls < pairs * 0.05:
+            return raw.decode("utf-16-le", "replace"), "utf-16-le"
+        if even_nuls > pairs * 0.3 and odd_nuls < pairs * 0.05:
+            return raw.decode("utf-16-be", "replace"), "utf-16-be"
+    try:
+        return raw.decode("utf-8"), "utf-8"
+    except UnicodeDecodeError:
+        return raw.decode("cp1252", "replace"), "cp1252"
+
+
+def encode_text_bytes(text, encoding):
+    """Codifica preservando a codificação detectada (com BOM quando havia)."""
+    enc = (encoding or "utf-8").lower()
+    if enc in ("utf-8-sig", "utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be"):
+        bom = next(b for b, e in _BOMS if e == enc)
+        codec = "utf-8" if enc == "utf-8-sig" else enc
+        return bom + (text or "").encode(codec, "replace")
+    if enc in ("cp1252", "latin-1", "latin1", "iso-8859-1"):
+        return (text or "").encode("cp1252", "replace")
+    return (text or "").encode("utf-8")
+
+
+def text_to_doc(text, name=""):
+    """Texto puro -> modelo de blocos do editor (títulos # do markdown)."""
+    blocks = []
+    for ln in (text or "").splitlines():
+        m = re.match(r"^(#{1,3})\s+(.*)$", ln)
+        if m:
+            blocks.append({"type": f"h{len(m.group(1))}",
+                           "runs": [{"text": m.group(2)}]})
+        else:
+            blocks.append({"type": "p", "runs": [{"text": ln}]})
+    if not blocks:
+        blocks = [{"type": "p", "runs": [{"text": ""}]}]
+    return {"title": os.path.splitext(name)[0], "blocks": blocks,
+            "style": {"font": "Georgia", "size": 12, "line_height": 1.6,
+                      "margin_mm": 25},
+            "header": "", "footer": "", "page_numbers": True}
+
+
+def doc_to_text(doc):
+    """Modelo de blocos -> texto puro (títulos voltam com #)."""
+    lines = []
+    for b in (doc or {}).get("blocks") or []:
+        if not isinstance(b, dict):
+            continue
+        t = b.get("type")
+        if t in ("pagebreak", "sectionbreak"):
+            lines.append("")
+            continue
+        txt = "".join(str(r.get("text") or "") for r in b.get("runs") or []
+                      if isinstance(r, dict))
+        if t in ("h1", "h2", "h3"):
+            txt = "#" * int(t[1]) + " " + txt
+        lines.append(txt)
+    return "\n".join(lines) + ("\n" if lines else "")
+
+
 PAGE_SIZES = {
     "A4": (595, 842),      # pontos (72 dpi): 210x297mm
     "A5": (420, 595),      # 148x210mm

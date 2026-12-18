@@ -683,6 +683,103 @@ async function shareImage(data, img, prompt) {
   setStatus('Seu navegador não permite compartilhar daqui; a imagem foi baixada.');
 }
 
+// ----- menu de contexto dos cartões da Galeria (geradas + projetos) -----
+// Cartão mostra só imagem + descrição breve; TODAS as ações vivem aqui:
+// botão direito, Shift+F10/ContextMenu ou botão ⋯ (teclado/leitor de tela).
+function closeGalleryCardMenu(returnFocus) {
+  const m = document.getElementById('gallery-card-menu');
+  if (!m) return;
+  const btn = m._returnFocus;
+  m.remove();
+  document.removeEventListener('click', closeGalleryCardMenu);
+  if (btn && btn.isConnected) {
+    btn.setAttribute('aria-expanded', 'false');
+    if (returnFocus) btn.focus();
+  }
+}
+function showGalleryCardMenu(ev, items, returnFocus) {
+  ev.preventDefault(); ev.stopPropagation();
+  closeGalleryCardMenu(false);
+  const menu = el('div', 'vid-ctx-menu gallery-card-menu');
+  menu.id = 'gallery-card-menu';
+  menu.setAttribute('role', 'menu');
+  menu.style.display = 'flex';
+  menu._returnFocus = returnFocus || null;
+  if (returnFocus) returnFocus.setAttribute('aria-expanded', 'true');
+  items.forEach(it => {
+    if (it === 'sep') {
+      const hr = el('hr', 'vid-ctx-sep'); hr.setAttribute('role', 'separator');
+      menu.appendChild(hr); return;
+    }
+    const b = el('button', it.className || null, it.label);
+    b.type = 'button'; b.setAttribute('role', 'menuitem');
+    if (it.title) b.title = it.title;
+    if (it.disabled) b.disabled = true;
+    b.onclick = () => { closeGalleryCardMenu(false); if (it.action) it.action(); };
+    menu.appendChild(b);
+  });
+  document.body.appendChild(menu);
+  const x = Math.min(ev.clientX || 8, window.innerWidth - menu.offsetWidth - 8);
+  const y = Math.min(ev.clientY || 8, window.innerHeight - menu.offsetHeight - 8);
+  menu.style.left = Math.max(8, x) + 'px';
+  menu.style.top = Math.max(8, y) + 'px';
+  const btns = () => [...menu.querySelectorAll('button:not(:disabled)')];
+  const first = btns()[0]; if (first) first.focus();
+  menu.addEventListener('keydown', e => {
+    const list = btns(); const i = list.indexOf(document.activeElement);
+    if (e.key === 'Escape') { e.preventDefault(); closeGalleryCardMenu(true); }
+    else if (e.key === 'ArrowDown') { e.preventDefault(); (list[i + 1] || list[0]).focus(); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); (list[i - 1] || list[list.length - 1]).focus(); }
+    else if (e.key === 'Home') { e.preventDefault(); list[0].focus(); }
+    else if (e.key === 'End') { e.preventDefault(); list[list.length - 1].focus(); }
+    else if (e.key === 'Tab') closeGalleryCardMenu(false);
+  });
+  setTimeout(() => document.addEventListener('click', closeGalleryCardMenu), 0);
+  return false;
+}
+function attachGalleryCardMenu(card, label, itemsFactory) {
+  card.tabIndex = 0;
+  card.setAttribute('aria-label', label + '. Ações: botão direito, Shift+F10 ou botão de ações.');
+  const btn = el('button', 'img-card-menu-btn', '⋯');
+  btn.type = 'button';
+  btn.title = 'Ações';
+  btn.setAttribute('aria-label', 'Ações de ' + label);
+  btn.setAttribute('aria-haspopup', 'menu');
+  btn.setAttribute('aria-expanded', 'false');
+  btn.onclick = e => {
+    const r = btn.getBoundingClientRect();
+    showGalleryCardMenu({ preventDefault() {}, stopPropagation() {}, clientX: r.left, clientY: r.bottom },
+      itemsFactory(), btn);
+    e.stopPropagation();
+  };
+  card.appendChild(btn);
+  card.addEventListener('contextmenu', e => showGalleryCardMenu(e, itemsFactory(), btn));
+  card.addEventListener('keydown', e => {
+    if ((e.shiftKey && e.key === 'F10') || e.key === 'ContextMenu') {
+      const r = card.getBoundingClientRect();
+      showGalleryCardMenu({ preventDefault() {}, stopPropagation() {}, clientX: r.left + 8, clientY: r.top + 8 },
+        itemsFactory(), btn);
+    }
+  });
+  return btn;
+}
+async function copyGalleryText(text, okMsg) {
+  try { await navigator.clipboard.writeText(text); }
+  catch (e) {
+    const ta = document.createElement('textarea');
+    ta.value = text; document.body.appendChild(ta); ta.select();
+    try { document.execCommand('copy'); } catch (e2) {}
+    ta.remove();
+  }
+  setStatus(okMsg);
+}
+function galleryFmtSize(n) {
+  n = Number(n) || 0;
+  if (n < 1024) return n + ' B';
+  if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
+  return (n / 1048576).toFixed(1) + ' MB';
+}
+
 function buildImageCard(data, prompt) {
   const effectivePrompt = prompt !== undefined ? prompt : (data.prompt || '');
   const src = data.data_url || data.url;
@@ -714,16 +811,10 @@ function buildImageCard(data, prompt) {
   updateStoryBadge(data);
   footer.appendChild(storyBadge);
   if (data.has_btpic) {
-    const bt = el('span', 'ref-name', '🗂 Projeto em camadas (.btpic) — "Editar" reabre com as camadas');
+    const bt = el('span', 'ref-name', '🗂 .btpic (camadas)');
     bt.style.color = 'var(--accent)';
     footer.appendChild(bt);
   }
-  footer.appendChild(el('span', null, 'Salvo em: ' + data.saved_path));
-
-  const actions = el('div', 'img-actions');
-  const bOpen = el('button', 'mini-btn', 'Abrir');
-  const bShare = el('button', 'mini-btn', 'Compartilhar');
-  const bDel = el('button', 'mini-btn danger', 'Excluir');
 
   const openIt = async () => {
     try {
@@ -734,37 +825,24 @@ function buildImageCard(data, prompt) {
       else setStatus('Não deu para abrir: ' + e.message);
     }
   };
-  bOpen.onclick = openIt;
   img.onclick = openIt;
-
-  bShare.onclick = async () => {
-    bShare.disabled = true;
+  const shareIt = async () => {
     try { await shareImage(data, img, effectivePrompt); }
     catch (e) { setStatus('Falha ao compartilhar: ' + e.message); }
-    finally { bShare.disabled = false; }
   };
-
-  bDel.onclick = async () => {
+  const deleteIt = async () => {
     if (!confirm('Excluir esta imagem do computador?\n\n' + data.saved_path)) return;
     try {
       await imageAction('delete', data.file_name);
-      card.remove();
-      setStatus('Imagem excluída.');
+      card.remove(); setStatus('Imagem excluída.');
     } catch (e) {
       if (/não encontrada/i.test(e.message)) { card.remove(); setStatus('A imagem já não existia; removida da galeria.'); }
       else alert('Não deu para excluir: ' + e.message);
     }
   };
-
-  // Usar esta imagem como referência / animar com a PixelLab
-  const bRef = el('button', 'mini-btn ai-only', 'Usar como referência');
-  bRef.onclick = () => setRef(src, data.file_name, data.file_name);
-  const bAnim = el('button', 'mini-btn ai-only', 'Animar com IA');
-  bAnim.title = 'Anima esta imagem com a PixelLab (precisa de chave da PixelLab)';
-  bAnim.onclick = async () => {
+  const animateAi = async () => {
     const action = prompt_('Qual ação animar? (ex.: walking, idle, attack, jump)', 'walking');
     if (!action) return;
-    bAnim.disabled = true;
     const signal = beginTask('img');
     setStatus('Animando com a PixelLab (pode levar alguns minutos)...');
     try {
@@ -774,53 +852,53 @@ function buildImageCard(data, prompt) {
       setStatus((d.images || [d]).length + ' quadro(s) da animação salvos.');
     } catch (e) {
       if (!isAbort(e)) { alert('Não deu para animar: ' + e.message); setStatus('Falha ao animar'); }
-    } finally { endTask('img', signal); bAnim.disabled = false; }
+    } finally { endTask('img', signal); }
   };
-
-  // Reutilizar o prompt / corrigir o que saiu errado
-  const bReuse = el('button', 'mini-btn ai-only', 'Reutilizar prompt');
-  bReuse.title = 'Volta o prompt e as configurações desta imagem para a caixa de geração';
-  bReuse.onclick = () => reusePrompt(data);
-  const bFix = el('button', 'mini-btn ai-only', 'Corrigir');
-  bFix.title = 'Diga o que saiu errado: o auxiliar olha a imagem e escreve um prompt corrigido';
-  bFix.onclick = () => fixImagePrompt(data, bFix);
-  if (!data.prompt) { bReuse.disabled = bFix.disabled = true; bReuse.title = bFix.title = 'Sem prompt registrado para esta imagem'; }
-  actions.appendChild(bReuse);
-  actions.appendChild(bFix);
-
-  const bGodot = el('button', 'mini-btn', '🎮 Godot');
-  bGodot.title = 'Exporta esta spritesheet/tileset para o Godot 4 (SpriteFrames ou TileSet)';
-  bGodot.onclick = () => openGodot(data);
-  if (!/\.png$/i.test(data.file_name || '')) { bGodot.disabled = true; bGodot.title = 'Só imagens PNG da galeria'; }
-
-  const bEdit = el('button', 'mini-btn', data.has_btpic ? '✏️ Editar (camadas)' : '✏️ Editar');
-  bEdit.title = data.has_btpic ? 'Reabre o projeto .btpic com todas as camadas no Editor de Imagens' : 'Abre esta imagem no Editor de Imagens & Pixel Art';
-  bEdit.onclick = () => { if (window.openInEditor) openInEditor(src, data.file_name); };
-
-  const bTag = el('button', 'mini-btn', '🏷 História');
-  bTag.title = 'Vincular esta imagem a um Universo / História para filtrar na galeria';
-  bTag.onclick = () => { if (window.loreTagGalleryImage) loreTagGalleryImage(data, updateStoryBadge); };
-
-  const bAnimLocal = el('button', 'mini-btn', '🎬 Animar local');
-  bAnimLocal.title = 'Abre esta imagem no Editor de Animação / Vídeo (2D) sem usar IA';
-  bAnimLocal.onclick = () => {
+  const animateLocal = () => {
     const edBtn = document.querySelector('.tab-btn[data-tab="editors"]');
     if (typeof switchTab === 'function') switchTab('editors', edBtn);
     if (typeof switchEditorTab === 'function') switchEditorTab('video');
     setTimeout(() => { if (window.vidOpenImageUrl) window.vidOpenImageUrl(src, data.label || data.file_name || 'imagem'); }, 80);
   };
-
-  if (!data.file_name) { bOpen.disabled = bDel.disabled = bAnim.disabled = bTag.disabled = true; }
-  actions.appendChild(bOpen);
-  actions.appendChild(bEdit);
-  actions.appendChild(bAnimLocal);
-  actions.appendChild(bTag);
-  actions.appendChild(bShare);
-  actions.appendChild(bRef);
-  actions.appendChild(bAnim);
-  actions.appendChild(bGodot);
-  actions.appendChild(bDel);
-  footer.appendChild(actions);
+  const noPrompt = !data.prompt;
+  const noFile = !data.file_name;
+  const noPng = !/\.png$/i.test(data.file_name || '');
+  attachGalleryCardMenu(card, data.model || data.file_name || 'imagem gerada', () => [
+    { label: 'Reutilizar prompt', className: 'ai-only', disabled: noPrompt,
+      title: noPrompt ? 'Sem prompt registrado para esta imagem' : 'Volta o prompt e as configurações para a caixa de geração',
+      action: () => reusePrompt(data) },
+    { label: 'Corrigir', className: 'ai-only', disabled: noPrompt,
+      title: noPrompt ? 'Sem prompt registrado para esta imagem' : 'Diga o que saiu errado: o auxiliar olha a imagem e escreve um prompt corrigido',
+      action: () => fixImagePrompt(data) },
+    { label: 'Abrir', disabled: noFile, action: openIt },
+    { label: data.has_btpic ? '✏️ Editar (camadas)' : '✏️ Editar',
+      title: data.has_btpic ? 'Reabre o projeto .btpic com todas as camadas' : 'Abre no Editor de Imagens & Pixel Art',
+      action: () => { if (window.openInEditor) openInEditor(src, data.file_name); } },
+    { label: '🎬 Animar local', title: 'Editor de Animação / Vídeo (2D), sem IA', action: animateLocal },
+    { label: '🏷 História', disabled: noFile, title: 'Vincular a Universo / História',
+      action: () => { if (window.loreTagGalleryImage) loreTagGalleryImage(data, updateStoryBadge); } },
+    { label: 'Compartilhar', action: shareIt },
+    { label: 'Usar como referência', className: 'ai-only',
+      action: () => setRef(src, data.file_name, data.file_name) },
+    { label: 'Animar com IA', className: 'ai-only', disabled: noFile,
+      title: 'PixelLab (precisa de chave da PixelLab)', action: animateAi },
+    { label: '🎮 Godot', disabled: noPng, title: noPng ? 'Só imagens PNG da galeria' : 'Exporta spritesheet/tileset para o Godot 4',
+      action: () => openGodot(data) },
+    'sep',
+    { label: '⬇ Baixar', action: () => { const a = document.createElement('a'); a.href = src; a.download = data.file_name || 'imagem.jpg'; a.click(); } },
+    { label: '📋 Copiar caminho', disabled: !data.saved_path,
+      action: () => copyGalleryText(data.saved_path, 'Caminho copiado.') },
+    { label: 'ℹ Propriedades', action: () => alert([
+        'Nome: ' + (data.file_name || '—'),
+        'Modelo: ' + (data.model || '—'),
+        'Dimensões: ' + ((data.width && data.height) ? data.width + 'x' + data.height : (img.naturalWidth + 'x' + img.naturalHeight)),
+        data.owner ? 'Dono: ' + data.owner : '',
+        storyBadge.textContent ? 'História: ' + storyBadge.textContent.replace(/^📚 /, '') : '',
+        data.prompt ? 'Prompt: ' + data.prompt : 'Sem prompt registrado.',
+        'Caminho: ' + (data.saved_path || '—'),
+      ].filter(Boolean).join('\n')) },
+    { label: '🗑 Excluir', className: 'danger', disabled: noFile, action: deleteIt },
+  ]);
   card.appendChild(footer);
   return card;
 }
@@ -834,6 +912,300 @@ function prependGalleryCard(im, prompt) {
   gal.prepend(buildImageCard(im, prompt));
 }
 
+
+// ----- imagens dos projetos/obras na Galeria -----
+let galleryProjectFilter = { universe_id: '', work_id: '', folder: '' };
+const _projThumbObs = ('IntersectionObserver' in window) ? new IntersectionObserver(es => {
+  es.forEach(async e => {
+    if (!e.isIntersecting) return;
+    _projThumbObs.unobserve(e.target);
+    try {
+      const d = await fetch('/api/project/thumb?w=320&h=240&path=' + encodeURIComponent(e.target.dataset.path)).then(r => r.json());
+      if (d.ok && d.kind === 'image' && d.data_url) e.target.src = d.data_url;
+    } catch (err) {}
+  });
+}, { rootMargin: '200px' }) : null;
+
+async function fetchProjectImageData(im) {
+  const d = await fetch('/api/project/open-file', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path: im.path }),
+  }).then(r => r.json());
+  if (!d.ok) throw new Error(d.message || 'Falha ao ler a imagem do projeto');
+  if (d.kind === 'btpic') {
+    const bw = Math.max(1, Number(d.btpic.w) || 256), bh = Math.max(1, Number(d.btpic.h) || 256);
+    d.data_url = await composeBtpicPreview(d.btpic, bw, bh);
+    d.width = bw; d.height = bh;
+  }
+  return d;
+}
+async function importProjectImageToGallery(im) {
+  const d = await fetchProjectImageData(im);
+  if (!d.data_url) throw new Error('Não deu para montar a imagem para importar.');
+  const stem = (im.name || 'imagem').replace(/\.[a-z0-9]+$/i, '').replace(/[^\w-]/g, '_') || 'imagem';
+  const ext = /^data:image\/jpeg/i.test(d.data_url) ? 'jpg' : (/^data:image\/webp/i.test(d.data_url) ? 'webp' : 'png');
+  const r = await fetch('/api/image/upload', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      label: stem, file_name: stem + '.' + ext, overwrite: false,
+      data_url: d.data_url,
+      btpic: d.kind === 'btpic' ? JSON.stringify(d.btpic) : null,
+      prompt: im.prompt || 'Importada do projeto ' + [im.universe_name, im.work_title].filter(Boolean).join(' · '),
+      provider: im.provider || '', settings: im.settings || {},
+      universe_id: im.universe_id || '', universe_name: im.universe_name || '',
+      work_id: im.work_id || '', work_title: im.work_title || '',
+    }),
+  });
+  const saved = await r.json().catch(() => ({}));
+  if (!r.ok || !saved.ok) throw new Error(saved.message || saved.error || ('HTTP ' + r.status));
+  prependGalleryCard(saved, saved.prompt || im.prompt || '');
+  setStatus('📥 Importada para a galeria: ' + (saved.file_name || im.name));
+  return saved;
+}
+async function projectFileAction(im, action) {
+  const d = await fetch('/api/project/file-action', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action, universe_id: im.universe_id, path: im.path }),
+  }).then(r => r.json());
+  if (!d.ok) throw new Error(d.message || 'Falha na ação');
+  return d.result;
+}
+function buildProjectImageCard(im) {
+  const card = el('div', 'img-card');
+  card.dataset.source = 'project';
+  card.dataset.path = im.path;
+  card.dataset.universeId = im.universe_id || '';
+  card.dataset.workId = im.work_id || '';
+  card.dataset.folder = im.folder || '';
+  const img = el('img');
+  img.loading = 'lazy'; img.alt = im.name || 'Imagem do projeto';
+  img.title = 'Clique para abrir no Editor de Imagens';
+  img.style.cursor = 'zoom-in'; img.dataset.path = im.path;
+  card.appendChild(img);
+  if (_projThumbObs) _projThumbObs.observe(img);
+  else fetch('/api/project/thumb?w=320&h=240&path=' + encodeURIComponent(im.path)).then(r => r.json())
+    .then(d => { if (d.ok && d.data_url) img.src = d.data_url; }).catch(() => {});
+  const footer = el('div', 'img-card-footer');
+  footer.appendChild(el('strong', null, im.name || ''));
+  footer.appendChild(el('span', 'ref-name', '📚 ' + [im.universe_name, im.work_title, im.folder].filter(Boolean).join(' · ')));
+  const openIt = () => { if (window.projOpenFile) window.projOpenFile(im.path); };
+  img.onclick = openIt;
+  const downloadUrl = '/api/project/download?universe_id=' + encodeURIComponent(im.universe_id || '') +
+    '&path=' + encodeURIComponent(im.path);
+  const meta = { prompt: im.prompt || '', provider: im.provider || '', settings: im.settings || {},
+                 negative: im.negative || '', file_name: '', image_data_url: '' };
+  const withData = fn => async () => {
+    try { await fn(await fetchProjectImageData(im)); }
+    catch (e) { alert(e.message); }
+  };
+  const animateAi = async () => {
+    const action = prompt_('Qual ação animar? (ex.: walking, idle, attack, jump)', 'walking');
+    if (!action) return;
+    const signal = beginTask('img');
+    setStatus('Animando com a PixelLab (pode levar alguns minutos)...');
+    try {
+      const d0 = await fetchProjectImageData(im);
+      const d = await requestImages({ provider: 'pixellab', mode: 'animar', prompt: action,
+                                      reference_data: d0.data_url, transparent: true, frames: 8 }, signal);
+      (d.images || [d]).slice().reverse().forEach(x => prependGalleryCard(x, action));
+      setStatus((d.images || [d]).length + ' quadro(s) da animação salvos.');
+    } catch (e) {
+      if (!isAbort(e)) { alert('Não deu para animar: ' + e.message); setStatus('Falha ao animar'); }
+    } finally { endTask('img', signal); }
+  };
+  attachGalleryCardMenu(card, im.name || 'imagem do projeto', () => [
+    ...(im.prompt ? [
+      { label: 'Reutilizar prompt', className: 'ai-only', action: () => reusePrompt(meta) },
+      { label: 'Corrigir', className: 'ai-only',
+        action: withData(d => fixImagePrompt({ ...meta, image_data_url: d.data_url })) },
+    ] : []),
+    { label: 'Abrir no editor do Studio', action: openIt },
+    { label: (im.ext || '').toLowerCase() === '.btpic' ? '✏️ Editar (camadas)' : '✏️ Editar', action: openIt },
+    { label: '🖥 Abrir com editor do sistema',
+      action: async () => { try { await projectFileAction(im, 'open_system'); }
+        catch (e) { alert(e.message + '\nPela rede, use Baixar.'); } } },
+    { label: '🎬 Animar local', action: withData(d => {
+        const edBtn = document.querySelector('.tab-btn[data-tab="editors"]');
+        if (typeof switchTab === 'function') switchTab('editors', edBtn);
+        if (typeof switchEditorTab === 'function') switchEditorTab('video');
+        setTimeout(() => { if (window.vidOpenImageUrl) window.vidOpenImageUrl(d.data_url, im.name || 'imagem'); }, 80);
+      }) },
+    { label: '🏷 História', action: () => alert([
+        'Universo: ' + (im.universe_name || '—'),
+        'Obra: ' + (im.work_title || '—'),
+        im.folder ? 'Pasta: ' + im.folder : '',
+        'Ao importar para a galeria, esse vínculo vai junto.',
+      ].filter(Boolean).join('\n')) },
+    { label: 'Compartilhar', action: async () => {
+        try { await shareImage({ url: downloadUrl, file_name: im.name }, img, im.prompt || ''); }
+        catch (e) { setStatus('Falha ao compartilhar: ' + e.message); }
+      } },
+    { label: 'Usar como referência', className: 'ai-only',
+      action: withData(d => setRef(d.data_url, null, im.name)) },
+    { label: 'Animar com IA', className: 'ai-only',
+      title: 'PixelLab (precisa de chave da PixelLab)', action: animateAi },
+    { label: '🎮 Godot', disabled: !/\.png$/i.test(im.name || ''),
+      title: /\.png$/i.test(im.name || '') ? 'Exporta spritesheet/tileset para o Godot 4' : 'Só imagens PNG',
+      action: withData(d => openGodot({ data_url: d.data_url, file_name: im.name })) },
+    'sep',
+    { label: '📥 Importar para a galeria',
+      action: async () => { try { await importProjectImageToGallery(im); } catch (e) { alert(e.message); } } },
+    { label: '🗂 Revelar no Explorer/gerenciador de arquivos',
+      action: async () => { try { await projectFileAction(im, 'reveal'); }
+        catch (e) { alert(e.message + '\nPela rede, use Baixar.'); } } },
+    { label: '⬇ Baixar', action: () => { window.location.href = downloadUrl; } },
+    { label: '📋 Copiar caminho', action: () => copyGalleryText(im.path, 'Caminho copiado.') },
+    { label: '📋 Copiar nome', action: () => copyGalleryText(im.name || '', 'Nome copiado.') },
+    { label: 'ℹ Propriedades', action: () => alert([
+        'Nome: ' + (im.name || '—'),
+        'Tipo: ' + ((im.ext || '').replace('.', '').toUpperCase() || 'imagem'),
+        'Tamanho: ' + galleryFmtSize(im.size),
+        im.mtime ? 'Modificado: ' + new Date(im.mtime * 1000).toLocaleString() : '',
+        'Origem: ' + [im.universe_name, im.work_title, im.folder].filter(Boolean).join(' · '),
+        im.model ? 'Modelo: ' + im.model : '',
+        im.prompt ? 'Prompt: ' + im.prompt : 'Sem prompt/metadados de geração registrados.',
+        'Caminho: ' + im.path,
+      ].filter(Boolean).join('\n')) },
+    { label: '🗑 Excluir arquivo…', className: 'danger', action: async () => {
+        if (!confirm('Excluir “' + im.name + '” do disco do servidor?\n\n' + im.path)) return;
+        try { await projectFileAction(im, 'delete'); card.remove(); setStatus('Arquivo excluído.'); }
+        catch (e) { alert(e.message); }
+      } },
+  ]);
+  card.appendChild(footer);
+  return card;
+}
+
+function applyGalleryProjectFilter() {
+  const f = galleryProjectFilter;
+  document.querySelectorAll('#image-gallery .img-card[data-source="project"]').forEach(c => {
+    const ok = (!f.universe_id || c.dataset.universeId === f.universe_id)
+      && (!f.work_id || c.dataset.workId === f.work_id)
+      && (!f.folder || c.dataset.folder === f.folder || (c.dataset.folder || '').startsWith(f.folder + '/'));
+    c.style.display = ok ? '' : 'none';
+  });
+  document.querySelectorAll('#gallery-project-tree button').forEach(b =>
+    b.classList.toggle('active', b.dataset.filter === JSON.stringify(f)));
+}
+
+function applyGalleryTreeCollapsed(collapsed) {
+  const sb = document.getElementById('gallery-project-sidebar');
+  const btn = document.getElementById('gallery-tree-toggle');
+  if (!sb) return;
+  sb.classList.toggle('collapsed', !!collapsed);
+  if (btn) { btn.textContent = collapsed ? '▶' : '◀'; btn.title = collapsed ? 'Expandir pastas' : 'Recolher pastas'; btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true'); }
+}
+function toggleGalleryProjectTree() {
+  const sb = document.getElementById('gallery-project-sidebar');
+  const collapsed = !(sb && sb.classList.contains('collapsed'));
+  try { localStorage.setItem('bt_gallery_tree_collapsed', collapsed ? '1' : '0'); } catch (e) {}
+  applyGalleryTreeCollapsed(collapsed);
+}
+try { applyGalleryTreeCollapsed(localStorage.getItem('bt_gallery_tree_collapsed') === '1'); } catch (e) {}
+
+const GALLERY_THUMB_SIZES = [32, 64, 128, 256, 320];
+let galleryThumbSize = 128;
+function applyGalleryThumbSize(size, persist) {
+  galleryThumbSize = GALLERY_THUMB_SIZES.includes(size) ? size : 128;
+  const gal = document.getElementById('image-gallery');
+  if (gal) {
+    gal.style.setProperty('--gallery-thumb-size', galleryThumbSize + 'px');
+    gal.classList.toggle('thumb-small', galleryThumbSize <= 64);
+    gal.classList.toggle('thumb-tiny', galleryThumbSize <= 32);
+  }
+  const label = document.getElementById('gallery-thumb-size-value');
+  if (label) label.textContent = galleryThumbSize + ' × ' + galleryThumbSize;
+  const smaller = document.getElementById('gallery-thumb-smaller');
+  const larger = document.getElementById('gallery-thumb-larger');
+  if (smaller) smaller.disabled = galleryThumbSize === GALLERY_THUMB_SIZES[0];
+  if (larger) larger.disabled = galleryThumbSize === GALLERY_THUMB_SIZES[GALLERY_THUMB_SIZES.length - 1];
+  if (persist) { try { localStorage.setItem('bt_gallery_thumb_size', String(galleryThumbSize)); } catch (e) {} }
+}
+function changeGalleryThumbSize(step) {
+  const i = GALLERY_THUMB_SIZES.indexOf(galleryThumbSize);
+  const next = GALLERY_THUMB_SIZES[Math.min(GALLERY_THUMB_SIZES.length - 1, Math.max(0, i + step))];
+  applyGalleryThumbSize(next, true);
+}
+try { applyGalleryThumbSize(parseInt(localStorage.getItem('bt_gallery_thumb_size'), 10), false); }
+catch (e) { applyGalleryThumbSize(128, false); }
+
+const galleryTreeOpen = {}; // chave universo/obra -> aberto? (preserva colapso no rerender)
+function renderGalleryProjectTree(universes, images) {
+  const nav = document.getElementById('gallery-project-tree');
+  if (!nav) return;
+  const _st = nav.scrollTop, _sl = nav.scrollLeft;
+  const sidebar = document.getElementById('gallery-project-sidebar');
+  const _sst = sidebar ? sidebar.scrollTop : 0;
+  nav.innerHTML = '';
+  const mkBtn = (label, filter) => {
+    const b = el('button', null, label);
+    b.type = 'button'; b.dataset.filter = JSON.stringify(filter);
+    b.onclick = () => { galleryProjectFilter = filter; applyGalleryProjectFilter(); };
+    return b;
+  };
+  nav.appendChild(mkBtn('📚 Todos os projetos', { universe_id: '', work_id: '', folder: '' }));
+  const foldersOf = (uid, wid) => [...new Set(images
+    .filter(i => i.universe_id === uid && (i.work_id || '') === wid && i.folder)
+    .map(i => i.folder))].sort();
+  const folderTree = (uid, wid) => {
+    const wrap = el('div');
+    foldersOf(uid, wid).forEach(folder => {
+      const depth = folder.split('/').length - 1;
+      const b = mkBtn('📁 ' + folder, { universe_id: uid, work_id: wid, folder });
+      b.style.marginLeft = (14 + depth * 14) + 'px';
+      wrap.appendChild(b);
+    });
+    return wrap;
+  };
+  (universes || []).forEach(u => {
+    const du = el('details'); du.open = galleryTreeOpen['u:' + u.id] !== false;
+    du.addEventListener('toggle', () => { galleryTreeOpen['u:' + u.id] = du.open; });
+    const su = el('summary', null, '📚 ' + u.name); du.appendChild(su);
+    du.appendChild(mkBtn('Todas as imagens de ' + u.name, { universe_id: u.id, work_id: '', folder: '' }));
+    const works = u.works || [];
+    const byParent = new Map();
+    works.forEach(w => {
+      const k = w.parent_id || '';
+      if (!byParent.has(k)) byParent.set(k, []);
+      byParent.get(k).push(w);
+    });
+    const renderWork = w => {
+      const dw = el('details'); dw.open = galleryTreeOpen['w:' + u.id + ':' + w.id] !== false;
+      dw.addEventListener('toggle', () => { galleryTreeOpen['w:' + u.id + ':' + w.id] = dw.open; });
+      dw.appendChild(el('summary', null, '📖 ' + w.title));
+      dw.appendChild(mkBtn('Todas de ' + w.title, { universe_id: u.id, work_id: w.id, folder: '' }));
+      dw.appendChild(folderTree(u.id, w.id));
+      (byParent.get(w.id) || []).forEach(c => dw.appendChild(renderWork(c)));
+      return dw;
+    };
+    (byParent.get('') || []).forEach(w => du.appendChild(renderWork(w)));
+    du.appendChild(folderTree(u.id, ''));
+    nav.appendChild(du);
+  });
+  applyGalleryProjectFilter();
+  nav.scrollTop = _st; nav.scrollLeft = _sl;
+  if (sidebar) sidebar.scrollTop = _sst;
+}
+
+async function loadProjectGalleryImages() {
+  const gal = document.getElementById('image-gallery');
+  const nav = document.getElementById('gallery-project-tree');
+  const sidebar = document.getElementById('gallery-project-sidebar');
+  try {
+    const r = await fetch('/api/project/gallery-images', { cache: 'no-store' });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.ok) throw new Error(d.message || ('HTTP ' + r.status));
+    gal.querySelectorAll('.img-card[data-source="project"]').forEach(c => c.remove());
+    (d.images || []).forEach(im => gal.appendChild(buildProjectImageCard(im)));
+    if (sidebar) sidebar.style.display = '';
+    renderGalleryProjectTree(d.universes || [], d.images || []);
+    if (window.filterGalleryByStory) filterGalleryByStory();
+    applyGalleryProjectFilter();
+  } catch (e) {
+    if (sidebar) sidebar.style.display = ''; if (nav) nav.textContent = 'Imagens dos projetos: ' + e.message;
+  }
+}
+
 let _loadingGallery = false;
 let galleryAdmin = false, galleryMe = '';
 
@@ -841,6 +1213,17 @@ async function loadGallery(notify) {
   if (_loadingGallery) return;
   _loadingGallery = true;
   try {
+    const source = document.getElementById('gallery-source')?.value || 'gallery';
+    const nav = document.getElementById('gallery-project-sidebar');
+    if (source === 'gallery') {
+      document.querySelectorAll('#image-gallery .img-card[data-source="project"]').forEach(c => c.remove());
+      if (nav) nav.style.display = 'none';
+    }
+    if (source === 'projects') {
+      document.querySelectorAll('#image-gallery .img-card:not([data-source="project"])').forEach(c => c.remove());
+      await loadProjectGalleryImages();
+      return;
+    }
     const r = await fetch('/api/images', { cache: 'no-store' });
     if (!r.ok) return;
     const d = await r.json();
@@ -853,11 +1236,11 @@ async function loadGallery(notify) {
     const list = (d.images || []).filter(im => !onlyMine || im.owner === galleryMe);
     const diskMap = new Map(list.map(im => [im.file_name, im]));
     // Remove cartões de imagens que foram apagadas no disco
-    [...gal.querySelectorAll('.img-card')].forEach(c => {
+    [...gal.querySelectorAll('.img-card:not([data-source="project"])')].forEach(c => {
       const fn = c.dataset.file;
       if (fn && !diskMap.has(fn)) c.remove();
     });
-    const byFile = new Map([...gal.querySelectorAll('.img-card')].filter(c => c.dataset.file).map(c => [c.dataset.file, c]));
+    const byFile = new Map([...gal.querySelectorAll('.img-card:not([data-source="project"])')].filter(c => c.dataset.file).map(c => [c.dataset.file, c]));
     let cursor = gal.firstElementChild;
     for (const im of list) {
       let card = byFile.get(im.file_name);
@@ -874,6 +1257,7 @@ async function loadGallery(notify) {
         gal.insertBefore(card, cursor || null);
       }
     }
+    if (source === 'both') await loadProjectGalleryImages();
     if (notify) setStatus(list.length + ' imagem(ns) sincronizada(s) na galeria.');
   } catch (e) {} finally {
     _loadingGallery = false;
@@ -932,12 +1316,12 @@ async function reusePrompt(d) {
 async function fixImagePrompt(d, btn) {
   const problem = prompt_('O que saiu errado nesta imagem?\n(ex.: mãos deformadas; o cabelo deveria ser branco; apareceu texto; estilo errado; faltou um personagem)', '');
   if (!problem) return;
-  btn.disabled = true;
+  if (btn) btn.disabled = true;
   const signal = beginTask('img');
   setStatus('O auxiliar está analisando a imagem e corrigindo o prompt...');
   try {
     const r = await fetch('/api/prompt-fix', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt: d.prompt, problem, image_name: d.file_name, generator: d.provider || 'pollinations',
+      body: JSON.stringify({ prompt: d.prompt, problem, image_name: d.file_name, image_data_url: d.image_data_url || '', generator: d.provider || 'pollinations',
                              model: document.getElementById('assist-model').value }), signal });
     const f = await r.json().catch(() => ({}));
     if (!r.ok || !f.ok) throw new Error(f.message || ('HTTP ' + r.status));
@@ -953,7 +1337,7 @@ async function fixImagePrompt(d, btn) {
     if (again) generateImage({ direct: true });
   } catch (e) {
     if (!isAbort(e)) { alert('Não deu para corrigir: ' + e.message); setStatus('Falha ao corrigir o prompt'); }
-  } finally { endTask('img', signal); btn.disabled = false; }
+  } finally { endTask('img', signal); if (btn) btn.disabled = false; }
 }
 
 function setAspectSelects(aspect) {
@@ -1026,7 +1410,7 @@ async function planPanels() {
   const instruction = document.getElementById('img-input').value.trim();
   if (!instruction) { alert('Escreva o pedido na caixa de baixo (ex.: página de 5 quadros...).'); return; }
   const btn = document.getElementById('img-send');
-  btn.disabled = true;
+  if (btn) btn.disabled = true;
   const signal = beginTask('img');
   setStatus('O auxiliar está planejando os quadros' + (refs.length ? ' e analisando ' + refs.length + ' imagem(ns)' : '') + '...');
   try {
@@ -1060,7 +1444,7 @@ async function planPanels() {
       alert('O auxiliar não conseguiu planejar: ' + e.message);
       setStatus('Falha no auxiliar de prompt');
     }
-  } finally { endTask('img', signal); btn.disabled = false; }
+  } finally { endTask('img', signal); if (btn) btn.disabled = false; }
 }
 
 function renderPlan() {
@@ -3355,6 +3739,31 @@ window.btToggleLightMode = function () {
 
 window.btToggleMobNav = function () {
   document.body.classList.toggle('mob-nav-open');
+  const mob = document.getElementById('mob-nav-btn');
+  if (mob) mob.setAttribute('aria-expanded',
+    document.body.classList.contains('mob-nav-open') ? 'true' : 'false');
+};
+
+// Modo compacto da moldura externa do app: header em uma unica linha e
+// botoes fora dos editores colapsados no sanduiche. Persistido; ribbons
+// e opcoes dos editores nao mudam.
+window.btApplyFrameCompact = function () {
+  let on = false;
+  try { on = localStorage.getItem('bt_frame_compact') === '1'; } catch (e) { /* ok */ }
+  document.body.classList.toggle('frame-compact', on);
+  if (!on) document.body.classList.remove('mob-nav-open');
+  const btn = document.getElementById('frame-compact-btn');
+  if (btn) {
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    btn.classList.toggle('on', on);
+  }
+};
+
+window.btToggleFrameCompact = function () {
+  const on = !document.body.classList.contains('frame-compact');
+  try { localStorage.setItem('bt_frame_compact', on ? '1' : '0'); } catch (e) { /* ok */ }
+  window.btApplyFrameCompact();
+  window.dispatchEvent(new Event('resize')); // palcos/canvas se reajustam
 };
 
 window.btToggleToolsPanel = function (btn) {
@@ -4071,6 +4480,7 @@ document.addEventListener('pointerdown', e => {
 loadMe();
 window.btApplyAiMode();
 window.btApplyThemeMode();
+window.btApplyFrameCompact();
 
 (function applyInitialViewParam() {
   const v = new URLSearchParams(window.location.search).get('view');

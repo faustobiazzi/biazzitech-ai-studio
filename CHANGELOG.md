@@ -3,6 +3,78 @@
 <!-- changelog-publico-resumido -->
 > Versao resumida: inclusoes de recursos e correcoes de usabilidade e desempenho.
 
+## v1.13.0 — 2026-12-18
+- **Atualização consolidada (1.12.11–1.12.29)**
+
+## v1.12.29 — 2026-12-18
+- **Árvore preserva colapso e scroll**
+
+## v1.12.28 — 2026-12-18
+- **Botão Cancelar nos carregamentos**
+
+## v1.12.27 — 2026-12-18
+- **PSD grayscale abre/pré-visualiza**
+- **Miniatura PSD**
+- **Abrir no editor**
+- **Formatos vizinhos**
+- **Acentos no Editor de Texto**
+
+## v1.12.26 — 2026-12-18
+- **Universo não rouba arquivos das obras**
+- **Galeria sem imagens escondidas por teto**
+- **Extensões de imagem completas**
+
+## v1.12.24 — 2026-12-18
+- **Ações da Galeria no menu de contexto**
+- **Projetos com opções equivalentes**
+
+## v1.12.24 — 2026-12-18
+- **Miniaturas da Galeria sem esmagar**
+- **Tamanho ajustável na tela**
+
+## v1.12.22 — 2026-12-18
+- **Árvore da Galeria lateral colapsável**
+
+## v1.12.21 — 2026-12-18
+- **Controles da galeria sem aperto**
+- **Imagens dos projetos na Galeria**
+- **Salvar edição**
+
+## v1.12.20 — 2026-12-18
+- **Truncamento da árvore corrigido**
+- **Renderização preguiçosa**
+
+## v1.12.19 — 2026-12-18
+- **Arquivo movido sumia da árvore corrigido**
+
+## v1.12.18 — 2026-12-18
+- Deduplicação da árvore por especificidade: pasta mais profunda/específica (ex. Obra-B dentro de Bab...
+
+## v1.12.17 — 2026-12-18
+- **Obras hierárquicas**
+
+## v1.12.16 — 2026-12-18
+- **Miniatura da página não fixa imagem anterior**
+
+## v1.12.15 — 2026-12-18
+- **Menu de contexto da árvore organizado**
+- **Revelar no Explorer/gerenciador de arquivos**
+- **Enviar para impressão**
+- **Padrões**
+
+## v1.12.14 — 2026-12-18
+- **Prévia hover/foco na árvore de projetos**
+- **Configurações (opt-out + tamanho)**
+
+## v1.12.13 — 2026-12-18
+- **Scrollbars da árvore do projeto/universo**
+- **Organizar documentos da árvore**
+
+## v1.12.12 — 2026-12-18
+- **Arquivos do servidor via rede (LAN/Tailscale)**
+- **Menu de contexto na árvore de arquivos**
+- **Obras com 0 arquivos corrigido**
+
 ## v1.12.11 — 2026-12-14
 - **Acessibilidade P0 (teclado/leitor de tela)**
 

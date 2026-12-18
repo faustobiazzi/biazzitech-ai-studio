@@ -14,18 +14,18 @@ class LoreUniverseTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as external_dir:
             doc_path = os.path.join(external_dir, "regras_solaris.md")
             with open(doc_path, "w", encoding="utf-8") as f:
-                f.write("# Poderes\nKael não pode usar magia de fogo após o pacto em Creatures of Darkness.\n")
+                f.write("# Poderes\nKael não pode usar magia de fogo após o pacto em Obra-Inicial.\n")
 
             u = lore.create_universe("Solaris", "Universo sombrio compartilhado")
-            w_post = lore.upsert_work(u["id"], "Inhuman", role="posfacio", order=4)
-            w_pre = lore.upsert_work(u["id"], "Creatures of Darkness", role="prefacio", order=1)
-            w_main = lore.upsert_work(u["id"], "Guerreiros", role="principal", order=2)
+            w_post = lore.upsert_work(u["id"], "Posfacio-Exemplo", role="posfacio", order=4)
+            w_pre = lore.upsert_work(u["id"], "Obra-Inicial", role="prefacio", order=1)
+            w_main = lore.upsert_work(u["id"], "Obra-Principal", role="principal", order=2)
 
             lore.link_path(u["id"], external_dir, work_id=w_pre["id"])
             lore.add_event(u["id"], "Pacto do Gelo", work_id=w_main["id"], tags=["Kael", "magia"], notes="Kael perde o fogo.")
 
             universes = lore.list_universes()
-            self.assertEqual([w["title"] for w in universes[0]["works"]], ["Creatures of Darkness", "Guerreiros", "Inhuman"])
+            self.assertEqual([w["title"] for w in universes[0]["works"]], ["Obra-Inicial", "Obra-Principal", "Posfacio-Exemplo"])
 
             hits = lore.search_universe(u["id"], "Kael magia de fogo")
             self.assertTrue(len(hits) >= 2)
@@ -33,8 +33,8 @@ class LoreUniverseTests(unittest.TestCase):
 
             ctx = lore.build_lore_context(u["id"], work_id=w_post["id"], query="Kael magia")
             self.assertIn("Solaris", ctx)
-            self.assertIn("Creatures of Darkness", ctx)
-            self.assertIn("Inhuman (posfacio) (OBRA ATUAL)", ctx)
+            self.assertIn("Obra-Inicial", ctx)
+            self.assertIn("Posfacio-Exemplo (posfacio) (OBRA ATUAL)", ctx)
 
     def test_owner_isolation_and_admin_visibility(self):
         u_ana = lore.create_universe("Obra Ana", owner="ana")
