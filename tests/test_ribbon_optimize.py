@@ -2,14 +2,13 @@
 Imagens e separação de Formatação / Página no Editor de Texto.
 
 Pedido do Fausto (prints), resumindo: otimizar a visualização e deixar
-padronizado nos dois modos, compacto e expandido.
+padronizado na ribbon compacta (único modo desde a Fase 0).
 
-Editor de Imagens, aba Tela & Visão, modo expandido:
+Editor de Imagens, aba Tela & Visão:
 - Novo e Redim. vão para baixo, numa linha inferior do grupo Tela, não
   na mesma linha do seletor de tamanho.
-- Zoom e Ajustar seguem no formato compacto, alinhados sempre à direita.
-- Régua, Retícula, Grade e Fundo ficam sempre compactados (só o ícone),
-  mesmo no modo expandido.
+- Zoom e Ajustar no formato compacto, alinhados sempre à direita.
+- Régua, Retícula, Grade e Fundo só com o ícone (ribbon só compacta).
 
 Editor de Texto:
 - Formatação de texto e páginas em telas diferentes: a aba Formatação
@@ -22,15 +21,12 @@ Editor de Texto:
 
 Cobertura (estática + node, sem navegador):
 - HTML: caixa .ed-tela-box de 2 linhas com Novo/Redim. na 2ª linha;
-  wrap .ed-zoom-wrap com os controles de zoom; data-rib-always-compact
-  nos 4 botões de Visão; aba Página com os controles de página e a
-  Formatação sem eles.
-- JS: RIB_GROUP_CAPS com doc-rib-page (1 grupo) e doc-rib-format com 6
-  grupos, batendo com os grupos que os .ed-sep delimitam no HTML;
-  ribWrapRibbonButton marca .rib-always-compact; ribGroupRibbonPanes
-  marca .rib-group-zoom no grupo do zoom.
-- CSS: .ed-tela-box em coluna, .rib-group-zoom com margin-left:auto,
-  .rib-always-compact sem rótulo e em linha.
+  wrap .ed-zoom-wrap com os controles de zoom; 4 botões de Visão sem o
+  atributo morto data-rib-always-compact; aba Página com os controles
+  de página e a Formatação sem eles.
+- JS: sem RIB_GROUP_CAPS (legendas da expandida saíram na Fase 0);
+  ribGroupRibbonPanes marca .rib-group-zoom no grupo do zoom.
+- CSS: .ed-tela-box em coluna, .rib-group-zoom com margin-left:auto.
 - ui/fonts.js: controles empilhados (flex-direction:column), contagem
   só no title do switch, info escondido no estado normal.
 - Manual: seção 15 documenta a otimização e os prints 42/43.
@@ -49,12 +45,6 @@ VOID_TAGS = {'input', 'br', 'img', 'hr', 'meta', 'link', 'area', 'base',
 def _load(path):
     with open(os.path.join(ROOT, path), encoding="utf-8") as f:
         return f.read()
-
-
-def _load_caps_map(js):
-    m = re.search(r"const RIB_GROUP_CAPS = (\{.*?\n\});", js, re.S)
-    assert m, "RIB_GROUP_CAPS não encontrado em ui/studio.js"
-    return json.loads(m.group(1))
 
 
 class _PaneParser(HTMLParser):
@@ -139,19 +129,18 @@ class TestTelaVisaoStatic(unittest.TestCase):
         self.assertIn(".rib-group-zoom { margin-left: auto; }", css)
         self.assertIn(".ed-zoom-wrap { display: flex;", css)
 
-    def test_visao_sempre_compacta(self):
+    def test_visao_compacta_sem_atributo_morto(self):
         html = _load("studio_ui.html")
         for bid in ("ed-btn-grid", "ed-btn-ruler", "ed-btn-reticle", "ed-btn-checker"):
             m = re.search(r'<button[^>]*id="%s"[^>]*>' % bid, html)
             self.assertIsNotNone(m, f"botão {bid} não encontrado")
-            self.assertIn('data-rib-always-compact="1"', m.group(0),
-                          f"{bid} tem que ser sempre compacto")
+            self.assertNotIn("data-rib-always-compact", m.group(0))
+            self.assertIn("title=", m.group(0), f"{bid} sem tooltip")
         js = _load("ui/studio.js")
-        self.assertIn("el.dataset.ribAlwaysCompact", js)
-        self.assertIn("rib-always-compact", js)
+        self.assertNotIn("ribAlwaysCompact", js)
+        self.assertNotIn("rib-always-compact", js)
         css = _load("ui/studio.css")
-        self.assertIn(".rib-always-compact .rib-txt { display: none; }", css)
-        self.assertIn(".rib-always-compact .rib-ico { font-size: var(--fs-ico-sm); }", css)
+        self.assertNotIn(".rib-always-compact", css)
 
     def test_tela_box_css_e_coluna(self):
         css = _load("ui/studio.css")
@@ -181,19 +170,14 @@ class TestDocFormatPageSplitStatic(unittest.TestCase):
         self.assertIn('id="doc-font"', fmt, "a fonte continua na Formatação")
         self.assertIn("docToggleFormat('bold')", fmt)
 
-    def test_caps_batem_com_os_grupos_do_html(self):
+    def test_sem_caps_grupos_do_html_continuam(self):
         js = _load("ui/studio.js")
-        caps = _load_caps_map(js)
+        self.assertNotIn("RIB_GROUP_CAPS", js)
         parser = _PaneParser()
         parser.feed(_load("studio_ui.html"))
         counts = parser.group_counts()
-        self.assertIn("doc-rib-page", caps)
-        self.assertEqual(caps["doc-rib-page"], ["Página"])
-        self.assertEqual(len(caps["doc-rib-page"]), counts["doc-rib-page"])
-        self.assertEqual(len(caps["doc-rib-format"]), counts["doc-rib-format"],
-                         "Formatação: mapa tem que bater com os grupos do HTML")
-        self.assertEqual(len(caps["doc-rib-format"]), 6)
-        self.assertEqual(caps["doc-rib-format"][0], "Fonte")
+        self.assertGreaterEqual(counts["doc-rib-page"], 1)
+        self.assertEqual(counts["doc-rib-format"], 6)
 
     def test_switch_ribbon_e_generico_por_id(self):
         js = _load("ui/doc_editor.js")

@@ -124,11 +124,13 @@ class TestFontScale(unittest.TestCase):
         self.assertEqual(used, set(EXPECTED_SCALE),
                          "a escala tem variável sem uso ou uso fora da escala")
 
-    def test_density_toggle_and_checkbox_rule_survive(self):
+    def test_compact_only_and_checkbox_rule_survive(self):
+        # Fase 0: sem toggle de densidade; checkbox com texto e ☰ ficam.
         html = _load("studio_ui.html")
         css = _load("ui/studio.css")
-        self.assertIn("rib-density-btn", html + css)
-        self.assertIn("Compacta", html)
+        js = _load("ui/studio.js")
+        self.assertNotIn("rib-density-btn", html + css + js)
+        self.assertIn("btApplyRibbonCompact", js)
         self.assertIn("rib-overflow-btn", css)
         self.assertIn('label:has(> input[type="checkbox"])', css)
 
@@ -149,7 +151,8 @@ class TestMobileLayout(unittest.TestCase):
         self.assertIn("details.ed-sec,", self.mob)
         self.assertIn("#ed-sec-bleed { max-width: none !important; width: 100%; }",
                       self.mob)
-        self.assertIn(".rib-group-paper-tela details.ed-sec { max-width: none; }",
+        self.assertNotIn("rib-group-paper-tela", self.mob)  # Fase 0: expandida saiu
+        self.assertIn("details.ed-sec,",
                       self.mob)
         self.assertIn(".doc-ribbon { overflow-x: hidden; }", self.mob)
 

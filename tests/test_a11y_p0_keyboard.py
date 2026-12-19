@@ -61,8 +61,11 @@ class TestFiacao(unittest.TestCase):
         cls.css = _load("ui/studio.css")
 
     def test_script_antes_dos_editores(self):
-        self.assertLess(self.html.index("a11y_focus.js"),
-                        self.html.index("pixel_editor.js"))
+        # Lazy load: a11y_focus vai na casca inicial; o editor de imagens
+        # só baixa ao abrir a aba, então o helper já está presente.
+        self.assertIn('<script src="/ui/a11y_focus.js"></script>', self.html)
+        self.assertNotIn('<script src="/ui/pixel_editor.js"></script>', self.html)
+        self.assertIn("pixel_editor.js", _load("ui/lazy_editors.js"))
 
     def test_camadas_imagem(self):
         for t in ("role', 'listbox'", "layer-main-", "aria-selected",
@@ -85,8 +88,8 @@ class TestFiacao(unittest.TestCase):
 
     def test_foco_visivel_e_versao(self):
         self.assertIn(".vid-tl-cell:focus-visible", self.css)
-        self.assertEqual(_load("VERSION").strip(), "1.13.2")
-        self.assertIn("v1.13.2 (Atual)", self.html)
+        self.assertEqual(_load("VERSION").strip(), "1.13.3")
+        self.assertIn("v1.13.3 (Atual)", self.html)
         self.assertIn("## v1.12.14", _load("CHANGELOG.md"))
 
 

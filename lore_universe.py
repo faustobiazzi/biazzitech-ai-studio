@@ -1489,6 +1489,31 @@ def _require_inside(view, path):
     raise PermissionError("Esse caminho nao pertence a este projeto.")
 
 
+def linked_source_allowed(owner, is_admin, path):
+    """Caminho real se `path` pertence a algum universo/obra visível
+    para este dono (raízes vinculadas/projeto), senão None.
+
+    Camada vinculada (Fase 4.3): o caminho vem gravado num .btpic,
+    que pode ter vindo de outra pessoa/máquina — resolver caminho
+    arbitrário do disco só porque o arquivo pede seria exfiltrar
+    imagem do servidor. A fonte de projeto só resolve dentro das
+    pastas que o usuário já vinculou às obras dele (as mesmas de
+    onde o seletor lista), com realpath dos dois lados (symlink
+    para fora não atravessa)."""
+    try:
+        ap = os.path.realpath(os.path.expanduser(str(path or "")))
+    except (OSError, ValueError):
+        return None
+    if not ap:
+        return None
+    for view in list_universes(owner=owner, is_admin=is_admin):
+        for root in _allowed_roots(view):
+            real_root = os.path.realpath(root)
+            if ap == real_root or _inside(real_root, ap):
+                return ap
+    return None
+
+
 def _dest_dir(view, work_id):
     """Pasta destino de uma obra: primeira pasta vinculada existente, senao
     <project_dir>/arquivos/<obra>. Sem pasta vinculada nem project_dir: erro."""

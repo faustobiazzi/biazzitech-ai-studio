@@ -21,6 +21,7 @@
   const LS_LOCAL = 'bt_brush_local_tips'; // reserva quando o servidor é antigo (sem /api/brushes)
   const LS_CFG = 'bt_brush_builtin_cfg';
   const LS_PEN = 'bt_pen_pressure';
+  const LS_STAB = 'bt_stroke_stabilizer';
 
   // ---------------- utilidades ----------------
   const mkCanvas = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, w | 0); c.height = Math.max(1, h | 0); return c; };
@@ -1240,6 +1241,129 @@
   }
 
 
+  // ---------------- estabilizador de traço (Fase 2.1) ----------------
+  // Suaviza o caminho ANTES do carimbo: corda (pull-string) ou média móvel
+  // ponderada, força 0-100 persistida e compartilhada pelos três editores.
+  // 0 = desligado (ponto idêntico ao cru); pixel art ignora (opts.pixelArt).
+  // Teto de atraso (lag) em px de tela: opts.scale = px do canvas por px de
+  // tela, então zoom não muda a sensação. Ao soltar, finishStabilizer()
+  // devolve a compensação até o ponto real (sem encurtar o traço).
+  const STAB_DEFAULTS = { amount: 25, mode: 'pull', preview: true };
+  const STAB_MAX_LAG = 32; // px de tela no 100 (teto da corda)
+  let stabPrefsCache = null;
+  function normalizeStabPrefs(p) {
+    p = p || {};
+    const n = Number(p.amount);
+    return {
+      amount: Number.isFinite(n) ? Math.max(0, Math.min(100, Math.round(n))) : STAB_DEFAULTS.amount,
+      mode: p.mode === 'average' ? 'average' : 'pull',
+      preview: p.preview !== false,
+    };
+  }
+  function stabPrefs() {
+    if (stabPrefsCache) return { ...stabPrefsCache };
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem(LS_STAB) || '{}') || {}; } catch (e) { saved = {}; }
+    stabPrefsCache = normalizeStabPrefs(saved);
+    return { ...stabPrefsCache };
+  }
+  function setStabPrefs(patch) {
+    stabPrefsCache = normalizeStabPrefs({ ...stabPrefs(), ...(patch || {}) });
+    try { localStorage.setItem(LS_STAB, JSON.stringify(stabPrefsCache)); } catch (e) { /* ok */ }
+    syncPenControls();
+    return { ...stabPrefsCache };
+  }
+  function stabCord(amount, scale) {
+    const t = Math.max(0, Math.min(100, Number(amount) || 0)) / 100;
+    return (1.5 + (STAB_MAX_LAG - 1.5) * t * t) * (Number(scale) > 0 ? Number(scale) : 1);
+  }
+  // Estado por traço (stroke._stab): prefs congeladas no 1º ponto — mexer no
+  // slider no meio do traço não dá salto; vale do próximo traço em diante.
+  function stabilizePoint(stroke, x, y, opts) {
+    opts = opts || {};
+    const raw = { x: Number(x) || 0, y: Number(y) || 0 };
+    if (!stroke) return { ...raw, rawX: raw.x, rawY: raw.y, active: false, lag: 0 };
+    if (!stroke._stab) {
+      const pr = normalizeStabPrefs({ ...stabPrefs(), ...(opts.amount != null ? { amount: opts.amount } : {}), ...(opts.mode ? { mode: opts.mode } : {}) });
+      stroke._stab = {
+        amount: opts.pixelArt ? 0 : pr.amount, mode: pr.mode, preview: pr.preview,
+        drawn: null, raw: null, buf: [], done: false,
+      };
+    }
+    const st = stroke._stab;
+    st.raw = raw;
+    if (!st.amount || st.done) {
+      st.drawn = { ...raw };
+      return { ...raw, rawX: raw.x, rawY: raw.y, active: false, lag: 0 };
+    }
+    const scale = Number(opts.scale) > 0 ? Number(opts.scale) : 1;
+    const t = st.amount / 100;
+    const cord = stabCord(st.amount, scale);
+    if (!st.drawn) { // 1º ponto nasce no lugar real: clique/ponto sem atraso
+      st.drawn = { ...raw };
+      st.buf = [{ ...raw }];
+      return { ...raw, rawX: raw.x, rawY: raw.y, active: true, lag: 0 };
+    }
+    let cand;
+    if (st.mode === 'average') {
+      const cap = Math.max(2, Math.round(2 + 20 * Math.pow(t, 1.5))); // teto 22 amostras
+      st.buf.push({ ...raw });
+      if (st.buf.length > cap) st.buf.splice(0, st.buf.length - cap);
+      let wx = 0, wy = 0, wsum = 0;
+      st.buf.forEach((q, i) => { const w = i + 1; wx += q.x * w; wy += q.y * w; wsum += w; });
+      cand = { x: wx / wsum, y: wy / wsum };
+      st.drawn = cand;
+    } else {
+      // Média móvel curta antes da corda: mata o tremor de alta frequência
+      // que a corda sozinha perseguiria; a corda cuida do resto/curvas.
+      const cap = Math.max(2, Math.round(2 + 8 * t)); // teto 10 amostras
+      st.buf.push({ ...raw });
+      if (st.buf.length > cap) st.buf.splice(0, st.buf.length - cap);
+      let wx = 0, wy = 0, wsum = 0;
+      st.buf.forEach((q, i) => { const w = i + 1; wx += q.x * w; wy += q.y * w; wsum += w; });
+      const sm = { x: wx / wsum, y: wy / wsum };
+      const dx = sm.x - st.drawn.x, dy = sm.y - st.drawn.y;
+      const d = Math.hypot(dx, dy);
+      // Corda: dentro do comprimento o ponto desenhado segura (tremor some);
+      // esticou, ele é puxado até ficar a `cord` do ponto real.
+      cand = d <= cord ? { ...st.drawn } : { x: sm.x - (dx / d) * cord, y: sm.y - (dy / d) * cord };
+      // EMA leve sobre o alvo da corda + aceleração em movimento rápido:
+      // sem sensação de borracha quando a mão acelera de propósito.
+      const k = Math.min(1, (0.7 - 0.4 * t) + Math.min(0.35, d / Math.max(1, cord * 6)));
+      st.drawn = { x: st.drawn.x + (cand.x - st.drawn.x) * k, y: st.drawn.y + (cand.y - st.drawn.y) * k };
+    }
+    // Teto duro de atraso: nunca fica para trás além de ~1,35 corda.
+    const lx = raw.x - st.drawn.x, ly = raw.y - st.drawn.y;
+    const lag = Math.hypot(lx, ly), maxLag = cord * 1.35 + scale;
+    if (lag > maxLag) st.drawn = { x: raw.x - (lx / lag) * maxLag, y: raw.y - (ly / lag) * maxLag };
+    return { x: st.drawn.x, y: st.drawn.y, rawX: raw.x, rawY: raw.y, active: true, lag: Math.hypot(raw.x - st.drawn.x, raw.y - st.drawn.y) };
+  }
+  // Compensação de fim de traço: pontos do desenhado até o real (inclui o
+  // real, teto de passos), para o traço terminar onde a mão soltou.
+  function finishStabilizer(stroke, rawPt) {
+    const st = stroke && stroke._stab;
+    if (!st || !st.amount || st.done || !st.drawn) return [];
+    const end = rawPt ? { x: Number(rawPt.x) || 0, y: Number(rawPt.y) || 0 } : st.raw;
+    st.done = true;
+    if (!end) return [];
+    const from = { ...st.drawn };
+    st.drawn = { ...end }; st.raw = { ...end };
+    const d = Math.hypot(end.x - from.x, end.y - from.y);
+    if (d < 0.5) return [{ ...end }];
+    const steps = Math.min(32, Math.max(1, Math.ceil(d / 2)));
+    const pts = [];
+    for (let i = 1; i <= steps; i++) pts.push({ x: from.x + (end.x - from.x) * i / steps, y: from.y + (end.y - from.y) * i / steps });
+    return pts;
+  }
+  function cancelStabilizer(stroke) { if (stroke) stroke._stab = null; }
+  // Prévia corda: ponto real vs desenhado (null = nada a mostrar).
+  function stabilizerPreview(stroke) {
+    const st = stroke && stroke._stab;
+    if (!st || !st.amount || !st.preview || st.done || !st.drawn || !st.raw) return null;
+    if (Math.hypot(st.raw.x - st.drawn.x, st.raw.y - st.drawn.y) < 1) return null;
+    return { raw: { ...st.raw }, drawn: { ...st.drawn }, amount: st.amount, mode: st.mode };
+  }
+
   // ---------------- pressão da caneta (mesa digitalizadora) ----------------
   // Só pointerType 'pen' com pressão real modula o traço: mouse (0.5/1) e toque
   // nunca encolhem o pincel. Preferências compartilhadas pelos três editores.
@@ -1336,6 +1460,7 @@
   function syncPenControls() {
     if (typeof document === 'undefined') return;
     const pr = penPrefs();
+    const sb = stabPrefs();
     document.querySelectorAll('.bt-pen-controls').forEach(root => {
       root.querySelectorAll('[data-pen]').forEach(el => {
         const k = el.dataset.pen;
@@ -1343,6 +1468,13 @@
         else if (document.activeElement !== el) el.value = pr[k];
         const lbl = root.querySelector(`[data-pen-lbl="${k}"]`);
         if (lbl) lbl.textContent = k === 'gamma' ? Number(pr[k]).toFixed(2) : Math.round(pr[k]);
+      });
+      root.querySelectorAll('[data-stab]').forEach(el => {
+        const k = el.dataset.stab;
+        if (el.type === 'checkbox') el.checked = !!sb[k];
+        else if (document.activeElement !== el) el.value = sb[k];
+        const lbl = root.querySelector(`[data-stab-lbl="${k}"]`);
+        if (lbl) lbl.textContent = Math.round(sb[k]);
       });
     });
   }
@@ -1362,6 +1494,13 @@
         <label title="Fator máximo da pressão (apertando tudo)">Máx. caneta: <strong data-pen-lbl="max">100</strong>%
           <input type="range" data-pen="max" min="10" max="100" step="5" style="width:100%">
         </label>
+        <label title="Estabilizador de traço: suaviza o tremor da mão (corda que puxa o ponto desenhado, ou média móvel). 0 desliga e o traço fica idêntico ao de antes; em pixel art (tela pequena sem papel) ele é ignorado. Ao soltar, o traço alcança o ponto real">Estabilizador: <strong data-stab-lbl="amount">25</strong>
+          <input type="range" data-stab="amount" min="0" max="100" step="1" style="width:100%">
+        </label>
+        <label title="Corda: o ponto desenhado é puxado atrás do real (linha limpa, curvas fiéis). Média móvel: média das últimas posições (mais macio, corta canto em força alta)">Modo estabilizador:
+          <select data-stab="mode" style="width:100%"><option value="pull">Corda (pull-string)</option><option value="average">Média móvel</option></select>
+        </label>
+        <label class="ed-chk" title="Mostra a cordinha entre o ponto real da mão e o ponto desenhado enquanto o estabilizador segura o traço"><input type="checkbox" data-stab="preview"> Prévia da corda</label>
         <span class="bt-pen-diag" title="Diagnóstico ao vivo do ponteiro: se aqui aparecer mouse/50% com a caneta na mesa, o driver não está entregando pressão ao navegador" style="font-size:11px;color:#8b949e">🖊 ponteiro: —</span>
         <button type="button" class="mini-btn" data-pen-touch title="Configurar multi-touch: 1 dedo, pinça/pan/girar com 2 dedos, toques rápidos, toque longo, rejeição de palma e botões flutuantes">👆 Toque &amp; Gestos…</button>`;
       const touchBtn = root.querySelector('[data-pen-touch]');
@@ -1369,6 +1508,11 @@
       root.querySelectorAll('[data-pen]').forEach(el => {
         el.addEventListener('input', () => {
           setPenPrefs({ [el.dataset.pen]: el.type === 'checkbox' ? el.checked : Number(el.value) });
+        });
+      });
+      root.querySelectorAll('[data-stab]').forEach(el => {
+        el.addEventListener('input', () => {
+          setStabPrefs({ [el.dataset.stab]: el.type === 'checkbox' ? el.checked : (el.dataset.stab === 'amount' ? Number(el.value) : el.value) });
         });
       });
     });
@@ -1707,6 +1851,7 @@
     drawArtPath, prepareArtCanvas, addArtBrushFromCanvas, duplicateTip, openArtDialog, importArtFiles, ART_DEFAULTS, ART_MAX_SIDE,
     imageToMask, getMask, DEFAULT_CFG, dir: '',
     penPrefs, setPenPrefs, pressureFactor, mapPressure, sampleEvent, coalesced, notePointer, mountPenControls, PEN_DEFAULTS,
+    stabPrefs, setStabPrefs, normalizeStabPrefs, stabilizePoint, finishStabilizer, cancelStabilizer, stabilizerPreview, STAB_DEFAULTS, STAB_MAX_LAG,
     _hexToRgb: hexToRgb,
   };
   window.BtBrush = api;

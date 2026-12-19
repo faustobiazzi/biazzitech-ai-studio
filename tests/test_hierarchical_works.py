@@ -21,5 +21,5 @@ class T(unittest.TestCase):
     def test_ui_and_version(self):
         self.assertIn("data-depth",(ROOT/"ui/project_ide.js").read_text(encoding="utf-8"))
         self.assertIn("lw-parent",(ROOT/"ui/lore_studio.js").read_text(encoding="utf-8"))
-        self.assertEqual((ROOT/"VERSION").read_text(encoding="utf-8").strip(),"1.13.2")
+        self.assertEqual((ROOT/"VERSION").read_text(encoding="utf-8").strip(),"1.13.3")
 if __name__=="__main__":unittest.main()

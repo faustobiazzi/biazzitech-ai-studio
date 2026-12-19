@@ -1,31 +1,19 @@
-"""Testes do estilo da ribbon expandida (ícone em cima / rótulo embaixo)
-e do refinamento da compacta na aba Exibição do editor de documento.
+"""Testes do ícone × rótulo da ribbon compacta e da aba Exibição.
 
-Estilo alvo (Fausto, 1.11.0, patch v1.10.12), com os prints que ele mandou:
-- Expandida (print 1): botões com ícone em cima e rótulo embaixo,
-  centralizados, agrupados com o nome do grupo embaixo (ex.: "Modos de
-  Exibição", "Páginas") — como já era a aba Exibição do editor de texto.
-- Antes, a maior parte das abas estava no estilo do print 2: botões
-  horizontais, ícone à esquerda e rótulo à direita.
-- Compacta não muda, exceto o refinamento: só no editor de documento,
-  aba Exibição, a barra fica mais baixa e uniforme (como no print 2) e
-  as caixas de seleção / toggles mantêm o texto visível.
+Fase 0 (v1.13.3): a expandida (ícone em cima/rótulo embaixo/legenda de
+grupo) saiu. ribSplitIconText continua sendo a base da compacta e da
+descoberta (nome do tooltip/foco/Ctrl+K, botão só de texto); o
+agrupamento por .ed-sep continua como unidade do menu ☰ de overflow,
+sem legendas de grupo (RIB_GROUP_CAPS removido).
 
 Cobertura:
-- Puro (node): ribSplitIconText — botão texto+emoji, só texto, só ícone,
-  <span> de ícone, <svg>, <strong>/<em> de letra, rótulo com <input> de
-  arquivo/cor, rótulo de checkbox (nunca perde o texto, v1.10.19),
+- Puro (node): ribSplitIconText — texto+emoji, só texto, só ícone,
+  <span>/<svg>/<strong>, input arquivo/cor, checkbox (texto inteiro),
   travessão, vazio/nulo.
-- Estático: mapa RIB_GROUP_CAPS cobre todas as abas (menos a Exibição,
-  que já tem .doc-view-group/.doc-view-cap) e o nº de legendas bate com
-  o nº de grupos que os .ed-sep delimitam no HTML; ribGroupRibbonPanes
-  chamado no início de btInitCollapsibles, antes de aplicar a densidade
-  salva; CSS expandido (ícone 20 px em cima, rótulo embaixo, grupo com
-  divisor e legenda) e CSS da compacta da Exibição (altura 26 px,
-  grupos em linha, checkboxes com texto); o skip UNIVERSAL dos
-  checkboxes em btApplyRibbonDensity (v1.10.19 — antes era só a
-  Exibição, e os demais perdiam o texto na compacta).
-- Manual: seção da ribbon documenta o estilo novo e o refinamento.
+- Estático: agrupamento antes da compacta e idempotente, sem caps nem
+  CSS da expandida, CSS da Exibição baixa/uniforme, skip universal de
+  checkbox em btApplyRibbonCompact.
+- Manual: seção da ribbon documenta a Fase 0 e o histórico.
 """
 import json
 import os
@@ -74,12 +62,6 @@ def _load_manual():
     with open(os.path.join(ROOT, "docs", "MANUAL_EDITOR_IMAGENS_PAPEL.md"),
               encoding="utf-8") as f:
         return f.read()
-
-
-def _load_caps_map(js):
-    m = re.search(r"const RIB_GROUP_CAPS = (\{.*?\n\});", js, re.S)
-    assert m, "RIB_GROUP_CAPS não encontrado em ui/studio.js"
-    return json.loads(m.group(1))
 
 
 class _PaneParser(HTMLParser):
@@ -235,51 +217,42 @@ class TestRibSplitIconTextPure(unittest.TestCase):
 
 
 class TestRibbonStyleStatic(unittest.TestCase):
-    def test_group_caps_cover_all_panes_and_match_html(self):
+    def test_no_group_caps_anymore_but_panes_grouped(self):
         js = _load_js()
-        caps = _load_caps_map(js)
+        self.assertNotIn("RIB_GROUP_CAPS", js)
+        self.assertNotIn("rib-cap", js)
         parser = _PaneParser()
         parser.feed(_load_html())
         counts = parser.group_counts()
-        # Todas as abas, menos a Exibição (já tem .doc-view-group/.doc-view-cap).
+        # As abas continuam existindo e agrupáveis (unidade do ☰).
+        self.assertGreaterEqual(len(counts), 20)
+        self.assertIn("doc-rib-view", counts)
         for pid, n in counts.items():
-            if pid == "doc-rib-view":
-                self.assertNotIn(pid, caps,
-                                 "Exibição não entra no mapa: já é agrupada no HTML")
-                continue
-            self.assertIn(pid, caps, f"aba {pid} sem legenda no RIB_GROUP_CAPS")
-            self.assertEqual(len(caps[pid]), n,
-                             f"aba {pid}: mapa tem {len(caps[pid])} legendas, "
-                             f"mas o HTML tem {n} grupos entre .ed-sep")
-            for cap in caps[pid]:
-                self.assertTrue(cap.strip(), f"aba {pid} com legenda vazia")
+            self.assertGreaterEqual(n, 1, pid)
 
-    def test_grouping_runs_before_density_and_is_idempotent(self):
+    def test_grouping_runs_before_compact_and_is_idempotent(self):
         js = _load_js()
         self.assertIn("function ribGroupRibbonPanes(", js)
         self.assertIn("function ribWrapRibbonButton(", js)
         self.assertIn("pane.dataset.ribGrouped", js)
         self.assertIn("el.dataset.ribStyled", js)
         init = js[js.index("function btInitCollapsibles("):]
-        # (v1.10.21: a densidade inicial passa por ribDensityForRelease,
-        # que força 'compact' no release; a ordem não muda.)
         self.assertLess(init.index("ribGroupRibbonPanes()"),
-                        init.index("btSetRibbonDensity(ribDensityForRelease(dens, window.btIsReleaseBuild()), false)"),
-                        "agrupar tem que acontecer antes de aplicar a densidade salva, "
-                        "para a compacta guardar o HTML já estilizado em data-rib-full")
+                        init.index("btApplyRibbonCompact();"),
+                        "agrupar/separar ícone-rótulo antes da compacta, "
+                        "para o nome do comando sair do rótulo original")
         self.assertIn("rib-ico", js)
         self.assertIn("rib-txt", js)
-        self.assertIn("rib-cap", js)
         self.assertIn("rib-group", js)
 
-    def test_expanded_css_is_vertical_icon_on_top(self):
+    def test_no_expanded_css_left(self):
         css = _load_css()
-        self.assertIn("body:not(.rib-compact) .doc-ribbon-pane .mini-btn.rib-v", css)
-        self.assertIn("flex-direction: column", css)
-        self.assertIn(".rib-ico { display: block; font-size: var(--fs-ico);", css)
-        self.assertIn(".rib-cap {", css)
+        self.assertNotIn("body:not(.rib-compact)", css)
+        self.assertNotIn(".rib-cap", css)
         self.assertIn(".rib-group {", css)
-        self.assertIn("border-right: 1px solid var(--border)", css)
+        self.assertIn(".rib-ico { display: block; font-size: var(--fs-ico-sm);", css)
+        self.assertIn(".rib-txt { display: none; }", css)
+        self.assertIn(".rib-txt-only { display: block;", css)
 
     def test_compact_view_tab_is_low_and_uniform(self):
         css = _load_css()
@@ -303,7 +276,7 @@ class TestRibbonStyleStatic(unittest.TestCase):
         js = _load_js()
         # REGRA v1.10.19: o skip é UNIVERSAL — qualquer rótulo com
         # <input type="checkbox"> fica fora da transformação, em todas
-        # as ribbons e nos dois modos. O skip antigo, só #doc-rib-view,
+        # as ribbons. O skip antigo, só #doc-rib-view,
         # não pode mais existir.
         self.assertNotIn("el.closest('#doc-rib-view') && el.classList.contains('ed-chk')", js)
         self.assertIn("el.querySelector('input[type=\"checkbox\"]')", js)
@@ -312,8 +285,8 @@ class TestRibbonStyleStatic(unittest.TestCase):
 
     def test_compact_still_icon_only_elsewhere(self):
         css = _load_css()
-        self.assertIn("body.rib-compact .rib-cap, body.rib-compact .rib-txt:not(.rib-txt-only) { display: none; }", css)
-        self.assertIn("body.rib-compact .rib-ico { font-size: var(--fs-ico-sm); }", css)
+        self.assertIn(".rib-txt { display: none; }", css)
+        self.assertIn("body.rib-compact .doc-ribbon-pane .mini-btn.rib-v", css)
 
     def test_manual_documents_new_style(self):
         manual = _load_manual()

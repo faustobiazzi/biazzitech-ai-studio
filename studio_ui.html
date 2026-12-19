@@ -585,7 +585,7 @@
               </div>
             </details>
             <span class="ed-sep"></span>
-            <button class="mini-btn" data-rib-always-compact="1" id="ed-btn-grid" onclick="edToggleOpt('grid')" title="Alternar grade (visão limpa ou com grade)">▦ Grade</button>
+            <button class="mini-btn" id="ed-btn-grid" onclick="edToggleOpt('grid')" title="Alternar grade (visão limpa ou com grade)">▦ Grade</button>
             <select id="ed-grid-step" onchange="edSetGridStep(this.value)" title="Tamanho da grade (px)">
               <option value="1" selected>1px</option>
               <option value="4">4px</option>
@@ -593,9 +593,13 @@
               <option value="16">16px</option>
               <option value="32">32px</option>
             </select>
-            <button class="mini-btn" data-rib-always-compact="1" id="ed-btn-ruler" onclick="edToggleOpt('ruler')" title="Mostrar/ocultar réguas de pixels">📏 Régua</button>
-            <button class="mini-btn" data-rib-always-compact="1" id="ed-btn-reticle" onclick="edToggleOpt('reticle')" title="Mostrar/ocultar retícula no cursor e centro">⌖ Retícula</button>
-            <button class="mini-btn" data-rib-always-compact="1" id="ed-btn-checker" onclick="edToggleOpt('checker')" title="Fundo xadrez de transparência vs visão limpa">◫ Fundo</button>
+            <button class="mini-btn" id="ed-btn-ruler" onclick="edToggleOpt('ruler')" title="Mostrar/ocultar réguas de pixels">📏 Régua</button>
+            <button class="mini-btn" id="ed-btn-rulers" onclick="edToggleRulerPanel()" title="Réguas de desenho da página: perspectiva 1/2/3 pontos de fuga, paralela e concêntrica guiando pincel/lápis/borracha/vetor/pincel de arte. Objetos da página: nunca exportam (PNG/PDF/PSD/SVG)">📐 Perspectiva</button>
+            <button class="mini-btn" id="ed-btn-history" onclick="edToggleHistory()" aria-expanded="false" aria-controls="ed-hist" title="Histórico visual com snapshots: painel recolhível sobre o desfazer atual — guarde estados nomeados da página (miniatura + camadas/máscaras/ajustes/vetor/balão/retícula/réguas), volte e ramifique sem perder o caminho, com teto configurável e medidor de memória. Snapshot é da sessão, não vai para o .btpic">📷 Histórico</button>
+            <button class="mini-btn" id="ed-btn-refnav" onclick="edToggleRefNav()" aria-expanded="false" aria-controls="ed-refnav" title="Sub View de referência + Navigator: painel recolhível com imagem da Galeria/projeto/arquivo (conta-gotas direto nela, zoom próprio) e minimapa da página com o retângulo da vista arrastável">🖼 Referência</button>
+            <button class="mini-btn" id="ed-btn-actions" onclick="edToggleActions()" aria-expanded="false" aria-controls="ed-act" title="Ações/macros e lote: grave comandos de alto nível (redimensionar, ajuste, filtros, exportar…) como ação nomeada e aplique na página, nas páginas selecionadas/todas ou em lote nas imagens selecionadas da Galeria, com relatório, parar no erro sem gravar metade e desfazer o lote. Painel recolhível sob demanda">▶ Ações</button>
+            <button class="mini-btn" id="ed-btn-reticle" onclick="edToggleOpt('reticle')" title="Mostrar/ocultar retícula no cursor e centro">⌖ Retícula</button>
+            <button class="mini-btn" id="ed-btn-checker" onclick="edToggleOpt('checker')" title="Fundo xadrez de transparência vs visão limpa">◫ Fundo</button>
             <span class="ed-sep"></span>
             <span class="ed-zoom-wrap">
               <button class="mini-btn" onclick="edZoomBy(0.8)" title="Diminuir zoom">−</button>
@@ -612,6 +616,7 @@
             <span class="ed-sep"></span>
             <button class="mini-btn" onclick="edInvertColors()" title="Inverter as cores da seleção ou da imagem (Ctrl+I)">◐ Inverter Cores (Ctrl+I)</button>
             <button class="mini-btn" onclick="edInvertSelection()" title="Inverter a área selecionada (Ctrl+Shift+I)">⇄ Inverter Seleção</button>
+            <button class="mini-btn" onclick="edOpenSelectionRefine()" title="Refinar seleção: expandir/contrair, feather, refinar borda, selecionar por cor e máscara rápida vermelha (Q)">🎯 Refinar Seleção</button>
             <button class="mini-btn" onclick="edOpenFiltersModal()" title="Ajustes de Brilho, Contraste, Matiz/Saturação, Desfoque e Nitidez">🎨 Filtros &amp; Cores</button>
           </div>
           <div id="ed-rib-transform" class="toolbar ed-toolbar doc-ribbon-pane ed-ribbon-pane" style="display:none">
@@ -820,6 +825,205 @@
         <label id="ed-tf-ang-wrap">Ângulo <input id="ed-tf-angle" type="number" min="-360" max="360" value="0" style="width:52px" oninput="edSetTransformAngle(this.value)">°</label>
         <button class="mini-btn key-save" onclick="edCommitFreeTransform()">✔ Aplicar (Enter)</button>
         <button class="mini-btn danger" onclick="edCancelFreeTransform()">✕ Cancelar</button>
+      </div>
+      <div class="ed-anchor-bar" id="ed-vector-bar" style="display:none;flex-wrap:wrap;gap:6px;align-items:center" role="toolbar" aria-label="Editar pontos vetoriais">
+        <span id="ed-vector-info">✒ Pontos vetoriais</span>
+        <button class="mini-btn" data-vec-needs-sel onclick="edVectorPanelAction('point-narrow')" title="Diminuir a largura só do ponto selecionado">Ponto −</button>
+        <button class="mini-btn" data-vec-needs-sel onclick="edVectorPanelAction('point-wide')" title="Aumentar a largura só do ponto selecionado">Ponto +</button>
+        <button class="mini-btn" data-vec-needs-sel onclick="edVectorPanelAction('stroke-narrow')" title="Diminuir a largura do traço inteiro">Traço −</button>
+        <button class="mini-btn" data-vec-needs-sel onclick="edVectorPanelAction('stroke-wide')" title="Aumentar a largura do traço inteiro">Traço +</button>
+        <button class="mini-btn" id="ed-vector-smooth" data-vec-needs-sel onclick="edVectorPanelAction('smooth')" title="Alternar a suavização Bézier (Catmull-Rom) do traço selecionado">〰 Suavizar: Bézier</button>
+        <button class="mini-btn" data-vec-needs-sel onclick="edVectorPanelAction('delete-point')" title="Apagar o ponto selecionado (o traço se reconecta)">Apagar ponto</button>
+        <button class="mini-btn danger" data-vec-needs-sel onclick="edVectorPanelAction('delete-stroke')" title="Apagar o traço selecionado inteiro">Apagar traço</button>
+        <button class="mini-btn key-save" onclick="edVectorPanelAction('draw')" title="Voltar ao pincel para desenhar mais traços vetoriais">✏ Desenhar</button>
+        <button class="mini-btn" onclick="edVectorPanelAction('close')" title="Fechar a edição de pontos (Esc)">✕ Fechar</button>
+      </div>
+      <div class="ed-anchor-bar" id="ed-panel-bar" style="display:none;flex-wrap:wrap;gap:6px;align-items:center;max-width:min(680px,92vw)" role="toolbar" aria-label="Editar quadro de quadrinhos">
+        <span id="ed-panel-info">▭ Quadro</span>
+        <button class="mini-btn" onclick="edPanelAction('split-down')" title="Cortar o quadro em diagonal ↘: dois quadros com cópia das camadas, cada um recortado pelo seu lado">Cortar ↘</button>
+        <button class="mini-btn" onclick="edPanelAction('split-up')" title="Cortar o quadro em diagonal ↗: dois quadros com cópia das camadas, cada um recortado pelo seu lado">Cortar ↗</button>
+        <button class="mini-btn" onclick="edPanelAction('rect')" title="Voltar o polígono a retângulo (caixa envolvente atual)">Retângulo</button>
+        <button class="mini-btn" onclick="edPanelAction('frame')" title="Espessura/cor da moldura, vazar e ocultar moldura">Moldura…</button>
+        <button class="mini-btn" onclick="edPanelAction('overflow')" title="Permitir a arte vazar do quadro sobre as outras camadas">Vazar</button>
+        <button class="mini-btn" onclick="edPanelAction('hidden')" title="Manter o recorte sem desenhar a borda da moldura">Ocultar moldura</button>
+        <span style="font-size:var(--fs-sm)">Arraste vértices/dentro · duplo clique na aresta insere · Alt+clique remove</span>
+        <button class="mini-btn key-save" onclick="edPanelAction('draw')" title="Voltar ao pincel para desenhar dentro do quadro">✏ Desenhar</button>
+        <button class="mini-btn" onclick="edPanelAction('close')" title="Fechar a edição do quadro (Esc)">✕ Fechar</button>
+      </div>
+      <div class="ed-anchor-bar" id="ed-balloon-bar" style="display:none;flex-wrap:wrap;gap:6px;align-items:center;max-width:min(680px,92vw)" role="toolbar" aria-label="Editar balão de fala">
+        <span id="ed-balloon-info">💬 Balão</span>
+        <button class="mini-btn" onclick="edBalloonAction('edit')" title="Editar texto, forma, cores e fonte do balão (texto medido: nunca corta calado)">✏ Texto/forma…</button>
+        <button class="mini-btn" onclick="edBalloonAction('tail')" title="Mostrar/ocultar o rabinho do balão">Rabinho</button>
+        <span style="font-size:var(--fs-sm)">Arraste corpo, ponta do rabinho (azul) e canto (tamanho)</span>
+        <button class="mini-btn key-save" onclick="edBalloonAction('draw')" title="Voltar ao pincel">✏ Desenhar</button>
+        <button class="mini-btn" onclick="edBalloonAction('close')" title="Fechar a edição do balão (Esc)">✕ Fechar</button>
+      </div>
+      <div class="ed-anchor-bar" id="ed-linked-bar" style="display:none;flex-wrap:wrap;gap:6px;align-items:center;max-width:min(760px,94vw)" role="toolbar" aria-label="Camada vinculada, objeto inteligente">
+        <span id="ed-linked-info">🧩 Vinculada</span>
+        <button class="mini-btn" onclick="edLinkedAction('update')" title="Verificar a fonte agora e atualizar a camada se ela mudou">↻ Atualizar</button>
+        <button class="mini-btn" onclick="edLinkedAction('edit-source')" title="Abrir a origem para editar; ao concluir e salvar, esta camada reflete a mudança">✏ Editar fonte</button>
+        <button class="mini-btn" onclick="edLinkedAction('relink')" title="Trocar a fonte desta camada (Galeria, projeto/obra ou página deste documento)">⛓ Trocar fonte…</button>
+        <button class="mini-btn" onclick="edLinkedAction('placement')" title="Posição, tamanho, rotação, espelho e atualização automática do vínculo">Posição…</button>
+        <button class="mini-btn" onclick="edLinkedAction('flip-h')" title="Espelhar o objeto na horizontal (fica no vínculo)">⇋ Espelhar</button>
+        <button class="mini-btn danger" onclick="edLinkedAction('unlink')" title="Desvincular: vira raster com os pixels atuais e para de acompanhar a fonte (Ctrl+Z desfaz)">Desvincular</button>
+        <span style="font-size:var(--fs-sm)">Arraste o objeto · canto redimensiona · máscara 🎭 e recorte ↳ valem</span>
+        <button class="mini-btn key-save" onclick="edLinkedAction('draw')" title="Voltar ao pincel">✏ Desenhar</button>
+        <button class="mini-btn" onclick="edLinkedAction('close')" title="Fechar o painel da vinculada (Esc)">✕ Fechar</button>
+      </div>
+      <div class="ed-anchor-bar" id="ed-ruler-bar" style="display:none;flex-wrap:wrap;gap:6px;align-items:center;max-width:min(680px,92vw)" role="toolbar" aria-label="Réguas de desenho e perspectiva">
+        <strong style="color:#38bdf8">📐 Réguas</strong>
+        <select id="ed-ruler-sel" onchange="edSelectRuler(this.value)" style="width:auto;max-width:180px" title="Régua ativa (as alças dela aparecem no palco; o snap vale para toda régua ligada)"></select>
+        <select id="ed-ruler-add" style="width:auto" title="Tipo de régua nova">
+          <option value="perspective:1">Perspectiva 1 ponto</option>
+          <option value="perspective:2" selected>Perspectiva 2 pontos</option>
+          <option value="perspective:3">Perspectiva 3 pontos</option>
+          <option value="parallel">Paralela</option>
+          <option value="concentric">Concêntrica</option>
+        </select>
+        <button class="mini-btn key-save" onclick="edAddRuler(document.getElementById('ed-ruler-add').value)" title="Criar a régua na página ativa (fica salva no .btpic, nunca exporta)">+ Criar</button>
+        <button class="mini-btn" onclick="edRulerFromGuide3D()" title="Sugerir os pontos de fuga a partir da câmera da Guia 3D desta página (a Guia 3D não é alterada)">💡 Da Guia 3D</button>
+        <button class="mini-btn danger" onclick="edDeleteRuler()" title="Apagar a régua ativa da página">🗑</button>
+        <label class="ed-chk" title="Snap geral das réguas: desligado, o traço volta ao normal sem apagar as réguas"><input id="ed-ruler-snap" type="checkbox" checked onchange="edSetRulerSnap(this.checked)"> Snap</label>
+        <label class="ed-chk" title="Mostrar as guias no palco (overlay; nunca exporta)"><input id="ed-ruler-show" type="checkbox" checked onchange="edSetRulerShow(this.checked)"> Guias</label>
+        <label class="ed-chk" title="Snap só desta régua"><input id="ed-ruler-on" type="checkbox" checked onchange="edSetRulerOn(this.checked)"> Desta régua</label>
+        <label class="ed-chk" title="Mostrar só esta régua no palco"><input id="ed-ruler-vis" type="checkbox" checked onchange="edSetRulerVisible(this.checked)"> Visível</label>
+        <label title="Força do snap: 100% = traço sobre a guia; menor mistura com a mão">Força <strong id="ed-ruler-strength-lbl">100%</strong>
+          <input id="ed-ruler-strength" type="range" min="0" max="100" value="100" style="width:72px" oninput="edSetRulerStrength(this.value)">
+        </label>
+        <label title="Tolerância: o gesto inicial precisa estar a até estes graus da guia para o traço travar nela; fora disso o traço é livre">Tolerância <strong id="ed-ruler-tolerance-lbl">30°</strong>
+          <input id="ed-ruler-tolerance" type="range" min="2" max="60" value="30" style="width:64px" oninput="edSetRulerTolerance(this.value)">
+        </label>
+        <label id="ed-ruler-angle-wrap" style="display:none;align-items:center;gap:4px" title="Ângulo da régua paralela">Ângulo <strong id="ed-ruler-angle-lbl">-30°</strong>
+          <input id="ed-ruler-angle" type="range" min="-90" max="90" value="-30" style="width:72px" oninput="edSetRulerAngle(this.value)">
+        </label>
+        <span id="ed-ruler-info" style="font-size:var(--fs-sm)"></span>
+        <span style="font-size:var(--fs-sm)" title="A régua simétrica é a simetria existente: eixo e centro arrastável nas opções da ferramenta (Espelho/Simetria), também por página">Simétrica = opções de Simetria da ferramenta.</span>
+        <button class="mini-btn" onclick="edToggleRulerPanel(false)" title="Fechar o painel (as guias continuam; sem o painel, desenhar por cima das alças não as arrasta)">✕ Fechar</button>
+      </div>
+      <div class="ed-refnav" id="ed-refnav" hidden role="region" aria-label="Sub View de referência e Navigator">
+        <div class="ed-refnav-head">
+          <strong>🖼 Referência + Navigator</strong>
+          <button class="mini-btn" onclick="edToggleRefNav(false)" title="Fechar o painel (Esc também fecha; a referência continua guardada)">✕</button>
+        </div>
+        <details id="ed-refnav-sub" open>
+          <summary title="Recolher/expandir a imagem de referência">Sub View — referência</summary>
+          <div class="ed-refnav-row">
+            <button class="mini-btn" onclick="edRefNavPickSource('gallery')" title="Escolher imagem da Galeria como referência">Galeria…</button>
+            <button class="mini-btn" onclick="edRefNavPickSource('project')" title="Escolher imagem dos projetos/obras como referência">Projeto…</button>
+            <button class="mini-btn" onclick="edRefNavPickSource('file')" title="Abrir imagem de um arquivo do disco como referência (não fica salva)">Arquivo…</button>
+            <button class="mini-btn" onclick="edRefNavPickSource('page')" title="Retrato da página atual como referência (não atualiza sozinho)">Página</button>
+            <button class="mini-btn" onclick="edRefNavPickSource('clear')" title="Limpar a referência e liberar a memória">Limpar</button>
+            <input id="ed-refnav-file" type="file" accept="image/*" hidden aria-label="Arquivo de imagem de referência">
+          </div>
+          <div id="ed-refnav-picker" hidden>
+            <input id="ed-refnav-search" type="search" placeholder="Buscar imagem…" aria-label="Buscar na lista de imagens" style="width:100%">
+            <select id="ed-refnav-list" size="6" aria-label="Imagens para referência (Enter escolhe)" style="width:100%"></select>
+            <button class="mini-btn key-save" onclick="edRefNavChoose()" title="Usar a imagem selecionada como referência">Usar como referência</button>
+          </div>
+          <div id="ed-refnav-name" class="ed-refnav-name">Nenhuma referência.</div>
+          <canvas id="ed-refnav-canvas" class="ed-refnav-canvas" tabindex="0" role="img" aria-label="Imagem de referência. Clique pega a Cor 1, Alt+clique a Cor 2, arraste move, roda dá zoom. Teclado: setas movem o conta-gotas, Enter pega a Cor 1, Shift+Enter a Cor 2, mais e menos zoom, 0 ajusta, 1 é 100 por cento"></canvas>
+          <div class="ed-refnav-row">
+            <span id="ed-refnav-swatch" class="ed-refnav-swatch" aria-hidden="true"></span>
+            <button class="mini-btn" onclick="edRefNavZoom('out')" title="Diminuir zoom da referência (tecla - com a imagem focada)">−</button>
+            <span id="ed-refnav-zoom-lbl" title="Zoom da referência">—</span>
+            <button class="mini-btn" onclick="edRefNavZoom('in')" title="Aumentar zoom da referência (tecla + com a imagem focada)">+</button>
+            <button class="mini-btn" onclick="edRefNavZoom('fit')" title="Ajustar a referência à caixa (tecla 0)">Ajustar</button>
+            <button class="mini-btn" onclick="edRefNavZoom('100')" title="Referência em 100% (tecla 1)">100%</button>
+          </div>
+        </details>
+        <details id="ed-refnav-nav" open>
+          <summary title="Recolher/expandir o minimapa da página">Navigator — minimapa</summary>
+          <div class="ed-refnav-navwrap">
+            <canvas id="ed-refnav-navcanvas" class="ed-refnav-navcanvas" aria-hidden="true"></canvas>
+            <canvas id="ed-refnav-navrect" class="ed-refnav-navrect" tabindex="0" role="img" aria-label="Minimapa da página ativa com o retângulo da vista. Arraste o retângulo ou clique para navegar. Teclado: setas movem a vista, mais e menos zoom do palco, 0 ajusta, Home centra a página"></canvas>
+          </div>
+          <div id="ed-refnav-nav-lbl" class="ed-refnav-name"></div>
+        </details>
+        <div id="ed-refnav-status" class="ed-refnav-status" aria-live="polite"></div>
+      </div>
+      <div class="ed-hist" id="ed-hist" hidden role="region" aria-label="Histórico visual com snapshots da página">
+        <div class="ed-hist-head">
+          <strong>📷 Histórico — snapshots da página</strong>
+          <button class="mini-btn" onclick="edToggleHistory(false)" title="Fechar o painel (Esc também fecha; os snapshots continuam guardados na sessão)">✕</button>
+        </div>
+        <div id="ed-hist-undo-lbl" class="ed-hist-meta"></div>
+        <div class="ed-hist-row-form">
+          <input id="ed-hist-name" type="text" maxlength="80" placeholder="Nome do snapshot (opcional)" aria-label="Nome do snapshot (opcional; Enter guarda)" style="flex:1;min-width:0">
+          <button class="mini-btn key-save" onclick="edHistSnapshot()" title="Guardar o estado atual da página (camadas, máscaras, ajustes, vetor, balão, retícula, quadro, seleção, simetria e réguas) com miniatura. O canvas é compartilhado (copy-on-write): só o que mudar depois é copiado">📷 Guardar snapshot</button>
+        </div>
+        <div id="ed-hist-meter" class="ed-hist-meta"></div>
+        <div class="ed-hist-meter-track" role="progressbar" aria-label="Memória retida pelos snapshots em relação ao teto" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div id="ed-hist-meter-bar" class="ed-hist-meter-bar"></div></div>
+        <details class="ed-hist-caps">
+          <summary title="Teto de memória do histórico: estourar despeja o snapshot mais velho não fixado, sempre avisando">Teto e memória</summary>
+          <div class="ed-hist-row-form">
+            <label title="Máximo de snapshots por página (1–50)">Snapshots <input id="ed-hist-max-count" type="number" min="1" max="50" step="1" style="width:56px" onchange="edHistSetCap('maxCount', this.value)"></label>
+            <label title="Máximo de memória retida pelos snapshots da página, em MB (16–512; teto duro)">MB <input id="ed-hist-max-mb" type="number" min="16" max="512" step="16" style="width:64px" onchange="edHistSetCap('maxMB', this.value)"></label>
+            <button class="mini-btn danger" onclick="edHistClearAll()" title="Apagar todos os snapshots desta página e liberar a memória">Apagar todos</button>
+          </div>
+          <div class="ed-hist-meta">Snapshot guarda referência aos canvases (copy-on-write): criar não duplica a página; só a camada/máscara que mudar depois é copiada. 📌 fixa contra o despejo do teto. Snapshot é só da sessão — não vai para o .btpic nem exporta; apagar a página ou abrir outro documento libera a memória. Na Junta (dupla unida) guardar/voltar fica bloqueado: desuna primeiro.</div>
+        </details>
+        <div id="ed-hist-list" class="ed-hist-list"></div>
+        <div id="ed-hist-status" class="ed-hist-status" aria-live="polite"></div>
+      </div>
+      <div class="ed-act" id="ed-act" hidden role="region" aria-label="Ações, macros e lote">
+        <div class="ed-hist-head">
+          <strong>▶ Ações / Macros e lote</strong>
+          <button class="mini-btn" onclick="edToggleActions(false)" title="Fechar o painel (Esc também fecha; as ações continuam guardadas)">✕</button>
+        </div>
+        <div class="ed-hist-meta">Grave comandos de alto nível que você repete (redimensionar, ajuste ◐, filtros, virar/girar, inverter, seleção, camada, exportar PNG) — não cliques crus — e aplique em páginas ou em lote na Galeria. Erro no meio para o lote, restaura aquela página/arquivo e relata o que já foi feito.</div>
+        <div class="ed-hist-row-form">
+          <select id="ed-act-list" aria-label="Ação selecionada" style="flex:1;min-width:0" onchange="edActSelect(this.value)"></select>
+          <button class="mini-btn" onclick="edActDuplicate()" title="Duplicar a ação selecionada">⧉</button>
+          <button class="mini-btn danger" onclick="edActDelete()" title="Apagar a ação selecionada">🗑</button>
+        </div>
+        <div class="ed-hist-row-form">
+          <input id="ed-act-name" type="text" maxlength="80" placeholder="Nome da ação" aria-label="Nome da ação (Enter renomeia a selecionada)" style="flex:1;min-width:0" onkeydown="if(event.key==='Enter'){event.preventDefault();edActRename();}">
+          <button class="mini-btn" onclick="edActNew()" title="Criar ação nova com o nome acima">＋ Nova</button>
+          <button class="mini-btn" onclick="edActRename()" title="Renomear a ação selecionada com o nome acima">Renomear</button>
+        </div>
+        <div class="ed-hist-row-form">
+          <button class="mini-btn key-save" id="ed-act-record" onclick="edActRecordToggle()" aria-pressed="false" title="Gravar: os comandos estáveis executados na UI entram como passos da ação selecionada (ajuste grava os parâmetros finais do diálogo)">⏺ Gravar comandos</button>
+          <button class="mini-btn" onclick="edActExport()" title="Exportar a ação selecionada como arquivo .btaction.json (levar para outra máquina/navegador)">⬇ Exportar</button>
+          <label class="mini-btn" title="Importar ação(ões) de um arquivo .btaction.json" style="cursor:pointer">⬆ Importar<input id="ed-act-import-file" type="file" accept=".json,application/json" hidden aria-label="Arquivo de ação para importar" onchange="edActImport(this)"></label>
+        </div>
+        <div id="ed-act-steps" class="ed-hist-list"></div>
+        <details class="ed-hist-caps">
+          <summary title="Adicionar um passo manualmente, sem gravar">Adicionar passo manualmente</summary>
+          <div class="ed-hist-row-form">
+            <select id="ed-act-add-cmd" aria-label="Comando do passo" style="flex:1;min-width:0" onchange="edActAddCmdChanged()"></select>
+            <button class="mini-btn key-save" onclick="edActAddStep()" title="Adicionar este passo ao fim da ação">＋ Passo</button>
+          </div>
+          <div id="ed-act-add-fields" class="ed-act-fields"></div>
+        </details>
+        <div class="ed-hist-row-form">
+          <label title="Onde aplicar a ação">Aplicar em
+            <select id="ed-act-scope" onchange="edActPrefsChanged()">
+              <option value="page">Página atual</option>
+              <option value="selected-pages">Páginas selecionadas (Ctrl+clique)</option>
+              <option value="all-pages">Todas as páginas</option>
+              <option value="gallery">Lote da Galeria (selecionadas lá)</option>
+            </select>
+          </label>
+        </div>
+        <div class="ed-hist-row-form">
+          <label title="Lote da Galeria: cópias novas deixam os originais intactos; sobrescrever cria backup na Galeria antes de cada arquivo">Galeria
+            <select id="ed-act-gallery-mode" onchange="edActPrefsChanged()">
+              <option value="copy">Salvar cópias (original intacto)</option>
+              <option value="overwrite">Sobrescrever (com backup antes)</option>
+            </select>
+          </label>
+          <label title="Sufixo do nome das cópias na Galeria">Sufixo
+            <input id="ed-act-suffix" type="text" maxlength="40" style="width:84px" onchange="edActPrefsChanged()">
+          </label>
+        </div>
+        <div id="ed-act-gallery-lbl" class="ed-hist-meta"></div>
+        <div class="ed-hist-row-form">
+          <button class="mini-btn key-save" onclick="edActApply()" title="Aplicar a ação selecionada no destino acima (pede confirmação em lote)">▶ Aplicar ação</button>
+          <button class="mini-btn" id="ed-act-undo-batch" onclick="edActUndoBatch()" disabled title="Desfazer o último lote: páginas voltam ao snapshot anterior; cópias da Galeria são apagadas; sobrescritos são restaurados do backup">↶ Desfazer lote</button>
+        </div>
+        <div class="ed-hist-meta">Na página, a ação inteira é um passo de Ctrl+Z. Ações ficam neste navegador (localStorage, teto 50 ações/100 passos) e viajam pelo arquivo exportado — não sincronizam com o servidor. Animação/vídeo fora deste lote.</div>
+        <div id="ed-act-report" class="ed-act-report" aria-live="polite"></div>
+        <div id="ed-act-status" class="ed-hist-status" aria-live="polite"></div>
       </div>
       <div class="ed-anchor-bar" id="ed-guide3d-bar" style="display:none;top:auto;bottom:8px;left:28px;right:8px;flex-direction:column;gap:5px;padding:6px 10px;font-size:var(--fs-sm);z-index:25">
         <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
@@ -1091,9 +1295,9 @@
           <option value="h3">Título 3 (H3)</option>
         </select>
         <span class="ed-sep"></span>
-        <button class="mini-btn" onclick="docToggleFormat('bold')" title="Negrito"><strong>N</strong></button>
-        <button class="mini-btn" onclick="docToggleFormat('italic')" title="Itálico"><em>I</em></button>
-        <button class="mini-btn" onclick="docToggleFormat('underline')" title="Sublinhado"><u>S</u></button>
+        <button class="mini-btn" onclick="docToggleFormat('bold')" title="Negrito (Ctrl+B)"><strong>N</strong></button>
+        <button class="mini-btn" onclick="docToggleFormat('italic')" title="Itálico (Ctrl+I)"><em>I</em></button>
+        <button class="mini-btn" onclick="docToggleFormat('underline')" title="Sublinhado (Ctrl+U)"><u>S</u></button>
         <label class="mini-btn" style="display:inline-flex;align-items:center;gap:3px;cursor:pointer" title="Cor do texto">A <input id="doc-txt-color" data-bt-color-picker type="color" value="#1a1d24" style="width:18px;height:16px;padding:0;border:none;background:none;cursor:pointer" onchange="docSetTextColor(this.value)"></label>
         <label class="mini-btn" style="display:inline-flex;align-items:center;gap:3px;cursor:pointer" title="Marca-texto (realce)">🖍 <input id="doc-hl-color" data-bt-color-picker type="color" value="#fff59d" style="width:18px;height:16px;padding:0;border:none;background:none;cursor:pointer" onchange="docSetHighlight(this.value)"></label>
         <button class="mini-btn" onclick="docClearHighlight()" title="Remover marca-texto">🖍✕</button>
@@ -1414,7 +1618,7 @@
           </div>
         </span>
         <button class="mini-btn" id="vid-rig-btn" onclick="vidOpenRigWizard()" title="Wizard de Rig 2D: esqueleto, juntas (homem-palito ou por partes) e detecção de asset">🦴 Rig 2D</button>
-        <button class="mini-btn" id="vid-vtuber-btn" onclick="BtVtuberMask.open()" title="Mockup de máscara VTuber pré-definida sobre o Rig 2D: simulação, desenho por partes, webcam opcional e saída transparente para OBS">🎭 Máscara VTuber (mockup)</button>
+        <button class="mini-btn" id="vid-vtuber-btn" onclick="btOpenVtuberMask()" title="Mockup de máscara VTuber pré-definida sobre o Rig 2D: simulação, desenho por partes, webcam opcional e saída transparente para OBS">🎭 Máscara VTuber (mockup)</button>
         <button class="mini-btn" id="vid-cam-btn" onclick="vidOpenCamModal()" title="Câmera 2D animável (Pan X/Y, Zoom e Rotação por keyframe)">📷 Câmera 2D</button>
         <button class="mini-btn" onclick="vidRigToSpritesheet()" title="Renderizar animação da timeline para o Editor de Spritesheets">🎞️ → Spritesheet</button>
         <span class="ed-sep"></span>
@@ -2312,7 +2516,8 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
         <h3 style="margin:0 0 10px 0;font-size:var(--fs-xl);color:var(--accent)">🗂 Datalog de Alterações (Majors &amp; Minors)</h3>
         <div style="display:flex;flex-direction:column;gap:8px;font-size:var(--fs-lg);line-height:1.5">
           <div>
-            <strong>v1.13.2 (Atual)</strong> — <b>Pincel de arte (Art Brush):</b> um recorte (seleção, camada/keyframe ou imagem importada) vira pincel que estica ao longo do caminho desenhado, com guias que preservam base e ponta e só o miolo deformando (modos esticar entre guias/esticar tudo/repetir, direção base→ponta, espelhos, tingir opcional); ferramenta 🎨 nos editores de Imagens e Animação com prévia ao vivo, Shift reto, Esc cancela, simetria e pressão da caneta; biblioteca com selo Arte, editar guias, duplicar e pacote .btbrush v2 compatível com as pontas antigas (no 3D fica desativado: quebraria nas costuras do UV). <b>Visualizador da Galeria (lightbox):</b> duplo clique, Enter, botão ⛶ ou menu de contexto abre em tela cheia/fundo escuro navegando a lista filtrada atual (pasta/obra/história/busca/organizar) ou só os selecionados (caixa no cartão, Ctrl+clique, Shift+clique intervalo, Espaço) na ordem da grade, com escopo e posição N/total; anterior/próxima, setas/Home/End, swipe, Esc devolve o foco, para nas pontas; zoom por roda/pinça, pan arrastando, duplo clique/toque ajusta/100%, girar vista, fundo xadrez/preto/branco, detalhes recolhíveis (nome/caminho/obra/dimensões/prompt) e ações reaproveitadas (editor, referência, baixar, revelar, adulto/safe com blur respeitado, excluir avançando sem quebrar a lista); prévia grande dos formatos suportados (.btpic composto, PSD/PSB/XCF/LIP/ORA/KRA/SVG/AVIF/TGA), vizinhos pré-carregados e erro por item sem fechar. <b>Pressão da caneta:</b> mesa digitalizadora (ex. XP-Pen) agora modula tamanho e/ou opacidade do pincel nos editores de Imagens, Animação e Pintura 3D, com curva ajustável (sensibilidade, mínimo/máximo), toggles independentes persistidos e diagnóstico ao vivo do ponteiro (tipo/pressão/inclinação) nas opções do pincel; mouse e toque seguem como antes e o slider "Pressão" virou Opacidade fixa. <b>Multi-touch configurável:</b> janela Toque &amp; Gestos nas opções do pincel (Imagens, Animação e Pintura 3D) — 1 dedo desenha ou move a tela, 2 dedos pinça=zoom/arrastar=mover/girar=girar a vista (cada um ligável), toque rápido 2 dedos desfaz e 3 refaz, toque longo conta-gotas/menu, rejeição de palma com caneta ativa e botões flutuantes configuráveis na borda do palco (lado, quais botões, mostrar só após o 1º toque); 2º dedo desfaz o traço em curso sem deixar marca. <b>Plano do editor profissional:</b> roadmap faseado em <code>docs/PLANO_EDITOR_PROFISSIONAL.md</code> (máscara/clipping, ajuste não destrutivo, estabilizador, vetor, perspectiva, quadrinhos, histórico, ações/lote, vinculado, filtros, liquify, estilos e mesclagem avançada), com custo estimado de tamanho/memória e seção de roadmap no README, sem data prometida.<br>
+            <strong>v1.13.3 (Atual)</strong> — <b>Objeto inteligente / camada vinculada 🧩 (Fase 4.3):</b> <b>🧩+ Vinculada</b> nas ações da camada (e menu de contexto) cria uma camada que <b>aponta para uma fonte</b> — imagem da <b>Galeria</b> (com o .btpic anexo e escolha de página), arquivo de <b>projeto/obra</b> ou <b>outra página deste documento</b> — e <b>reflete quando a fonte muda</b>: logo, cenário ou personagem recorrente editados uma vez atualizam onde foram usados. Arraste o objeto e o canto no palco, ajuste <b>posição/tamanho/rotação/espelho</b> no painel; <b>máscara 🎭, recorte ↳, opacidade e ajuste ◐ acima valem</b> como em qualquer camada, e <b>Desvincular</b> vira raster com os pixels atuais. Ao abrir, trocar de página ou voltar à janela, a fonte é verificada: mudou, <b>avisa e atualiza</b> (ou só avisa ⚠, se você desligar a atualização automática). <b>Fonte movida/apagada nunca some</b>: fica marcada <b>⛓‍💥 quebrada com o caminho</b> e o raster de reserva continua na página — troque a fonte ou desvincule quando quiser. <b>✏ Editar fonte</b> abre a origem sem perder o documento aberto: concluir salva de volta e a camada atualiza. No <b>.btpic</b> o vínculo viaja junto do raster de reserva (versão antiga abre a mesma arte). <b>Ações/macros e lote (Fase 4.2):</b> botão <b>▶ Ações</b> na ribbon de Vista (e menu de contexto do palco) abre painel <b>recolhível sob demanda</b> — recolhido por padrão e sempre recolhido ao abrir no <b>mobile</b>. <b>⏺ Gravar comandos</b> captura os comandos de alto nível que você executar (redimensionar, ajuste ◐ com os parâmetros finais do diálogo, filtros, virar/girar, inverter, seleção, camada, exportar PNG) como <b>ação nomeada</b> — sem cliques crus; dá para montar/editar passo a passo também. <b>Aplicar</b> na página atual, nas páginas selecionadas (Ctrl+clique), em todas as páginas ou em <b>lote nas imagens selecionadas da Galeria</b>, com <b>relatório</b> por página/arquivo: se algo falhar no meio, o lote <b>para, aquela página/arquivo volta como estava (não grava metade)</b> e o relatório mostra o que já foi feito — <b>Desfazer lote</b> volta tudo, e na página a ação inteira é <b>um Ctrl+Z</b>. Na Galeria o padrão é salvar <b>cópias com sufixo</b> (originais intactos); <b>sobrescrever</b> pede confirmação e cria <b>backup antes</b> de cada arquivo. As ações ficam neste navegador e <b>exportam/importam como arquivo</b> para levar a outra máquina. <b>Editores sob demanda (lazy load):</b> o Studio abre só com a casca (Projetos/Galeria/chat/config, <b>86% menos JavaScript</b> no load) e cada editor — imagens, texto, vídeo, 3D — <b>baixa na primeira vez em que a aba abre</b>; a máscara VTuber com a arte da Lizandra só baixa quando você abre a máscara ou um .btmask. Abrir arquivo pela galeria/projetos/duplo clique, link direto (<b>#editors:video</b>), aba inicial salva, atalhos e <b>Ctrl+K</b> continuam iguais; se o download do editor falhar, aparece um aviso com <b>Tentar de novo</b>. <b>Histórico visual com snapshots (Fase 4.1):</b> botão <b>📷 Histórico</b> na ribbon de Vista (e menu de contexto do palco) abre painel <b>recolhível sob demanda</b> sobre o desfazer — recolhido por padrão e sempre recolhido ao abrir no <b>mobile</b>. <b>Guardar snapshot</b> fixa o estado nomeado da página (miniatura + camadas, máscaras, ajustes, vetor, balão, retícula, quadro, seleção, simetria e réguas) <b>sem duplicar a página</b>: o canvas é compartilhado e só a camada que mudar depois é copiada. <b>Voltar</b> a um snapshot <b>ramifica sem perder o caminho</b> — o estado de onde você saiu fica no <b>Ctrl+Z</b> e os snapshots continuam lá para comparar antes/depois. <b>Teto configurável com medidor de memória</b> (padrão 12 snapshots / 192 MB por página): estourar despeja o mais velho não fixado (<b>📌 fixa</b>), sempre avisando o que saiu, e guardar é recusado com explicação se não couber sem despejar fixado. Snapshot é <b>só da sessão</b> (não vai para o .btpic); apagar a página ou abrir outro documento libera a memória, e na Junta guardar/voltar pede para desunir primeiro. <b>Sub View de referência + Navigator (Fase 3.2):</b> botão <b>🖼 Referência</b> na ribbon de Vista (e menu de contexto do palco) abre painel <b>recolhível sob demanda</b> — recolhido por padrão e sempre recolhido ao abrir no <b>mobile</b>. A <b>Sub View</b> fixa uma imagem de referência da <b>Galeria</b>, dos <b>projetos/obras</b>, de um <b>arquivo</b> ou um <b>retrato da página atual</b>, com <b>zoom próprio</b> (roda, arrastar, Ajustar/100%) e <b>conta-gotas direto nela</b>: clique pega a <b>Cor 1</b>, Alt+clique a <b>Cor 2</b> — personagem e paleta sempre ao lado sem sair da página. O <b>Navigator</b> é o <b>minimapa da página</b> com o <b>retângulo da vista arrastável</b> (arraste para navegar, clique fora para centrar). Aberto/recolhido, zoom da referência e a fonte da Galeria/projeto ficam <b>salvos</b> para a próxima sessão; tudo com teto de memória e teclado (setas + Enter pegam cor, setas no minimapa movem a vista). <b>Quadros, balões e retícula (Fase 3.1):</b> <b>▭+ Quadro</b> (menu de contexto ou ações da camada) cria pasta com <b>máscara poligonal editável</b> — desenhe dentro e o que sair fica recortado; arraste <b>vértices</b> para diagonal, duplo clique na aresta insere vértice, Alt+clique remove, <b>Cortar ↘/↗</b> divide em dois quadros com respiro e a moldura tem espessura/cor. <b>💬+ Balão</b> cria balão editável (elipse, narração, nuvem, estouro, pensamento) com <b>rabinho arrastável</b> e texto medido que <b>nunca corta calado</b> — a fonte encolhe para caber e, se não couber, avisa e transborda. <b>▒+ Retícula</b> é screentone <b>procedural</b> (pontos/linhas/cruz/grade, ângulo e densidade) <b>ou imagem sua</b>: no diálogo, <b>★ Minha biblioteca de padrões</b> importa imagem de arquivo, Galeria ou projeto (reduzida a tile de até 512×512), com renomear/duplicar/excluir e pacote <b>.bttone.json</b> para levar entre máquinas; aplicar com escala/rotação/opacidade/deslocamento, limitada por seleção, máscara, clipping ou quadro — e o tile reduzido vai <b>embutido no .btpic</b>, então abre editável em outra máquina mesmo sem a biblioteca. Tudo editável no <b>.btpic</b> com raster de reserva; PSD rasteriza com aviso e SVG sai como caminho/padrão. <b>Réguas de perspectiva e guias (Fase 2.3):</b> botão <b>📐 Perspectiva</b> (ribbon de Vista e menu de contexto do palco) abre painel sob demanda para criar <b>perspectiva de 1/2/3 pontos de fuga</b>, régua <b>paralela</b> e <b>concêntrica</b> na página — arraste as <b>fugas numeradas</b>, o <b>horizonte</b> e o centro direto no palco, ajuste <b>força</b> e <b>tolerância</b> do snap e ligue/desligue por régua ou geral; o traço de <b>pincel/lápis/borracha, camada vetorial, pincel de arte e linha reta</b> trava na guia mais próxima da direção inicial (fora da tolerância, traço livre; Shift reto continua mandando) e a <b>💡 Guia 3D</b> da página sugere as fugas a partir da câmera dela. As réguas são objetos da página salvos no <b>.btpic</b> e <b>nunca exportam</b> (PNG/PDF/PSD/SVG limpos); a régua simétrica é a simetria que já existia. <b>Camada vetorial / Bézier editável (Fase 2.2):</b> crie pelo menu de contexto da camada ou botão <b>✒+</b> nas ações da camada e desenhe com <b>pincel/lápis</b> — o traço guarda <b>largura, pressão, cor e opacidade por ponto</b> (estabilizador e mesa digitalizadora valem) e continua <b>editável depois</b>: <b>Editar pontos</b> (menu ou duplo clique na camada ✒) seleciona e <b>move o nó</b>, ajusta a <b>largura do ponto ou do traço</b>, apaga ponto/traço e alterna a <b>suavização Bézier</b>; a <b>borracha apaga só o trecho</b> que ela toca, sem matar a linha inteira. Máscara, clipping e camada de ajuste acima funcionam como nas outras camadas; duplicar, reordenar, virar, girar, recortar e a Junta levam os pontos junto. Salva no <b>.btpic</b> com raster de reserva (versão antiga abre a mesma arte como imagem); no <b>PSD</b> o vetor vai rasterizado com aviso, e no <b>SVG</b> ele sai como <b>caminho vetorial de verdade</b> (modo “Camadas vetoriais ✒” no modal de vetorização), com a largura variável preservada. Mesclar também rasteriza, sempre avisando antes. <b>Estabilizador de traço (Fase 2.1):</b> nas opções do pincel (Imagens, Animação e Pintura 3D), força 0–100 (padrão 25) em modo <b>corda</b> ou <b>média móvel</b> para linha limpa com a mão tremendo, com prévia opcional da cordinha entre o ponto real e o desenhado; 0 desliga (traço idêntico ao de antes), pixel art ignora, e ao soltar o traço alcança o ponto real. Vale para pincel/lápis/borracha/spray/clone/pincel de arte, máscara e máscara rápida. <b>Seleção refinável + máscara rápida (Fase 1.3):</b> botão 🎯 Refinar Seleção (ribbon de Cores e menu de contexto do palco) abre painel sob demanda para <b>expandir/contrair</b> a seleção em pixels, <b>suavizar a borda (feather)</b> em degradê de verdade, <b>refinar a borda</b> (suavizar/contraste/deslocar) e <b>selecionar por cor</b> (clicar na cor ou usar a cor atual, com tolerância, só região contígua ou imagem toda, somar/subtrair/interseção). <b>Q</b> alterna a <b>máscara rápida vermelha</b>: vermelho é o que está FORA da seleção — pinte de branco para incluir, preto ou borracha para excluir, com simetria e pressão da caneta; Q de novo volta a ser seleção. A seleção refinada limita pincel, balde, gradiente e Delete proporcionalmente ao feather e vira máscara de camada/ajuste com o degradê preservado; inverter, limpar e pintar têm desfazer. <b>Camadas de ajuste não destrutivas (Fase 1.2):</b> curvas, níveis, matiz/saturação, balanço de cor, preto e branco, mapa de gradiente, inverter e posterizar como camada ◐ que guarda parâmetros, não pixels — afeta tudo abaixo sem queimar a arte, pode ser reaberta e mudada para sempre, desligada sem perder os parâmetros, mascarada (🎭, só uma região) ou recortada (↳, só a camada de baixo), com opacidade e mesclagem. Criar pelo menu de contexto da camada ou botão ◐+ nas ações da camada; duplo clique reabre o diálogo com prévia ao vivo e histograma. Salva no .btpic; no PSD o ajuste vai rasterizado com aviso (aparência preservada, parâmetros não viajam) e Inverter/Posterizar do PSD importam editáveis. <b>Máscara de camada + clipping (Fase 1.1):</b> esconda/revele sem apagar — máscara em tons de cinza por camada (branco revela, preto/borracha oculta), criada branca/preta/da seleção (ou invertida) pelo menu de contexto ou botão 🎭 nas ações da camada, pintada com pincel/borracha/gradiente/balde com simetria e pressão, miniatura na lista (clique edita, Alt+clique vê a máscara no palco, Shift+clique ativa/desativa), inverter/aplicar/descartar com desfazer, salva no .btpic e no PSD (importar preserva máscara e clipping editáveis; exportar grava os dois). <b>Clipping:</b> recorte a camada pela de baixo (menu, ↳ Recorte ou Ctrl+Alt+G) — sombra/textura só dentro do personagem/roupa. <b>Ribbon só compacta (Fase 0 do plano do editor profissional):</b> a ribbon expandida e o toggle ▤ Compacta/Expandida saíram de todos os editores (texto, imagens, vídeo e 3D) — a faixa fica só com os ícones, mais leve, e a preferência antiga de densidade é limpa automaticamente. <b>Todos os menus sanduíche continuam intactos</b> (moldura externa, ☰ Menu, submenus de contexto e o ☰ de overflow da ribbon). Para achar cada comando: passe o mouse e o tooltip mostra <b>nome + atalho</b> (quando há atalho), navegar com <b>Tab</b> mostra o <b>nome do comando no foco</b>, e <b>Ctrl+K</b> abre a <b>busca de comandos</b> da ribbon visível (digitar o nome, setas + Enter executa, Esc fecha) — painel sob demanda, sem barra nova na tela. Checkbox continua sempre com o texto visível e nenhum comando sumiu.<br>
+            <strong>v1.13.2</strong> — <b>Pincel de arte (Art Brush):</b> um recorte (seleção, camada/keyframe ou imagem importada) vira pincel que estica ao longo do caminho desenhado, com guias que preservam base e ponta e só o miolo deformando (modos esticar entre guias/esticar tudo/repetir, direção base→ponta, espelhos, tingir opcional); ferramenta 🎨 nos editores de Imagens e Animação com prévia ao vivo, Shift reto, Esc cancela, simetria e pressão da caneta; biblioteca com selo Arte, editar guias, duplicar e pacote .btbrush v2 compatível com as pontas antigas (no 3D fica desativado: quebraria nas costuras do UV). <b>Visualizador da Galeria (lightbox):</b> duplo clique, Enter, botão ⛶ ou menu de contexto abre em tela cheia/fundo escuro navegando a lista filtrada atual (pasta/obra/história/busca/organizar) ou só os selecionados (caixa no cartão, Ctrl+clique, Shift+clique intervalo, Espaço) na ordem da grade, com escopo e posição N/total; anterior/próxima, setas/Home/End, swipe, Esc devolve o foco, para nas pontas; zoom por roda/pinça, pan arrastando, duplo clique/toque ajusta/100%, girar vista, fundo xadrez/preto/branco, detalhes recolhíveis (nome/caminho/obra/dimensões/prompt) e ações reaproveitadas (editor, referência, baixar, revelar, adulto/safe com blur respeitado, excluir avançando sem quebrar a lista); prévia grande dos formatos suportados (.btpic composto, PSD/PSB/XCF/LIP/ORA/KRA/SVG/AVIF/TGA), vizinhos pré-carregados e erro por item sem fechar. <b>Pressão da caneta:</b> mesa digitalizadora (ex. XP-Pen) agora modula tamanho e/ou opacidade do pincel nos editores de Imagens, Animação e Pintura 3D, com curva ajustável (sensibilidade, mínimo/máximo), toggles independentes persistidos e diagnóstico ao vivo do ponteiro (tipo/pressão/inclinação) nas opções do pincel; mouse e toque seguem como antes e o slider "Pressão" virou Opacidade fixa. <b>Multi-touch configurável:</b> janela Toque &amp; Gestos nas opções do pincel (Imagens, Animação e Pintura 3D) — 1 dedo desenha ou move a tela, 2 dedos pinça=zoom/arrastar=mover/girar=girar a vista (cada um ligável), toque rápido 2 dedos desfaz e 3 refaz, toque longo conta-gotas/menu, rejeição de palma com caneta ativa e botões flutuantes configuráveis na borda do palco (lado, quais botões, mostrar só após o 1º toque); 2º dedo desfaz o traço em curso sem deixar marca. <b>Plano do editor profissional:</b> roadmap faseado em <code>docs/PLANO_EDITOR_PROFISSIONAL.md</code> (máscara/clipping, ajuste não destrutivo, estabilizador, vetor, perspectiva, quadrinhos, histórico, ações/lote, vinculado, filtros, liquify, estilos e mesclagem avançada), com custo estimado de tamanho/memória e seção de roadmap no README, sem data prometida.<br>
             <strong>v1.13.1</strong> — <b>Layout mobile/intermediário:</b> moldura externa numa linha no celular (logo encurta, Compacto e ☰ Menu inteiros, Guia/cafézinho dentro do menu, abas roláveis sem "…"), Gerador/Modelo/Referências quebrando sem cortar, controles da Galeria em grade enxuta (2–3 colunas), sidebar de pastas legível/gaveta no mobile e topo/prompt respeitando barra de status e navegação do Android (safe-area + insets nativos). <b>Universos e obras editáveis/reordenáveis:</b> menu de contexto acessível (botão direito/Shift+F10) em universo e obra na tela Universos &amp; Coerência e nos cartões de projeto — editar/propriedades, inserir antes/depois, nova obra filha, subir/descer uma ou duas, início/fim, duplicar estrutura sem fatos, excluir com confirmação — com botões ↑/↓, Alt+setas e arrastar; ordem persistida (universo ganha ordem própria, obra renumera sem colisão, pai move com as filhas) refletida em árvore, Galeria e seletores, sem recriar nada. <b>Ribbon nunca sobre modal:</b> com Auto-ocultar ligado, a ribbon não aparece mais em primeiro plano sobre Universos &amp; Coerência nem qualquer modal — modal aberto fica acima e bloqueia revelar a ribbon por hover/foco/toque até fechar.<br>
             <strong>v1.13.0</strong> — <b>Atualização consolidada:</b> acessibilidade por teclado/foco; arquivos do servidor para admin via rede com menu de contexto completo na árvore; obras hierárquicas; Galeria com imagens dos projetos, árvore lateral colapsável, miniaturas ajustáveis e ações em menu de contexto; prévia ao passar o mouse; PSD/PSB/XCF/LIP/ORA/KRA e formatos vizinhos; acentos em textos antigos preservados; cancelar carregamentos; árvore preservando colapso e scroll; modo compacto da moldura do app em uma linha com botões externos no menu ☰; PSD/PSB abre em camadas editáveis (editor, árvore e Galeria, com .btpic anexo) e texto PSD simples entra editável (raster original preservado até editar; complexo fica raster com texto guardado p/ recuperar); busca com curinga (*.psd) e organizar por tipo/extensão na árvore e na Galeria; marcação manual de conteúdo adulto com opt-in para borrar prévias da Galeria/árvore (sem detector, revelar temporário sem desmarcar); menu de contexto nas camadas dos editores de imagem e vídeo (propriedades, ordem ±1/±2/frente/trás, duplicar, texto) e miniatura da página com o mesmo raster do preview; correções de usabilidade e desempenho.<br>
             <strong>v1.12.29</strong> — <b>Árvore estável:</b> colapso de obra/pasta e scroll preservados ao selecionar/abrir e no rerender.<br>
@@ -2911,6 +3116,49 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
   </div>
 </div>
 
+<!-- MODAL: CAMADA VINCULADA / OBJETO INTELIGENTE (Fase 4.3) -->
+<div id="ed-linked-modal" class="overlay" style="display:none;z-index:116" onclick="if (event.target === this) edCloseLinkedDialog()">
+  <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="ed-linked-title" style="width:min(640px,94vw);max-height:92vh;overflow-y:auto">
+    <div class="modal-head">
+      <h2 id="ed-linked-title">🧩 Camada vinculada</h2>
+      <button class="mini-btn" onclick="edCloseLinkedDialog()">Fechar</button>
+    </div>
+    <div class="ref-name" style="font-size:var(--fs-md);line-height:1.45">Objeto inteligente: os pixels vêm da fonte e refletem quando ela muda. Máscara 🎭, recorte ↳, opacidade e mesclagem valem aqui; pintar pixels exige desvincular. O .btpic guarda um raster de reserva: sem a fonte, a arte continua e o caminho fica marcado como quebrado.</div>
+    <div id="ed-linked-src-wrap">
+      <div style="display:flex;flex-wrap:wrap;gap:6px;margin:8px 0" role="tablist" aria-label="Tipo de fonte">
+        <button class="mini-btn" id="ed-linked-tab-gallery" onclick="edLinkedPickKind('gallery')" title="Imagem da Galeria (com o .btpic anexo, se houver)">🖼 Galeria</button>
+        <button class="mini-btn" id="ed-linked-tab-project" onclick="edLinkedPickKind('project')" title="Arquivo de um projeto/obra (imagem ou .btpic das pastas vinculadas)">📁 Projeto/obra</button>
+        <button class="mini-btn" id="ed-linked-tab-page" onclick="edLinkedPickKind('page')" title="Outra página deste documento .btpic">📄 Página deste documento</button>
+      </div>
+      <input id="ed-linked-search" type="search" placeholder="Buscar fonte…" aria-label="Buscar na lista de fontes" style="width:100%" oninput="edLinkedRenderList()">
+      <select id="ed-linked-list" size="7" aria-label="Fontes disponíveis (Enter escolhe)" style="width:100%;margin-top:6px" onchange="edLinkedListChanged()" ondblclick="edLinkedConfirm()"></select>
+      <div id="ed-linked-page-wrap" hidden style="margin-top:8px">
+        <label>Página da fonte (.btpic) <select id="ed-linked-page" style="max-width:100%"></select></label>
+      </div>
+    </div>
+    <details id="ed-linked-place-wrap" style="margin-top:10px">
+      <summary style="cursor:pointer;font-weight:600" title="Posição e tamanho do objeto nesta página">Posição / tamanho / rotação</summary>
+      <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px;align-items:end">
+        <label>X <input id="ed-linked-x" type="number" step="1" style="width:76px"></label>
+        <label>Y <input id="ed-linked-y" type="number" step="1" style="width:76px"></label>
+        <label>Largura <input id="ed-linked-w" type="number" min="1" step="1" style="width:84px"></label>
+        <label>Altura <input id="ed-linked-h" type="number" min="1" step="1" style="width:84px"></label>
+        <label>Rotação° <input id="ed-linked-rot" type="number" min="-360" max="360" step="1" style="width:76px"></label>
+        <label class="ed-chk"><input id="ed-linked-flipx" type="checkbox"> Espelhar ↔</label>
+        <label class="ed-chk"><input id="ed-linked-flipy" type="checkbox"> Espelhar ↕</label>
+        <button class="mini-btn" onclick="edLinkedFit()" title="Encaixar na página preservando o aspecto da fonte">Encaixar na página</button>
+        <button class="mini-btn" onclick="edLinkedNatural()" title="Tamanho natural da fonte, centrado">Tamanho natural</button>
+      </div>
+    </details>
+    <label class="ed-chk" style="margin-top:10px" title="Ligado: ao abrir/trocar de página/voltar à janela, fonte mudada avisa e atualiza sozinha. Desligado: avisa e espera o Atualizar"><input id="ed-linked-auto" type="checkbox" checked> Atualizar sozinha quando a fonte mudar (com aviso)</label>
+    <div id="ed-linked-status" class="ref-name" style="font-size:var(--fs-md);min-height:1.2em;margin-top:6px" aria-live="polite"></div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:8px">
+      <button class="mini-btn" onclick="edCloseLinkedDialog()">Cancelar</button>
+      <button class="primary-btn" id="ed-linked-confirm" onclick="edLinkedConfirm()">🧩 Vincular</button>
+    </div>
+  </div>
+</div>
+
 <!-- MODAL: PREENCHER QUADRINHO COM IMAGEM DA GALERIA -->
 <div id="ed-panel-gal-modal" class="overlay" style="display:none;z-index:115" onclick="if (event.target === this) this.style.display='none'">
   <div class="modal-box" style="width:min(680px,94vw)">
@@ -2949,6 +3197,7 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
     <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;font-size:var(--fs-md)">
       <label>Modo:
         <select id="ed-vec-mode" onchange="edToggleVecMode()">
+          <option value="vector" id="ed-vec-mode-vector" style="display:none">Camadas vetoriais ✒ (caminhos reais, sem traçar)</option>
           <option value="bw">Arte-Final P&amp;B (Potrace / Nativo)</option>
           <option value="color">Blocos de Cores (estilo VTracer)</option>
         </select>
@@ -3522,33 +3771,15 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
   </div>
 </div>
 
+<!-- Load inicial enxuto: só a casca (Projetos/Galeria/chat/config).
+     Cada editor (imagem/texto/vídeo/3D) e a máscara VTuber são baixados
+     sob demanda por ui/lazy_editors.js na primeira abertura da aba. -->
 <script src="/ui/progress.js"></script>
-<script src="/ui/mesh_tools.js"></script>
-<script src="/ui/guide_3d_models.js"></script>
-<script src="/ui/models/bust_anatomical.js"></script>
-<script src="/ui/models/bust_lowpoly.js"></script>
-<script src="/ui/models/mannequin_anatomical.js"></script>
-<script src="/ui/models/mannequin_lowpoly.js"></script>
-<script src="/ui/models/hand_anatomical.js"></script>
-<script src="/ui/guide_3d.js"></script>
-<script src="/ui/brush_engine.js"></script>
-<script src="/ui/fonts.js"></script>
-<script src="/ui/text_art.js"></script>
-<script src="/ui/color_picker.js"></script>
 <script src="/ui/a11y_focus.js"></script>
-<script src="/ui/pixel_editor.js"></script>
-<script src="/ui/spritesheet_studio.js"></script>
 <script src="/ui/lore_studio.js"></script>
-<script src="/ui/srt_tools.js"></script>
-<script src="/ui/doc_editor.js"></script>
 <script src="/ui/project_ide.js"></script>
 <script src="/ui/project_transfer.js"></script>
-<script src="/ui/video_rig2d.js"></script>
-<script src="/ui/lizandra_png.js"></script>
-<script src="/ui/vtuber_mask.js"></script>
-<script src="/ui/video_morph.js"></script>
-<script src="/ui/video_studio.js"></script>
-<script src="/ui/model3d_studio.js"></script>
+<script src="/ui/lazy_editors.js"></script>
 <script src="/ui/studio.js"></script>
 <script src="/ui/icon_pack.js"></script>
 <script src="/ui/updater.js"></script>

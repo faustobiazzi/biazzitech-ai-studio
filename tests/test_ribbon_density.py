@@ -1,23 +1,17 @@
-"""Testes do modo compacto / expandido da toolbar/ribbon.
+"""Testes da ribbon só compacta (Fase 0, v1.13.3).
 
-Dois padrões (Fausto, 1.11.0, patch v1.10.10), com os prints que ele mandou:
-- Expandida (padrão, print 1): ícones + rótulos — "📄 Novo", "Modo de
-  Leitura", "Layout de Impressão", "Lado a Lado", "Livreto (brochura)".
-- Compacta (print 2): só os ícones, sem rótulo visível — "📄", "💾", "↩" —
-  e o nome de cada botão no mouseover (title) e no aria-label.
+A expandida e o toggle de densidade saíram: todas as ribbons (texto,
+imagens, vídeo e 3D) ficam só com os ícones, nome no tooltip/aria-label,
+rótulo no foco por teclado e busca Ctrl+K (test_ribbon_fase0.py).
+Checkbox nunca perde o texto (v1.10.19) e botão só de texto mantém o
+rótulo inteiro.
 
 Cobertura:
-- Puro (node): ribIconOnlyHtml — botão texto+emoji, botão com <span> de
-  ícone, botão com <svg>, botão com <strong>/<em>, rótulo com <input> de
-  arquivo/cor (o input não pode sumir), rótulo de checkbox (nunca perde
-  o texto, v1.10.19 — antes voltava só o input),
-  botão só de texto, botão só de ícone.
-- Estático: toggle ▤ Compacta/Expandida criado em btInitCollapsibles para
-  cada .doc-ribbon (sem duplicar), persistência em localStorage
-  'bt_rib_density' (padrão expandida), classe body.rib-compact, restauração
-  do HTML original (data-rib-full), title/aria-label preenchidos quando
-  faltam, CSS compacto (legendas e status escondidos, botões de Exibição
-  encolhidos), manual documentando.
+- Puro (node): ribIconOnlyHtml — emoji, <span>/<svg>/<strong>, input de
+  arquivo/cor preservado, checkbox inteiro, só texto, vazio/nulo.
+- Estático: sem toggle/densidade (bt_rib_density só na limpeza da
+  migração), btApplyRibbonCompact idempotente, title/aria-label/
+  data-rib-label preenchidos, CSS compacto, manual documentando.
 """
 import json
 import os
@@ -127,8 +121,8 @@ class TestRibIconOnlyHtmlPure(unittest.TestCase):
         self.assertEqual(self._run(f"ribIconOnlyHtml({json.dumps(html2)})"), html2)
 
     def test_plain_text_button_keeps_first_letter(self):
-        # Botão sem ícone ("Novo", "Ajustar"): fica a 1ª letra, com o nome
-        # completo no title/aria-label que o btApplyRibbonDensity preenche.
+        # Função pura isolada: 1ª letra. No uso real, btApplyRibbonCompact
+        # NÃO aplica isso a botão só de texto — o rótulo inteiro fica.
         self.assertEqual(self._run("ribIconOnlyHtml('Novo')"), "N")
         self.assertEqual(self._run("ribIconOnlyHtml('Ajustar')"), "A")
 
@@ -137,53 +131,40 @@ class TestRibIconOnlyHtmlPure(unittest.TestCase):
         self.assertEqual(self._run("ribIconOnlyHtml(null)"), None)
 
 
-class TestRibbonDensityStatic(unittest.TestCase):
-    def test_density_toggle_created_once_per_ribbon(self):
+class TestRibbonCompactOnlyStatic(unittest.TestCase):
+    def test_no_density_toggle_or_preference(self):
         js = _load_js()
-        # Um toggle por ribbon, criado junto com o botão de recolher — o
-        # guard (rib-collapse-btn já existe) impede duplicar os dois.
-        self.assertIn("rib-density-btn", js)
-        self.assertIn("▤ Compacta", js)
-        self.assertIn("▤ Expandida", js)
-        self.assertIn("btToggleRibbonDensity", js)
-        self.assertIn("tabs.querySelector('.rib-collapse-btn')", js)
+        self.assertNotIn("rib-density-btn", js)
+        self.assertNotIn("btToggleRibbonDensity", js)
+        self.assertNotIn("btSetRibbonDensity", js)
+        self.assertNotIn("RIB_DENSITY_KEY", js)
+        self.assertNotIn("▤ Compacta", js)
+        self.assertNotIn("▤ Expandida", js)
+        # A chave antiga só aparece na limpeza da migração.
+        self.assertIn("localStorage.removeItem('bt_rib_density')", js)
+        self.assertNotIn("localStorage.setItem(RIB_DENSITY_KEY", js)
+        self.assertNotIn("localStorage.getItem(RIB_DENSITY_KEY)", js)
+
+    def test_compact_applied_once_in_init(self):
+        js = _load_js()
+        self.assertIn("function btApplyRibbonCompact(", js)
+        self.assertIn("document.body.classList.add('rib-compact')", js)
         init = js[js.index("function btInitCollapsibles("):]
-        self.assertLess(init.index("rib-density-btn"), init.index("bt_tools_col_"),
-                        "toggle tem que ser criado dentro de btInitCollapsibles")
-
-    def test_persistence_key_and_default_expanded(self):
-        js = _load_js()
-        self.assertIn("bt_rib_density", js)
-        self.assertIn("window.btSetRibbonDensity", js)
-        self.assertIn("localStorage.setItem(RIB_DENSITY_KEY", js)
-        self.assertIn("localStorage.getItem(RIB_DENSITY_KEY)", js)
-        # Padrão: expandida, o visual atual (print 1) — fora do release.
-        # (v1.10.21: a densidade inicial passa por ribDensityForRelease,
-        # que força 'compact' no release; em dev continua 'expanded'.)
-        self.assertIn("let dens = 'expanded'", js)
-        self.assertIn("window.btSetRibbonDensity(ribDensityForRelease(dens, window.btIsReleaseBuild()), false)", js)
-
-    def test_body_class_and_restore_of_original_html(self):
-        js = _load_js()
-        self.assertIn("body.classList.toggle('rib-compact'", js)
-        self.assertIn("document.body.classList.contains('rib-compact')", js)
-        # Compacta guarda o HTML original e a expandida restaura — nenhum
-        # botão é duplicado nem perdido ao alternar.
-        self.assertIn("el.dataset.ribFull = el.innerHTML", js)
-        self.assertIn("el.innerHTML = ribIconOnlyHtml(el.dataset.ribFull)", js)
-        self.assertIn("el.innerHTML = el.dataset.ribFull", js)
-        self.assertIn("delete el.dataset.ribFull", js)
-        # O toggle e o recolher ficam fora da transformação (mantêm texto).
-        self.assertIn("rib-density-btn", js)
+        self.assertLess(init.index("ribGroupRibbonPanes()"),
+                        init.index("btApplyRibbonCompact();"))
+        # Recolher ▴ continua (não é o toggle de densidade).
         self.assertIn("rib-collapse-btn", js)
 
-    def test_tooltip_and_aria_label_filled_when_missing(self):
+    def test_tooltip_aria_and_focus_label_filled(self):
         js = _load_js()
-        # Na compacta, só os ícones: o nome vai para title (mouseover) e
-        # aria-label, preenchidos a partir do title ou do texto do botão.
-        self.assertIn("el.setAttribute('aria-label', label)", js)
-        self.assertIn("el.setAttribute('title', label)", js)
-        self.assertIn("aria-pressed", js)
+        self.assertIn("el.dataset.ribLabel = name", js)
+        self.assertIn("el.setAttribute('aria-label'", js)
+        self.assertIn("el.setAttribute('title'", js)
+        self.assertIn("ribShortcutFromTitle(title)", js)
+        # Botão só de texto mantém o rótulo inteiro.
+        self.assertIn("if (!split.icon && split.text) return;", js)
+        # Checkbox fora da transformação, texto visível.
+        self.assertIn("el.querySelector('input[type=\"checkbox\"]')", js)
 
     def test_compact_css_hides_labels_and_shrinks_view_buttons(self):
         css = _load_css()
@@ -191,21 +172,18 @@ class TestRibbonDensityStatic(unittest.TestCase):
         self.assertIn("body.rib-compact .doc-ribbon-quick span.ref-name", css)
         self.assertIn("body.rib-compact .doc-view-big", css)
         self.assertIn("body.rib-compact .doc-ribbon-pane", css)
-        self.assertIn('.rib-density-btn[aria-pressed="true"]', css)
+        self.assertNotIn(".rib-density-btn", css)
+        self.assertNotIn("body:not(.rib-compact)", css)
 
-    def test_all_ribbons_share_the_same_density(self):
-        # Uma escolha só, aplicada no body: texto, imagens, vídeo e 3D.
+    def test_all_ribbons_share_compact(self):
         html = _load_html()
         self.assertGreaterEqual(html.count('class="doc-ribbon"'), 4,
                                "esperava ao menos as ribbons de texto, imagens, vídeo e 3D")
-        js = _load_js()
-        self.assertIn("document.body.classList.toggle('rib-compact'", js)
 
-    def test_manual_documents_both_modes(self):
+    def test_manual_documents_compact_only(self):
         manual = _load_manual()
-        self.assertIn("Ribbon compacta", manual)
-        self.assertIn("Expandida", manual)
-        self.assertIn("bt_rib_density", manual)
+        self.assertIn("Ribbon só compacta", manual)
+        self.assertIn("Ctrl+K", manual)
         self.assertIn("38-ribbon-compacta.png", manual)
 
 

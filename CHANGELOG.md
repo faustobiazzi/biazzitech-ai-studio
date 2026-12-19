@@ -3,6 +3,23 @@
 <!-- changelog-publico-resumido -->
 > Versao resumida: inclusoes de recursos e correcoes de usabilidade e desempenho.
 
+## v1.13.3 — 2026-12-18
+- **Fase 4.3 do plano do editor profissional: objeto inteligente / camada vinculada 🧩**
+- **Complemento Fase 3.1: retícula personalizada (imagem do usuário como padrão reutilizável)**
+- **Fase 4.2 do plano do editor profissional: ações/macros e lote**
+- **Lazy load dos editores**
+- **Fase 4.1 do plano do editor profissional: histórico visual com snapshots**
+- **Fase 3.2 do plano do editor profissional: Sub View de referência + Navigator**
+- **Fase 3.1 do plano do editor profissional: quadros/painéis, balões e retícula**
+- **Fase 2.3 do plano do editor profissional: réguas de perspectiva e guias de desenho**
+- **Fase 2.2 do plano do editor profissional: camada vetorial / Bézier editável**
+- **Fase 2.1 do plano do editor profissional: estabilizador de traço**
+- **Fase 1.3 do plano do editor profissional: seleção refinável + máscara rápida**
+- **Fase 1.2 do plano do editor profissional: camadas de ajuste não destrutivas**
+- **Fase 1.1 do plano do editor profissional: máscara de camada + clipping mask**
+- **Fase 0 do plano do editor profissional: ribbon só compacta**
+- **Descoberta compensada, sem poluir a interface**
+
 ## v1.13.2 — 2026-12-18
 - **Plano do editor profissional**
 - **Pincel de arte (Art Brush)**

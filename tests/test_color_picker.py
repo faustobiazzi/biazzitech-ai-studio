@@ -114,10 +114,14 @@ class TestColorPickerWiring(unittest.TestCase):
         self.assertIn('data-target="ed-color"', self.html)
         self.assertIn('data-target="vid-color"', self.html)
         self.assertIn("btOpenColorPickerStyle(this)", self.html)
-        self.assertIn('<script src="/ui/color_picker.js"></script>', self.html)
-        # Picker carrega antes dos editores (paletas delegam para ele).
-        self.assertLess(self.html.index("color_picker.js"),
-                        self.html.index("pixel_editor.js"))
+        # Lazy load: o picker não vai mais no HTML inicial; ele entra nos
+        # pacotes de imagem/vídeo, antes do editor (paletas delegam nele).
+        self.assertNotIn('<script src="/ui/color_picker.js"></script>', self.html)
+        lazy = _load("ui", "lazy_editors.js")
+        self.assertLess(lazy.index("color_picker.js"),
+                        lazy.index("pixel_editor.js"))
+        self.assertLess(lazy.index("color_picker.js"),
+                        lazy.index("video_studio.js"))
         self.assertIn("vidAddCustomColor()", self.html)
 
     def test_popover_styles_and_persistence_keys(self):
@@ -244,8 +248,8 @@ class TestBtpicCustomColors(unittest.TestCase):
 
 class TestDocsVersion(unittest.TestCase):
     def test_version_and_docs(self):
-        self.assertEqual(_load("VERSION").strip(), "1.13.2")
-        self.assertIn("v1.13.2 (Atual)", _load("studio_ui.html"))
+        self.assertEqual(_load("VERSION").strip(), "1.13.3")
+        self.assertIn("v1.13.3 (Atual)", _load("studio_ui.html"))
         self.assertIn("## v1.12.10", _load("CHANGELOG.md"))
         self.assertIn("seletor de cor com estilos", _load("README.md"))
 

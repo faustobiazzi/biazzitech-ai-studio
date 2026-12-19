@@ -66,6 +66,34 @@ function syncToolOptsVisibility(rootSelector, tool) {
   });
 }
 
+// Editor sob demanda (lazy load): baixa o pacote da sub-aba na primeira
+// abertura e só então inicializa. Se baixar falhar, o loader mostra o
+// aviso com "Tentar de novo" e o onReady roda no retry bem-sucedido.
+const BT_EDITOR_INIT = { image: 'edInitOnce', doc: 'docInitOnce',
+                         video: 'vidInitOnce', model3d: 'm3dInitOnce' };
+function btOpenEditorSub(sub) {
+  const init = () => { const fn = window[BT_EDITOR_INIT[sub]]; if (fn) fn(); };
+  if (window.btLoadEditor) btLoadEditor(sub, init).catch(() => {});
+  else init();
+}
+// switchTab('editors') costuma vir seguido, no mesmo tick, de
+// switchEditorTab(alvo) (deep-link, start_tab, abrir arquivo): adiar a
+// decisão um tick evita baixar o editor padrão E o alvo.
+let _btEditorLoadTimer = null;
+function btScheduleEditorLoad() {
+  clearTimeout(_btEditorLoadTimer);
+  _btEditorLoadTimer = setTimeout(() => {
+    if (document.getElementById('view-editors')?.classList.contains('active'))
+      btOpenEditorSub(btCurrentEditorSub());
+  }, 0);
+}
+function btCurrentEditorSub() {
+  if (document.getElementById('ed-tab-doc')?.classList.contains('on')) return 'doc';
+  if (document.getElementById('ed-tab-video')?.classList.contains('on')) return 'video';
+  if (document.getElementById('ed-tab-model3d')?.classList.contains('on')) return 'model3d';
+  return 'image';
+}
+
 function switchTab(name, btn) {
   document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
   document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
@@ -76,13 +104,7 @@ function switchTab(name, btn) {
   document.body.classList.remove('mob-nav-open');
   if (window.projOnTabChange) window.projOnTabChange(name);
   if (name === 'image') loadGallery();
-  if (name === 'editors') {
-    const docOn = document.getElementById('ed-tab-doc')?.classList.contains('on');
-    const vidOn = document.getElementById('ed-tab-video')?.classList.contains('on');
-    if (docOn && window.docInitOnce) docInitOnce();
-    else if (vidOn && window.vidInitOnce) vidInitOnce();
-    else if (window.edInitOnce) edInitOnce();
-  }
+  if (name === 'editors') btScheduleEditorLoad();
   if (name === 'config') {
     const accOn = document.getElementById('cfg-tab-access')?.classList.contains('on');
     if (accOn) loadAccess();
@@ -111,10 +133,9 @@ function switchEditorTab(sub) {
   document.getElementById('ed-tab-doc')?.classList.toggle('on', isDoc);
   document.getElementById('ed-tab-video')?.classList.toggle('on', isVid);
   document.getElementById('ed-tab-model3d')?.classList.toggle('on', is3d);
-  if (isDoc && window.docInitOnce) docInitOnce();
-  if (isVid && window.vidInitOnce) vidInitOnce();
-  if (is3d && window.m3dInitOnce) m3dInitOnce();
-  if (isImg && window.edInitOnce) edInitOnce();
+  if (document.getElementById('view-editors')?.classList.contains('active'))
+    btScheduleEditorLoad();
+  else btOpenEditorSub(isDoc ? 'doc' : isVid ? 'video' : is3d ? 'model3d' : 'image');
 }
 
 function switchConfigTab(sub) {
@@ -3946,7 +3967,7 @@ async function loadMe() {
     if (first) first.click();
   }
   if (vis.editors && document.getElementById('view-editors')?.classList.contains('active')) {
-    if (can('imagens') && window.edInitOnce) edInitOnce();
+    if (can('imagens')) btOpenEditorSub(btCurrentEditorSub());
     else if (can('chat')) switchEditorTab('doc');
   }
   if (vis.chat) loadConversations();
@@ -4405,49 +4426,28 @@ window.btToggleM3dSide = function (btn) {
   setTimeout(() => window.dispatchEvent(new Event('resize')), 20);
 };
 
-// ── RIBBON COMPACTA / EXPANDIDA ──
-// Dois padrões de toolbar/ribbon (Fausto, 1.11.0, patch v1.10.9):
-// - Expandida (padrão, como no print 1): ícones + rótulos, ex.: "📄 Novo",
-//   "Modo de Leitura", "Layout de Impressão", "Lado a Lado", "Livreto (brochura)".
-// - Compacta (print 2): só os ícones, sem rótulo visível; o nome de cada
-//   botão continua no mouseover (title) e no aria-label, para acessibilidade.
-// A escolha é por usuário (localStorage 'bt_rib_density', como as outras
-// preferências bt_*), persiste ao recarregar e vale para TODAS as ribbons
-// (.doc-ribbon: texto, imagens, vídeo e 3D), sem duplicar botões: é a mesma
-// faixa, só muda o que se mostra. Não é guardada no documento (.btdoc /
-// .btpic) — densidade da ribbon é preferência de interface, não dado do
-// arquivo. O toggle fica na própria toolbar, ao lado do botão de recolher.
-// Exceção documentada: o próprio botão do toggle e o de recolher mantêm o
-// texto curto, para o usuário sempre achar como voltar para a expandida.
-// Os botões de aba (.doc-rib-tab) também mantêm os rótulos: são navegação,
-// não botões da toolbar.
-const RIB_DENSITY_KEY = 'bt_rib_density';
-
-// ── RIBBON EXPANDIDA DESATIVADA NO RELEASE (v1.10.21, Fausto) ──
-// O modo expandido ainda está muito zoado e não vai para a versão
-// release: se release == true, a ribbon fica só na compacta. O servidor
-// injeta window.BT_RELEASE no HTML antes de qualquer JS rodar (ver
-// is_release_build() em studio_server.py: BIAZZITECH_RELEASE=1, ou o
-// .exe congelado sys.frozen, ou o launcher do .deb). Sem a injeção
-// (HTML aberto por outro servidor), window.BT_RELEASE é undefined e
-// o comportamento é o de dev (expandido liberado).
+// ── RIBBON SÓ COMPACTA (Fase 0, v1.13.3) ──
+// A ribbon expandida foi removida (decisão do Fausto, 2026-12-18): todas
+// as ribbons (texto, imagens, vídeo e 3D) ficam só com os ícones, sem
+// toggle de densidade. TODOS os menus sanduíche permanecem intactos
+// (moldura externa, ☰ Menu, submenus/contexto e o ☰ de overflow).
+// A descoberta do comando é compensada sem poluir a tela: tooltip com
+// nome + atalho (quando o atalho existe no código/title), rótulo visível
+// ao focar por teclado (:focus-visible, data-rib-label) e busca de
+// comandos Ctrl+K sob demanda (btOpenCommandPalette, sem barra fixa).
+// A preferência antiga 'bt_rib_density' é ignorada e limpa na carga
+// (migração sem quebrar quem tinha 'expanded' salvo).
+// Exceções que mantêm texto visível: abas da ribbon (navegação),
+// checkbox (regra v1.10.19: nunca perde o texto) e botão só de texto
+// sem ícone (o rótulo inteiro fica, não vira 1ª letra).
 window.btIsReleaseBuild = function () { return window.BT_RELEASE === true; };
-
-// Pura (testável em node, sem DOM): decide a densidade inicial.
-// Release força 'compact', ignorando o que está salvo no localStorage
-// (um dev que testou a expandida antes não pode "vazar" ela para o
-// release); fora do release, vale o salvo, com 'expanded' como padrão.
-function ribDensityForRelease(saved, isRelease) {
-  if (isRelease) return 'compact';
-  return saved === 'compact' ? 'compact' : 'expanded';
-}
 
 // Pura (testável em node, sem DOM): devolve só o ícone de um innerHTML.
 // - Começa com elemento (svg, <strong>N</strong>, <span>📖</span>): o 1º.
 // - Começa com texto ("📄 Novo", "— Travessão", "Novo"): o 1º grafema.
 // - <input> (arquivo, cor) nunca é descartado: é a ação do botão.
 // - REGRA (v1.10.19, Fausto): checkbox NUNCA perde o texto — em nenhuma
-//   ribbon, em nenhum modo (compacto ou expandido). Um rótulo com
+//   ribbon. Um rótulo com
 //   <input type="checkbox"> volta inteiro, sem cortar o rótulo: sem o
 //   texto ("Sangria", "Marcações", "Painel lateral") o checkbox vira um
 //   quadradinho sem sentido. Era o bug da compacta: o Marcações sumia.
@@ -4474,25 +4474,14 @@ function ribIconOnlyHtml(html) {
   return first + inputs;
 }
 
-// ── RIBBON EXPANDIDA NO ESTILO DO PRINT 1 (v1.10.12) ──
-// Na expandida, os botões da ribbon ficam como no print 1 do Fausto
-// (Modo de Leitura / Layout de Impressão / Layout da Web): ícone em cima
-// e rótulo embaixo, centralizados, agrupados com o nome do grupo embaixo
-// (ex.: "Modos de Exibição", "Páginas"), em vez do estilo horizontal
-// ícone + texto lado a lado (print 2), que era o da maior parte das abas.
-// A compacta não muda: só os ícones, com o nome no mouseover.
-// Como é feito: em vez de reescrever o HTML de cada botão (são ~150),
-// o JS separa, na carga, o ícone do rótulo de cada botão da ribbon
-// (ribSplitIconText, pura e testável) e agrupa os botões por .ed-sep
-// (ribGroupRibbonPanes), com o nome do grupo no mapa RIB_GROUP_CAPS.
-// Os .doc-view-big da aba Exibição já tinham esse estilo e não são
-// tocados; os .ed-sec (Papel & DPI, Sangria & Marcações) já têm o nome
-// no summary e não ganham legenda duplicada. Selects, inputs de valor,
-// checkboxes e o "?" de ajuda continuam como controles, não como botões
-// verticais. A transformação é idempotente (dataset.ribStyled /
-// dataset.ribGrouped) e acontece antes de aplicar a densidade salva,
-// então a compacta guarda o HTML já estilizado em data-rib-full e a
-// expandida o restaura — alternar não duplica nem perde botões.
+// ── ÍCONE × RÓTULO (base da compacta e da descoberta) ──
+// ribSplitIconText (pura e testável) separa ícone/rótulo/inputs de cada
+// botão: é dela que saem o nome do tooltip/aria-label, o rótulo do foco
+// por teclado e o nome buscável no Ctrl+K — e é ela que diz quando um
+// botão é só de texto (sem ícone), para o rótulo inteiro ficar visível
+// em vez de virar 1ª letra. O agrupamento por .ed-sep
+// (ribGroupRibbonPanes) continua porque o menu ☰ de overflow move
+// grupos inteiros; as legendas de grupo da expandida saíram com ela.
 function _ribFirstGrapheme(s) {
   if (typeof Intl !== 'undefined' && Intl.Segmenter) {
     const seg = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
@@ -4534,7 +4523,7 @@ function ribSplitIconText(html) {
   const inputs = (s.match(/<input\b[^>]*>/gi) || []).join('');
   let work = s.replace(/<input\b[^>]*>/gi, '').trim();
   // REGRA (v1.10.19): rótulo de checkbox é controle, não botão — o texto
-  // nunca é cortado (nem na expandida, nem na compacta). Antes voltava
+  // nunca é cortado. Antes voltava
   // text: '' e o rótulo sumia ("Marcações", "Painel lateral").
   if (/^<input\b/i.test(s.trim())) {
     const stripTags0 = t => t.replace(/<br\s*\/?>/gi, ' ').replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim();
@@ -4569,50 +4558,9 @@ function ribSplitIconText(html) {
   return { icon: '', text: stripTags(work), inputs };
 }
 
-// Nome do grupo (legenda embaixo) por aba da ribbon, na ordem dos grupos
-// que os .ed-sep delimitam no HTML. Os nomes vêm dos próprios botões do
-// grupo — nada inventado fora do que a aba já mostra. A aba Exibição não
-// está aqui: ela já tem .doc-view-group/.doc-view-cap no HTML.
-// Atenção: em ed-rib-canvas o 1º grupo junta o <details> de Papel & DPI
-// com os controles de Tela (não há .ed-sep entre eles) — a Tela agora é
-// uma caixa de 2 linhas (.ed-tela-box): seletor + medidas em cima, Novo e
-// Redim. embaixo (v1.10.14). O 2º grupo é só o <details> de Sangria — a
-// legenda dele não é usada, porque o summary já é o nome do grupo; o mapa
-// mantém a posição para os índices baterem. O grupo do zoom (.ed-zoom-wrap)
-// ganha a classe .rib-group-zoom em ribGroupRibbonPanes, para ficar sempre
-// compacto e alinhado à direita. Em doc-rib-format, os controles de página
-// (tamanho, orientação, estilo, Repaginar) saíram para a aba própria
-// doc-rib-page (v1.10.14) — Formatação ficou só com texto.
-// "Edição & Cores" foi dividida em dois ribbons por afinidade (v1.10.19):
-// Cores (Fundo + Cores) e Transformar (Transformar + Vetor). O comentário
-// fica fora do objeto: os testes fazem json.loads do mapa.
-const RIB_GROUP_CAPS = {
-  "ed-rib-file": ["Abrir", "Salvar"],
-  "ed-rib-canvas": ["Papel e Tela", "Sangria & Marcações", "Visão", "Zoom"],
-  "ed-rib-colors": ["Fundo", "Cores"],
-  "ed-rib-transform": ["Transformar", "Vetor"],
-  "ed-rib-comics": ["Quadrinhos"],
-  "ed-rib-sprites": ["Sprites"],
-  "doc-rib-file": ["Abrir", "Salvar e Exportar"],
-  "doc-rib-edit": ["Histórico", "Área de transferência", "Formatação", "Selecionar"],
-  "doc-rib-format": ["Fonte", "Estilo", "Parágrafo", "Texto", "Alinhamento", "Objeto"],
-  "doc-rib-page": ["Página"],
-  "doc-rib-insert": ["Inserir", "Imagem"],
-  "doc-rib-cover": ["Capa", "Opções", "Exportar"],
-  "doc-rib-refs": ["Referências"],
-  "vid-rib-file": ["Projeto", "Palco", "Exportar"],
-  "vid-rib-anim": ["Animação e Rig", "Ferramentas"],
-  "vid-rib-media": ["Camadas", "Mídia"],
-  "vid-rib-guide3d": ["Guia 3D"],
-  "m3d-rib-file": ["Novo", "Abrir", "Salvar"],
-  "m3d-rib-objects": ["Primitivas", "Objetos"],
-  "m3d-rib-mesh": ["Malha", "Opções"],
-  "m3d-rib-view": ["Vistas", "Motor"],
-  "m3d-rib-lights": ["Luzes", "Ajustes"]
-};
-
-// Reescreve um botão da ribbon para o estilo vertical (ícone em cima,
-// rótulo embaixo). Não toca em .doc-view-big (já é vertical), no botão
+// Separa ícone/rótulo de um botão da ribbon em .rib-ico/.rib-txt, para a
+// compacta mostrar só o ícone (ou o texto inteiro, se não há ícone).
+// Não toca em .doc-view-big, no botão
 // "?" de ajuda do Morph (dentro de .vid-hint-wrap) nem nos botões de
 // aba/toggle (fora das abas). Idempotente via dataset.ribStyled.
 function ribWrapRibbonButton(el) {
@@ -4629,22 +4577,18 @@ function ribWrapRibbonButton(el) {
   if (split.inputs) out += '<span class="rib-ctl">' + split.inputs + '</span>';
   if (out) el.innerHTML = out;
   el.classList.add('rib-v');
-  // Sempre compacto (v1.10.14): Régua, Retícula, Grade e Fundo da Tela &
-  // Visão ficam só com o ícone, mesmo na expandida — o CSS esconde o
-  // rótulo (.rib-txt) e volta o botão para o formato horizontal.
-  if (el.dataset.ribAlwaysCompact !== undefined) el.classList.add('rib-always-compact');
   el.dataset.ribStyled = '1';
 }
 
-// Agrupa cada aba da ribbon em .rib-group (um por trecho entre .ed-sep),
-// com a legenda do grupo embaixo, e aplica o estilo vertical aos botões.
-// Idempotente via dataset.ribGrouped. Chamado no início de
-// btInitCollapsibles, antes de aplicar a densidade salva.
+// Agrupa cada aba da ribbon em .rib-group (um por trecho entre .ed-sep)
+// e separa ícone/rótulo dos botões. O grupo é a unidade do menu ☰ de
+// overflow (grupo inteiro, nunca partido). Idempotente via
+// dataset.ribGrouped. Chamado no início de btInitCollapsibles, antes de
+// aplicar a compacta.
 function ribGroupRibbonPanes() {
   document.querySelectorAll('.doc-ribbon-pane:not(.doc-view-pane)').forEach(pane => {
     if (pane.dataset.ribGrouped) return;
     pane.dataset.ribGrouped = '1';
-    const caps = RIB_GROUP_CAPS[pane.id] || [];
     const children = Array.from(pane.children);
     const runs = [];
     let cur = [];
@@ -4656,7 +4600,6 @@ function ribGroupRibbonPanes() {
       } else cur.push(ch);
     });
     if (cur.length) runs.push(cur);
-    let groupIdx = 0;
     let lastGroup = null;
     runs.forEach(run => {
       const onlyNote = run.length === 1 && run[0].classList && run[0].classList.contains('ref-name');
@@ -4679,37 +4622,15 @@ function ribGroupRibbonPanes() {
         run.forEach(el => body.appendChild(el));
         group.appendChild(body);
       }
-      // .ed-sec já tem o nome no summary — não duplica a legenda embaixo.
-      const capText = isDetailsOnly ? '' : (caps[groupIdx] || '');
-      if (capText) {
-        const cap = document.createElement('div');
-        cap.className = 'rib-cap';
-        cap.textContent = capText;
-        group.appendChild(cap);
-      }
       pane.appendChild(group);
       lastGroup = group;
-      groupIdx++;
     });
   });
-  // Tela & Visão (v1.10.14): o grupo do zoom (.ed-zoom-wrap) fica
-  // sempre compacto e alinhado à direita — a classe só pode ser marcada
-  // aqui, porque o grupo só existe depois do agrupamento por .ed-sep.
+  // O grupo do zoom (.ed-zoom-wrap) fica alinhado à direita — a classe
+  // só pode ser marcada aqui, porque o grupo só existe depois do
+  // agrupamento por .ed-sep.
   document.querySelectorAll('#ed-rib-canvas .rib-group').forEach(g => {
     if (g.querySelector('.ed-zoom-wrap')) g.classList.add('rib-group-zoom');
-    // (v1.10.19) Papel & DPI + Tela: o grupo empilha (details em cima,
-    // Tela embaixo) na expandida, em vez de lado a lado — era o que
-    // deixava a Tela & Visão "horrível", com tudo espremido numa linha.
-    if (g.querySelector('.ed-tela-box')) g.classList.add('rib-group-paper-tela');
-  });
-  // Formatação do editor de texto, expandida (v1.10.19, mockup do
-  // Fausto): os grupos Estilo (N, I, S) e Alinhamento empilham os
-  // ícones em 2 linhas (N/I/S em cima, alinhamento embaixo) em vez de
-  // lado a lado numa linha só — as classes só marcam os grupos, o
-  // empilhamento é CSS, só na expandida.
-  document.querySelectorAll('#doc-rib-format .rib-group').forEach(g => {
-    if (g.querySelector('[onclick*="docToggleFormat"]')) g.classList.add('rib-group-estilo');
-    if (g.querySelector('[onclick*="docSetAlign"]')) g.classList.add('rib-group-alinhamento');
   });
   // Hambúrguer de overflow (v1.10.19): um por aba, depois do agrupamento.
   document.querySelectorAll('.doc-ribbon-pane').forEach(ribInitOverflow);
@@ -4725,8 +4646,8 @@ function ribGroupRibbonPanes() {
 // Como funciona: ribApplyOverflow(pane) primeiro devolve todos os grupos
 // ao lugar, mede a largura da aba visível e move os grupos do fim para o
 // menu até caber (sempre fica pelo menos 1 grupo visível). O botão ☰
-// mostra quantos grupos estão no menu. Roda na carga, ao trocar de aba,
-// ao alternar Compacta/Expandida e ao redimensionar a janela (debounce).
+// mostra quantos grupos estão no menu. Roda na carga, ao trocar de aba
+// e ao redimensionar a janela (debounce).
 // Abas escondidas (display:none) têm largura 0 e são puladas — o overflow
 // delas é aplicado quando a aba é aberta.
 function ribOverflowSplit(widths, avail) {
@@ -4814,57 +4735,219 @@ window.addEventListener('resize', () => {
   _ribOverflowResizeT = setTimeout(ribApplyOverflowAll, 150);
 });
 
-function btApplyRibbonDensity(mode) {
-  const compact = mode === 'compact';
-  document.body.classList.toggle('rib-compact', compact);
-  document.querySelectorAll('.rib-density-btn').forEach(b => {
-    b.textContent = compact ? '▤ Expandida' : '▤ Compacta';
-    b.setAttribute('aria-pressed', compact ? 'true' : 'false');
-    b.title = compact
-      ? 'Ribbon expandida: mostrar ícones + rótulos (a ribbon compacta mostra só os ícones, com o nome no mouseover)'
-      : 'Ribbon compacta: mostrar só os ícones, com o nome no mouseover (title/alttext)';
-  });
-  // Só os botões/rótulos da ribbon; selects e inputs de valor (zoom, DPI,
-  // tamanho de fonte) continuam — são controles, não botões com rótulo.
-  document.querySelectorAll('.doc-ribbon button.mini-btn, .doc-ribbon label.mini-btn, .doc-ribbon button.doc-view-big, .doc-ribbon label.ed-chk, .doc-ribbon label.doc-cover-chk').forEach(el => {
-    if (el.classList.contains('rib-density-btn') || el.classList.contains('rib-collapse-btn') || el.classList.contains('rib-overflow-btn')) return;
-    // REGRA (v1.10.19, Fausto): checkbox NUNCA perde o texto — em TODAS
-    // as ribbons (texto, imagens, vídeo, 3D) e nos DOIS modos. Antes o
-    // skip era só para #doc-rib-view .ed-chk ("Painel lateral" /
-    // "Marcas de formatação") e os demais — Sangria, Marcações, os da
-    // aba Capa, Espelho X/Y, Simetria — viravam só o quadradinho na
-    // compacta. Agora qualquer rótulo com <input type="checkbox"> fica
-    // fora da transformação, com o texto visível.
-    if (el.querySelector && el.querySelector('input[type="checkbox"]')) return;
-    const label = (el.getAttribute('title') || el.textContent || '').trim().replace(/\s+/g, ' ');
-    if (label) {
-      if (!el.getAttribute('aria-label')) el.setAttribute('aria-label', label);
-      if (!el.getAttribute('title')) el.setAttribute('title', label);
-    }
-    if (compact) {
-      if (el.dataset.ribFull === undefined) el.dataset.ribFull = el.innerHTML;
-      el.innerHTML = ribIconOnlyHtml(el.dataset.ribFull);
-    } else if (el.dataset.ribFull !== undefined) {
-      el.innerHTML = el.dataset.ribFull;
-      delete el.dataset.ribFull;
-    }
+// Pura (testável em node, sem DOM): atalho declarado num title, só quando
+// o parêntese é só o atalho — "(Ctrl+Z)", "(Ctrl+Y / Ctrl+Shift+Z)",
+// "(atalho: Alt+- ou digite -- + espaço)". Parêntese descritivo que só
+// menciona um atalho no meio ("(o texto some; Ctrl+Z desfaz)") NÃO é o
+// atalho do comando e volta ''. Nada é inventado: sem atalho no title,
+// sem atalho no tooltip.
+function ribShortcutFromTitle(title) {
+  if (!title) return '';
+  const s = String(title);
+  const sole = s.match(/\((?:atalho:\s*)?((?:Ctrl|Alt|Shift)(?:\+[^\s()/]+)+(?:\s*\/\s*(?:Ctrl|Alt|Shift)(?:\+[^\s()/]+)+)*)\)/);
+  if (sole) return sole[1].replace(/\s+/g, ' ').trim();
+  const named = s.match(/\(atalho:\s*((?:Ctrl|Alt|Shift)(?:\+[^\s()/]+)+)(?:\s+ou\s+[^)]*)?\)/);
+  return named ? named[1] : '';
+}
+
+// Pura (testável em node, sem DOM): nome buscável sem acento/caixa, para
+// o Ctrl+K achar "Retícula" digitando "reticula".
+function ribCommandNormalize(s) {
+  return String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+}
+
+// Pura (testável em node, sem DOM): filtra comandos [{name, shortcut}]
+// pela busca — todos os termos precisam aparecer no nome ou no atalho.
+// Busca vazia devolve tudo (a lista inicial do painel).
+function ribCommandFilter(commands, query) {
+  const terms = ribCommandNormalize(query).split(/\s+/).filter(Boolean);
+  if (!terms.length) return (commands || []).slice();
+  return (commands || []).filter(c => {
+    const hay = ribCommandNormalize((c.name || '') + ' ' + (c.shortcut || ''));
+    return terms.every(t => hay.indexOf(t) !== -1);
   });
 }
 
-window.btSetRibbonDensity = function (mode, save) {
-  // Release (v1.10.21): a expandida está desativada — qualquer pedido
-  // de 'expanded' (toggle, localStorage salvo, outra chamada) vira
-  // 'compact'. O toggle em si também é desabilitado em
-  // btInitCollapsibles, então isto é a segunda trava, não a única.
-  if (window.btIsReleaseBuild() && mode === 'expanded') mode = 'compact';
-  const m = mode === 'compact' ? 'compact' : 'expanded';
-  btApplyRibbonDensity(m);
-  if (save !== false) { try { localStorage.setItem(RIB_DENSITY_KEY, m); } catch (e) { /* ok */ } }
-  setTimeout(() => { if (window.edRender) window.edRender(); ribApplyOverflowAll(); window.dispatchEvent(new Event('resize')); }, 20);
+// Aplica a ribbon compacta (único modo) em todas as ribbons: só o ícone
+// visível, nome + atalho no title/aria-label e em data-rib-label (rótulo
+// do foco por teclado e nome do Ctrl+K). Idempotente: rodar de novo não
+// perde nome nem ícone (o nome já gravado em data-rib-label vence).
+function btApplyRibbonCompact() {
+  document.body.classList.add('rib-compact');
+  // Migração da Fase 0: a preferência de densidade não existe mais.
+  try { localStorage.removeItem('bt_rib_density'); } catch (e) { /* ok */ }
+  // Só os botões/rótulos da ribbon; selects e inputs de valor (zoom, DPI,
+  // tamanho de fonte) continuam — são controles, não botões com rótulo.
+  document.querySelectorAll('.doc-ribbon button.mini-btn, .doc-ribbon label.mini-btn, .doc-ribbon button.doc-view-big, .doc-ribbon label.ed-chk, .doc-ribbon label.doc-cover-chk').forEach(el => {
+    if (el.classList.contains('rib-collapse-btn') || el.classList.contains('rib-overflow-btn')) return;
+    const split = ribSplitIconText(el.innerHTML);
+    const title = (el.getAttribute('title') || '').trim().replace(/\s+/g, ' ');
+    const shortcut = ribShortcutFromTitle(title);
+    // Nome do comando: rótulo visível original; sem rótulo (só ícone/SVG),
+    // o title sem o parêntese do atalho; por fim o texto que sobrou.
+    // Rótulo curto demais ("N", "I", "A", "+") não é nome de comando:
+    // nesses, o nome vem do title ("Negrito", "Cor do texto"...).
+    let name = (el.dataset.ribLabel || (split.text && split.text.length > 2 ? split.text : '') || '').trim();
+    if (!name && title) name = title.replace(/\s*\((?:atalho:\s*)?(?:Ctrl|Alt|Shift)(?:\+[^\s()/]+)+(?:\s*\/\s*(?:Ctrl|Alt|Shift)(?:\+[^\s()/]+)+)*\)\s*$/, '').trim();
+    if (!name) name = (split.text || '').trim();
+    if (!name) name = (el.textContent || '').trim().replace(/\s+/g, ' ');
+    if (name) {
+      el.dataset.ribLabel = name;
+      if (shortcut) el.dataset.ribShortcut = shortcut;
+      // Tooltip nome + atalho: title descritivo existente fica (já traz
+      // os dois); sem title, monta "Nome (Atalho)".
+      if (!title) el.setAttribute('title', shortcut ? name + ' (' + shortcut + ')' : name);
+      if (!el.getAttribute('aria-label')) {
+        el.setAttribute('aria-label', shortcut ? name + ' (' + shortcut + ')' : name);
+      }
+    }
+    // REGRA (v1.10.19, Fausto): checkbox NUNCA perde o texto — em TODAS
+    // as ribbons. Qualquer rótulo com <input type="checkbox"> fica fora
+    // da transformação, com o texto visível.
+    if (el.querySelector && el.querySelector('input[type="checkbox"]')) return;
+    // Botão só de texto (sem ícone): o rótulo inteiro fica visível —
+    // virar 1ª letra ("Novo" → "N") esconderia o comando.
+    if (!split.icon && split.text) return;
+    el.innerHTML = ribIconOnlyHtml(el.innerHTML);
+  });
+}
+
+// ── BUSCA DE COMANDOS Ctrl+K (Fase 0) ──
+// Painel sob demanda (nada permanente na tela): digitar o nome da ação,
+// setas navegam, Enter executa o comando existente (o clique no próprio
+// botão/rótulo da ribbon — nenhum comando novo nem duplicado), Esc fecha
+// e devolve o foco. Lista só o que está no editor/ribbon visível agora
+// (inclui grupos no menu ☰ de overflow e as abas da ribbon); comando de
+// outro editor escondido não entra, para não executar fora de contexto.
+let _btCmdkEl = null;
+let _btCmdkItems = [];
+let _btCmdkSel = 0;
+let _btCmdkReturnFocus = null;
+
+function btCollectRibbonCommands() {
+  const out = [];
+  document.querySelectorAll('.doc-ribbon').forEach(rib => {
+    if (!rib.getClientRects().length) return; // editor escondido
+    rib.querySelectorAll('button.doc-rib-tab').forEach(el => {
+      const name = (el.textContent || '').trim().replace(/\s+/g, ' ');
+      if (name) out.push({ name: 'Aba ' + name, shortcut: '', el });
+    });
+    rib.querySelectorAll('.doc-ribbon-pane').forEach(pane => {
+      if (pane.style.display === 'none') return; // aba não aberta
+      pane.querySelectorAll('button.mini-btn, label.mini-btn, button.doc-view-big, label.ed-chk, label.doc-cover-chk').forEach(el => {
+        if (el.classList.contains('rib-overflow-btn') || el.disabled) return;
+        const name = (el.dataset.ribLabel || el.getAttribute('aria-label') || el.getAttribute('title') || '').trim();
+        if (name) out.push({ name, shortcut: el.dataset.ribShortcut || '', el });
+      });
+    });
+  });
+  return out;
+}
+
+function btCloseCommandPalette() {
+  if (_btCmdkEl) { _btCmdkEl.remove(); _btCmdkEl = null; }
+  _btCmdkItems = [];
+  if (_btCmdkReturnFocus && _btCmdkReturnFocus.focus) _btCmdkReturnFocus.focus();
+  _btCmdkReturnFocus = null;
+}
+
+function btRenderCommandPalette(listEl, query) {
+  const found = ribCommandFilter(btCollectRibbonCommands(), query).slice(0, 40);
+  _btCmdkItems = found;
+  _btCmdkSel = Math.min(_btCmdkSel, Math.max(0, found.length - 1));
+  listEl.innerHTML = '';
+  found.forEach((c, i) => {
+    const item = document.createElement('div');
+    item.className = 'bt-cmdk-item' + (i === _btCmdkSel ? ' sel' : '');
+    item.id = 'bt-cmdk-item-' + i;
+    item.setAttribute('role', 'option');
+    item.setAttribute('aria-selected', i === _btCmdkSel ? 'true' : 'false');
+    const nm = document.createElement('span');
+    nm.textContent = c.name;
+    item.appendChild(nm);
+    if (c.shortcut) {
+      const sc = document.createElement('span');
+      sc.className = 'bt-cmdk-sc';
+      sc.textContent = c.shortcut;
+      item.appendChild(sc);
+    }
+    item.addEventListener('click', () => btRunCommandPaletteItem(i));
+    listEl.appendChild(item);
+  });
+  if (!found.length) {
+    const empty = document.createElement('div');
+    empty.className = 'bt-cmdk-empty';
+    empty.textContent = 'Nenhum comando com esse nome nesta ribbon.';
+    listEl.appendChild(empty);
+  }
+  const input = _btCmdkEl && _btCmdkEl.querySelector('.bt-cmdk-input');
+  if (input) input.setAttribute('aria-activedescendant', found.length ? 'bt-cmdk-item-' + _btCmdkSel : '');
+  const sel = listEl.children[_btCmdkSel];
+  if (sel && sel.scrollIntoView) sel.scrollIntoView({ block: 'nearest' });
+}
+
+function btRunCommandPaletteItem(i) {
+  const c = _btCmdkItems[i];
+  if (!c) return;
+  const el = c.el;
+  btCloseCommandPalette();
+  // Executa a ação existente: o clique no próprio botão/rótulo (rótulo de
+  // arquivo/cor abre o seletor, checkbox alterna, aba troca de aba).
+  el.click();
+}
+
+window.btOpenCommandPalette = function () {
+  if (_btCmdkEl) { btCloseCommandPalette(); return; }
+  if (typeof btAnyModalOpen === 'function' && btAnyModalOpen()) return;
+  _btCmdkReturnFocus = document.activeElement;
+  _btCmdkSel = 0;
+  const wrap = document.createElement('div');
+  wrap.className = 'bt-cmdk-overlay';
+  const panel = document.createElement('div');
+  panel.className = 'bt-cmdk';
+  panel.setAttribute('role', 'dialog');
+  panel.setAttribute('aria-label', 'Buscar comando da ribbon');
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.className = 'bt-cmdk-input';
+  input.placeholder = 'Buscar comando… (setas + Enter, Esc fecha)';
+  input.setAttribute('aria-label', 'Buscar comando');
+  input.setAttribute('role', 'combobox');
+  input.setAttribute('aria-expanded', 'true');
+  input.setAttribute('aria-controls', 'bt-cmdk-list');
+  const list = document.createElement('div');
+  list.className = 'bt-cmdk-list';
+  list.id = 'bt-cmdk-list';
+  list.setAttribute('role', 'listbox');
+  panel.appendChild(input);
+  panel.appendChild(list);
+  wrap.appendChild(panel);
+  wrap.addEventListener('click', e => { if (e.target === wrap) btCloseCommandPalette(); });
+  input.addEventListener('input', () => { _btCmdkSel = 0; btRenderCommandPalette(list, input.value); });
+  input.addEventListener('keydown', e => {
+    if (e.key === 'Escape') { e.preventDefault(); btCloseCommandPalette(); }
+    else if (e.key === 'ArrowDown') { e.preventDefault(); _btCmdkSel = Math.min(_btCmdkItems.length - 1, _btCmdkSel + 1); btRenderCommandPalette(list, input.value); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); _btCmdkSel = Math.max(0, _btCmdkSel - 1); btRenderCommandPalette(list, input.value); }
+    else if (e.key === 'Enter') { e.preventDefault(); btRunCommandPaletteItem(_btCmdkSel); }
+  });
+  document.body.appendChild(wrap);
+  _btCmdkEl = wrap;
+  btRenderCommandPalette(list, '');
+  input.focus();
 };
-window.btToggleRibbonDensity = function () {
-  window.btSetRibbonDensity(document.body.classList.contains('rib-compact') ? 'expanded' : 'compact');
-};
+
+// Ctrl+K (Cmd+K no Mac): não rouba de campo de formulário (input/
+// textarea/select) nem de modal aberto; no texto do documento
+// (contentEditable) abre, como nos editores — nenhum atalho existente
+// usa Ctrl+K.
+document.addEventListener('keydown', e => {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
+  if ((e.key || '').toLowerCase() !== 'k') return;
+  const t = e.target;
+  if (t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName || '')) return;
+  e.preventDefault();
+  window.btOpenCommandPalette();
+});
 
 // ── RIBBON AUTO-OCULTAR NO MOUSE OVER (v1.10.34, Fausto) ──
 // Checkbox "Auto-ocultar ribbon" em todas as ribbons (texto, imagens,
@@ -4874,8 +4957,8 @@ window.btToggleRibbonDensity = function () {
 // empurrar nem redimensionar o palco a cada hover. Sair oculta de novo.
 // Foco de teclado dentro da ribbon e menu de overflow aberto mantêm o
 // painel visível; toque/clique na alça fixa/abre em telas sem hover.
-// A preferência é por usuário (localStorage bt_rib_autohide), como a
-// densidade, e não vai para o documento. No celular a gaveta continua
+// A preferência é por usuário (localStorage bt_rib_autohide) e não
+// vai para o documento. No celular a gaveta continua
 // sendo o mecanismo (CSS desliga o overlay no breakpoint mobile).
 const RIB_AUTOHIDE_KEY = 'bt_rib_autohide';
 function ribAutoHideSaved(saved) { return saved === '1'; }
@@ -5015,9 +5098,9 @@ function ribInitAutoHide(rib, tabs) {
 // Recolhida, fica só a linha das abas; clicar numa aba abre de novo.
 function btInitCollapsibles() {
   btInitModalOpenWatch();
-  // Estilo expandido da ribbon (v1.10.12): agrupa e verticaliza os botões
-  // antes de aplicar a densidade salva, para a compacta guardar o HTML já
-  // estilizado em data-rib-full e a expandida restaurá-lo.
+  // Agrupa os botões (unidade do ☰ de overflow) e separa ícone/rótulo
+  // antes de aplicar a compacta, para o nome do comando sair do rótulo
+  // original (tooltip/foco/Ctrl+K).
   ribGroupRibbonPanes();
   document.querySelectorAll('.doc-ribbon').forEach((rib, idx) => {
     const tabs = rib.querySelector('.doc-ribbon-tabs');
@@ -5037,28 +5120,6 @@ function btInitCollapsibles() {
     btn.onclick = e => { e.stopPropagation(); apply(!rib.classList.contains('rib-collapsed')); };
     const quick = tabs.querySelector('.doc-ribbon-quick');
     if (quick) quick.appendChild(btn); else { btn.style.marginLeft = 'auto'; tabs.appendChild(btn); }
-    // Toggle Compacta / Expandida da ribbon (v1.10.9): um por ribbon, na
-    // mesma linha das abas, ao lado do botão de recolher. O guard acima
-    // (rib-collapse-btn já existe) impede duplicar os dois botões.
-    const den = document.createElement('button');
-    den.type = 'button';
-    den.className = 'mini-btn rib-density-btn';
-    den.setAttribute('aria-pressed', 'false');
-    den.textContent = '▤ Compacta';
-    den.title = 'Ribbon compacta: mostrar só os ícones, com o nome no mouseover (title/alttext)';
-    den.onclick = e => { e.stopPropagation(); window.btToggleRibbonDensity(); };
-    // Release (v1.10.21): o toggle fica desabilitado — a expandida não
-    // vai para a versão release ainda e o compacto, com as alterações
-    // pedidas (checkbox com texto, hambúrguer), é o mais utilizável
-    // por hora. O botão continua visível, cinza, com o motivo no
-    // mouseover, para o usuário saber que existe e por que não dá
-    // para ligar agora.
-    if (window.btIsReleaseBuild()) {
-      den.disabled = true;
-      den.setAttribute('aria-disabled', 'true');
-      den.title = 'Ribbon expandida desativada nesta versão de release (ainda em testes) — a ribbon fica na compacta';
-    }
-    if (quick) quick.appendChild(den); else { den.style.marginLeft = 'auto'; tabs.appendChild(den); }
     ribInitAutoHide(rib, tabs);
     tabs.querySelectorAll('.doc-rib-tab').forEach(t => {
       t.addEventListener('click', () => { if (rib.classList.contains('rib-collapsed')) apply(false); });
@@ -5079,12 +5140,9 @@ function btInitCollapsibles() {
     const b = document.querySelector('.m3d-side-collapse-btn');
     if (b && localStorage.getItem('bt_m3d_side_col') === '1') window.btToggleM3dSide(b);
   } catch (e) { /* ok */ }
-  // Densidade da ribbon salva (padrão: expandida, o visual atual).
-  // Release (v1.10.21): ribDensityForRelease força 'compact', ignorando
-  // o salvo — e btSetRibbonDensity trava qualquer 'expanded' de novo.
-  let dens = 'expanded';
-  try { dens = localStorage.getItem(RIB_DENSITY_KEY) || 'expanded'; } catch (e) { /* ok */ }
-  window.btSetRibbonDensity(ribDensityForRelease(dens, window.btIsReleaseBuild()), false);
+  // Ribbon só compacta (Fase 0): sem toggle nem preferência de
+  // densidade — btApplyRibbonCompact limpa o 'bt_rib_density' antigo.
+  btApplyRibbonCompact();
   let autoHide = false;
   try { autoHide = ribAutoHideSaved(localStorage.getItem(RIB_AUTOHIDE_KEY)); } catch (e) { /* ok */ }
   window.btSetRibbonAutoHide(autoHide, false);
@@ -5149,12 +5207,34 @@ window.btApplyFrameCompact();
 
 (function applyInitialViewParam() {
   const v = new URLSearchParams(window.location.search).get('view');
-  if (!v) return;
-  if (v === 'doc' || v === 'image' || v === 'video') {
-    const edBtn = document.querySelector('.tab-btn[onclick*="\'editors\'"]');
+  if (v && ['doc', 'image', 'video', 'model3d'].includes(v)) {
+    const edBtn = document.querySelector('.tab-btn[data-tab="editors"]');
     switchTab('editors', edBtn);
     switchEditorTab(v);
+    return;
   }
+  // Deep-link por hash: #editors:video, #editors, #image, #chat,
+  // #projects, #config (e #doc/#video/#model3d como atalho do editor).
+  // Hash desconhecido é ignorado (âncoras internas continuam valendo).
+  const applyHash = () => {
+    const h = decodeURIComponent((location.hash || '').replace(/^#/, '')).trim();
+    if (!h) return;
+    const [head, sub] = h.split(/[:/]/);
+    const editorSubs = ['image', 'doc', 'video', 'model3d'];
+    // #image é a Galeria (data-tab); editor de imagens é #editors:image.
+    if (head === 'editors' || ['doc', 'video', 'model3d'].includes(head)) {
+      const edBtn = document.querySelector('.tab-btn[data-tab="editors"]');
+      if (edBtn && edBtn.style.display === 'none') return;
+      switchTab('editors', edBtn);
+      switchEditorTab(editorSubs.includes(sub) ? sub
+                      : editorSubs.includes(head) ? head : btCurrentEditorSub());
+    } else if (['projects', 'image', 'chat', 'config'].includes(head)) {
+      const btn = document.querySelector(`.tab-btn[data-tab="${head}"]`);
+      if (btn && btn.style.display !== 'none') btn.click();
+    }
+  };
+  applyHash();
+  window.addEventListener('hashchange', applyHash);
 })();
 
 // ================= APP INSTALÁVEL (PWA) =================

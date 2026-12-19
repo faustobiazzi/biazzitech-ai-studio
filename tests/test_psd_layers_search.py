@@ -174,8 +174,12 @@ class PsdLayersTest(unittest.TestCase):
         self.assertEqual(px(a["rgba"], 2, 1), bytes([10, 20, 30, 255]))
         self.assertEqual(px(a["rgba"], 0, 0), b"\x00\x00\x00\x00")
         self.assertEqual(b["blend"], "source-over")  # diss -> normal + aviso
-        self.assertEqual(px(b["rgba"], 0, 0)[3], 255)   # mascara branca
-        self.assertEqual(px(b["rgba"], 5, 0)[3], 0)     # mascara preta
+        # Fase 1.1: mascara preservada editavel, alfa intacto
+        self.assertEqual(px(b["rgba"], 0, 0)[3], 255)
+        self.assertEqual(px(b["rgba"], 5, 0)[3], 255)
+        self.assertEqual(b["mask"][0], 255)   # mascara branca revela
+        self.assertEqual(b["mask"][5], 0)     # mascara preta oculta
+        self.assertTrue(b["mask_enabled"])
         self.assertEqual(bytes(c["rgba"]), b"\x00" * (w * h * 4))
         joined = " ".join(doc["warnings"])
         self.assertIn("diss", joined)

@@ -165,6 +165,629 @@ def wrap_v1_to_v2(doc_v1):
     return out
 
 
+ADJUSTMENT_TYPES = ("curves", "levels", "hue-saturation", "color-balance",
+                    "black-white", "gradient-map", "invert", "posterize")
+
+# Camada vetorial (Fase 2.2): kind "vector" + vector {version: 1,
+# strokes: [{id, tool, smooth, color, points: [[x, y, largura,
+# pressão, cor, alfa], ...]}]} e data_url raster de fallback (versão
+# antiga ignora vector/kind e abre o raster). Tetos espelham o editor.
+VECTOR_MAX_STROKES = 2000
+VECTOR_MAX_POINTS = 200000
+VECTOR_MAX_POINTS_PER_STROKE = 20000
+
+
+def _vec_num(v, lo, hi, default):
+    import math
+
+    try:
+        n = float(v)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(n):
+        return default
+    return max(lo, min(hi, n))
+
+
+def _vec_color(v, default="#000000"):
+    import re
+
+    text = str(v or "").strip().lower()
+    if re.fullmatch(r"#[0-9a-f]{6}", text):
+        return text
+    if re.fullmatch(r"#[0-9a-f]{3}", text):
+        return "#" + "".join(c * 2 for c in text[1:])
+    return default
+
+
+def normalize_vector(value):
+    """Vetor de uma camada, normalizado; None se ausente/inválido/futuro.
+
+    Espelho de normalizeVector (ui/pixel_editor.js): versão != 1 devolve
+    None (quem carrega mantém o raster do data_url, sem fingir);
+    pontos fora da faixa são limitados e os tetos de traços/pontos
+    cortam o excesso em vez de quebrar a abertura.
+    """
+    if not isinstance(value, dict) or not isinstance(value.get("strokes"), list):
+        return None
+    version = value.get("version")
+    if version is not None and version != 1:
+        return None
+    strokes = []
+    total = 0
+    for idx, raw in enumerate(value["strokes"][:VECTOR_MAX_STROKES]):
+        if not isinstance(raw, dict) or not isinstance(raw.get("points"), list):
+            continue
+        color = _vec_color(raw.get("color"))
+        points = []
+        for pt in raw["points"]:
+            if isinstance(pt, (list, tuple)):
+                vals = list(pt) + [None] * (6 - len(pt))
+                x, y, w, pr, c, a = vals[:6]
+            elif isinstance(pt, dict):
+                x, y = pt.get("x"), pt.get("y")
+                w = pt.get("w", pt.get("width"))
+                pr = pt.get("p", pt.get("pressure"))
+                c = pt.get("c", pt.get("color"))
+                a = pt.get("a", pt.get("alpha"))
+            else:
+                continue
+            import math
+
+            try:
+                fx, fy = float(x), float(y)
+            except (TypeError, ValueError):
+                continue
+            if not (math.isfinite(fx) and math.isfinite(fy)):
+                continue
+            point = [round(_vec_num(fx, -8192, 16384, 0), 2),
+                     round(_vec_num(fy, -8192, 16384, 0), 2),
+                     round(_vec_num(w, 0.1, 512, 2), 2),
+                     round(_vec_num(pr, 0, 1, 1), 3),
+                     _vec_color(c, color),
+                     round(_vec_num(a, 0, 1, 1), 3)]
+            if points and points[-1] == point:
+                continue
+            points.append(point)
+            if len(points) >= VECTOR_MAX_POINTS_PER_STROKE:
+                break
+        if not points:
+            continue
+        if total + len(points) > VECTOR_MAX_POINTS:
+            points = points[:max(0, VECTOR_MAX_POINTS - total)]
+            if not points:
+                break
+        total += len(points)
+        strokes.append({
+            "id": str(raw.get("id") or f"v{idx}")[:64],
+            "tool": "brush" if raw.get("tool") == "brush" else "pencil",
+            "smooth": raw.get("smooth") is not False,
+            "color": points[0][4],
+            "points": points,
+        })
+    return {"version": 1, "strokes": strokes}
+
+
+def _validate_vector(vec, where, j):
+    """vector ausente/None = camada comum/arquivo antigo. Presente
+    precisa ser {version: 1, strokes: [...]} dentro dos tetos; versão
+    futura é erro de validação aqui (o editor, ao abrir, mantém o
+    raster do data_url)."""
+    if vec is None:
+        return ""
+    if not isinstance(vec, dict):
+        return f"{where} camada {j + 1}: vector inválido"
+    if vec.get("version") not in (None, 1):
+        return f"{where} camada {j + 1}: vector.version desconhecida ({vec.get('version')!r})"
+    strokes = vec.get("strokes")
+    if not isinstance(strokes, list) or len(strokes) > VECTOR_MAX_STROKES:
+        return f"{where} camada {j + 1}: vector.strokes inválido/grande demais"
+    total = 0
+    for stroke in strokes:
+        if not isinstance(stroke, dict) or not isinstance(stroke.get("points"), list):
+            return f"{where} camada {j + 1}: vector stroke inválido"
+        if len(stroke["points"]) > VECTOR_MAX_POINTS_PER_STROKE:
+            return f"{where} camada {j + 1}: vector stroke com pontos demais"
+        total += len(stroke["points"])
+        if total > VECTOR_MAX_POINTS:
+            return f"{where} camada {j + 1}: vector com pontos demais"
+        for pt in stroke["points"]:
+            if isinstance(pt, (list, tuple)):
+                if len(pt) < 2:
+                    return f"{where} camada {j + 1}: vector point inválido"
+            elif not isinstance(pt, dict):
+                return f"{where} camada {j + 1}: vector point inválido"
+    return ""
+
+
+
+# Quadrinhos (Fase 3.1): quadro = pasta/camada com panelPoly +
+# panelFrame {version: 1, width, color}; balão kind "balloon" +
+# balloon {version: 1, shape, cx, cy, rx, ry, fill, stroke,
+# strokeWidth, tail {x, y, width, curve, hidden}, textData {...}};
+# retícula kind "tone" + tone {version: 1, pattern, angle, spacing,
+# density, color, offsetX, offsetY}. Balão/retícula levam data_url
+# raster de fallback (versão antiga ignora e abre o raster; arquivo
+# antigo sem as chaves abre igual). Tetos espelham o editor.
+BALLOON_SHAPES = ("ellipse", "roundrect", "rect", "cloud", "burst",
+                  "thought")
+TONE_PATTERNS = ("dots", "lines", "cross", "grid", "custom")
+# Retícula personalizada (complemento 3.1): tile reduzido EMBUTIDO no
+# .btpic (não só referência à biblioteca) para o arquivo abrir E
+# continuar editável em outra máquina; tetos duros evitam inflar.
+TONE_TILE_MAX_SIDE = 512
+TONE_TILE_MAX_BYTES = 512 * 1024
+PANEL_MAX_POINTS = 64
+
+
+def normalize_panel_poly(value):
+    """Polígono do quadro normalizado; None se ausente/inválido."""
+    if not isinstance(value, list):
+        return None
+    pts = []
+    for raw in value[:PANEL_MAX_POINTS]:
+        if not isinstance(raw, (list, tuple)) or len(raw) < 2:
+            continue
+        import math
+
+        try:
+            x, y = float(raw[0]), float(raw[1])
+        except (TypeError, ValueError):
+            continue
+        if not (math.isfinite(x) and math.isfinite(y)):
+            continue
+        pt = [round(_vec_num(x, -8192, 16384, 0), 2),
+              round(_vec_num(y, -8192, 16384, 0), 2)]
+        if pts and pts[-1] == pt:
+            continue
+        pts.append(pt)
+    if len(pts) > 1 and pts[0] == pts[-1]:
+        pts.pop()
+    return pts if len(pts) >= 3 else None
+
+
+def normalize_panel_frame(value):
+    """Moldura do quadro normalizada; None se ausente/inválida/futura."""
+    if not isinstance(value, dict):
+        return None
+    if value.get("version") is not None and value.get("version") != 1:
+        return None
+    return {"version": 1,
+            "width": round(_vec_num(value.get("width"), 0, 64, 2), 2),
+            "color": _vec_color(value.get("color"))}
+
+
+def normalize_balloon(value):
+    """Balão de uma camada, normalizado; None se ausente/inválido/futuro.
+
+    Espelho de normalizeBalloon (ui/pixel_editor.js).
+    """
+    if not isinstance(value, dict):
+        return None
+    if value.get("version") is not None and value.get("version") != 1:
+        return None
+    tail = value.get("tail") if isinstance(value.get("tail"), dict) else {}
+    td = value.get("textData") if isinstance(value.get("textData"), dict) else {}
+    return {
+        "version": 1,
+        "shape": value.get("shape") if value.get("shape") in BALLOON_SHAPES
+        else "ellipse",
+        "cx": round(_vec_num(value.get("cx"), -8192, 16384, 0), 2),
+        "cy": round(_vec_num(value.get("cy"), -8192, 16384, 0), 2),
+        "rx": round(_vec_num(value.get("rx"), 8, 8192, 120), 2),
+        "ry": round(_vec_num(value.get("ry"), 8, 8192, 70), 2),
+        "fill": _vec_color(value.get("fill"), "#ffffff"),
+        "stroke": _vec_color(value.get("stroke"), "#111111"),
+        "strokeWidth": round(_vec_num(value.get("strokeWidth"), 0, 64, 3), 2),
+        "tail": {
+            "x": round(_vec_num(tail.get("x"), -8192, 16384, 0), 2),
+            "y": round(_vec_num(tail.get("y"), -8192, 16384, 0), 2),
+            "width": round(_vec_num(tail.get("width"), 2, 512, 26), 2),
+            "curve": round(_vec_num(tail.get("curve"), -1, 1, 0), 2),
+            "hidden": tail.get("hidden") is True,
+        },
+        "textData": {
+            "text": str(td.get("text") or "")[:4000],
+            "font": str(td.get("font") or "Comic Sans MS")[:64],
+            "size": round(_vec_num(td.get("size"), 4, 600, 28), 2),
+            "bold": td.get("bold") is not False,
+            "italic": td.get("italic") is True,
+            "color": _vec_color(td.get("color"), "#111111"),
+            "lineHeight": round(_vec_num(td.get("lineHeight"), 0.8, 2.5, 1.15), 2),
+        },
+    }
+
+
+def normalize_tone_custom(value):
+    """Tile personalizado {id,name,w,h,tile}; None se fora dos tetos."""
+    if not isinstance(value, dict):
+        return None
+    tile = value.get("tile")
+    if not isinstance(tile, str) or not tile.startswith("data:image/png;base64,"):
+        return None
+    # base64 ~4/3 dos bytes; teto em bytes do PNG decodificado.
+    if len(tile) > (TONE_TILE_MAX_BYTES * 4 // 3) + 64:
+        return None
+    try:
+        w, h = int(value.get("w")), int(value.get("h"))
+    except (TypeError, ValueError):
+        return None
+    if not (1 <= w <= TONE_TILE_MAX_SIDE and 1 <= h <= TONE_TILE_MAX_SIDE):
+        return None
+    cid = str(value.get("id") or "")[:64]
+    import re as _re
+    if cid and not _re.fullmatch(r"[A-Za-z0-9_-]{1,64}", cid):
+        cid = ""
+    return {"id": cid, "name": str(value.get("name") or "Padrão")[:60],
+            "w": w, "h": h, "tile": tile}
+
+
+def normalize_tone(value):
+    """Retícula de uma camada, normalizada; None se ausente/inválida/futura.
+
+    Espelho de normalizeTone (ui/pixel_editor.js). pattern "custom" sem
+    tile válido dentro dos tetos = None (o editor abre o raster do
+    data_url, nunca inventa padrão).
+    """
+    if not isinstance(value, dict):
+        return None
+    if value.get("version") is not None and value.get("version") != 1:
+        return None
+    pattern = value.get("pattern") if value.get("pattern") in TONE_PATTERNS \
+        else "dots"
+    custom = normalize_tone_custom(value.get("custom"))
+    if pattern == "custom" and custom is None:
+        return None
+    out = {
+        "version": 1,
+        "pattern": pattern,
+        "angle": round(_vec_num(value.get("angle"), -180, 180, 45), 2),
+        "spacing": round(_vec_num(value.get("spacing"), 3, 256, 14), 2),
+        "density": round(_vec_num(value.get("density"), 1, 100, 35), 2),
+        "color": _vec_color(value.get("color"), "#111111"),
+        "offsetX": round(_vec_num(value.get("offsetX"), -8192, 8192, 0), 2),
+        "offsetY": round(_vec_num(value.get("offsetY"), -8192, 8192, 0), 2),
+        "scale": round(_vec_num(value.get("scale"), 5, 800, 100), 2),
+        "opacity": round(_vec_num(value.get("opacity"), 1, 100, 100), 2),
+    }
+    if custom is not None:
+        out["custom"] = custom
+    return out
+
+
+# Objeto inteligente / camada vinculada (Fase 4.3): kind "linked" +
+# linkSource {version: 1, sourceType: gallery|project|page, ref,
+# name, pageId, pageTitle, pageIndex, stamp, srcW, srcH, x, y, w, h,
+# rotation, flipX, flipY, autoUpdate} e data_url raster de fallback
+# PORTÁTIL (versão antiga ignora kind/linkSource e abre o raster;
+# fonte movida/apagada mantém o raster e o caminho, nunca some).
+# ref: galeria = nome do arquivo; projeto = caminho no disco do
+# servidor (só resolve dentro das raízes vinculadas, ver servidor);
+# page = id de outra página do próprio .btpic. stamp = assinatura
+# da fonte na última atualização (mtime/tamanho), p/ avisar mudança.
+# NÃO confundir com layer.linked (bool antigo de quadrinhos).
+LINK_SOURCE_TYPES = ("gallery", "project", "page")
+LINK_REF_MAX = 1024
+
+
+def normalize_link_source(value):
+    """linkSource normalizado; None se ausente/inválido/futuro.
+
+    Espelho de normalizeLinkSource (ui/pixel_editor.js). Sem ref ou
+    com tipo desconhecido devolve None (quem carrega mantém o raster
+    do data_url, sem fingir vínculo)."""
+    if not isinstance(value, dict):
+        return None
+    if value.get("version") is not None and value.get("version") != 1:
+        return None
+    source_type = value.get("sourceType")
+    if source_type not in LINK_SOURCE_TYPES:
+        return None
+    ref = str(value.get("ref") or "").strip()
+    if not ref or len(ref) > LINK_REF_MAX or "\x00" in ref:
+        return None
+    try:
+        page_index = int(value.get("pageIndex"))
+    except (TypeError, ValueError):
+        page_index = -1
+    return {
+        "version": 1,
+        "sourceType": source_type,
+        "ref": ref,
+        "name": str(value.get("name") or ref)[:120],
+        "pageId": str(value.get("pageId") or "")[:80],
+        "pageTitle": str(value.get("pageTitle") or "")[:120],
+        "pageIndex": max(-1, min(999, page_index)),
+        "stamp": str(value.get("stamp") or "")[:80],
+        "srcW": int(round(_vec_num(value.get("srcW"), 0, 32768, 0))),
+        "srcH": int(round(_vec_num(value.get("srcH"), 0, 32768, 0))),
+        "x": round(_vec_num(value.get("x"), -16384, 32768, 0), 2),
+        "y": round(_vec_num(value.get("y"), -16384, 32768, 0), 2),
+        "w": round(_vec_num(value.get("w"), 1, 32768, 100), 2),
+        "h": round(_vec_num(value.get("h"), 1, 32768, 100), 2),
+        "rotation": round(_vec_num(value.get("rotation"), -360, 360, 0), 2),
+        "flipX": value.get("flipX") is True,
+        "flipY": value.get("flipY") is True,
+        "autoUpdate": value.get("autoUpdate") is not False,
+    }
+
+
+def _validate_link_source(layer, where, j):
+    """linkSource ausente = arquivo antigo. Presente precisa ser
+    objeto version 1 com tipo/ref válidos; versão futura é erro de
+    validação aqui (o editor, ao abrir, mantém o raster)."""
+    val = layer.get("linkSource")
+    if val is None:
+        return ""
+    if not isinstance(val, dict):
+        return f"{where} camada {j + 1}: linkSource inválido"
+    if val.get("version") not in (None, 1):
+        return (f"{where} camada {j + 1}: linkSource.version "
+                f"desconhecida ({val.get('version')!r})")
+    if val.get("sourceType") not in LINK_SOURCE_TYPES:
+        return f"{where} camada {j + 1}: linkSource.sourceType desconhecido"
+    ref = val.get("ref")
+    if not isinstance(ref, str) or not ref.strip() or \
+            len(ref) > LINK_REF_MAX or "\x00" in ref:
+        return f"{where} camada {j + 1}: linkSource.ref inválido/grande demais"
+    for flag in ("flipX", "flipY", "autoUpdate"):
+        if val.get(flag) is not None and not isinstance(val.get(flag), bool):
+            return f"{where} camada {j + 1}: linkSource.{flag} inválido"
+    return ""
+
+
+def _validate_comic(layer, where, j):
+    """balloon/tone/panelPoly/panelFrame ausentes = arquivo antigo.
+
+    Presentes precisam ser objetos version 1 dentro dos tetos; versão
+    futura é erro de validação aqui (o editor, ao abrir, mantém o
+    raster do data_url / ignora a moldura).
+    """
+    for key in ("balloon", "tone", "panelFrame"):
+        val = layer.get(key)
+        if val is None:
+            continue
+        if not isinstance(val, dict):
+            return f"{where} camada {j + 1}: {key} inválido"
+        if val.get("version") not in (None, 1):
+            return (f"{where} camada {j + 1}: {key}.version desconhecida "
+                    f"({val.get('version')!r})")
+    balloon = layer.get("balloon")
+    if isinstance(balloon, dict):
+        if balloon.get("shape") is not None and \
+                balloon.get("shape") not in BALLOON_SHAPES:
+            return f"{where} camada {j + 1}: balloon.shape desconhecido"
+        td = balloon.get("textData")
+        if td is not None and (not isinstance(td, dict)
+                               or len(str(td.get("text") or "")) > 4000):
+            return f"{where} camada {j + 1}: balloon.textData inválido/grande demais"
+    tone = layer.get("tone")
+    if isinstance(tone, dict) and tone.get("pattern") is not None and \
+            tone.get("pattern") not in TONE_PATTERNS:
+        return f"{where} camada {j + 1}: tone.pattern desconhecido"
+    if isinstance(tone, dict) and tone.get("pattern") == "custom" and \
+            normalize_tone_custom(tone.get("custom")) is None:
+        return (f"{where} camada {j + 1}: tone.custom inválido ou "
+                f"acima dos tetos (512px / 512 KB)")
+    poly = layer.get("panelPoly")
+    if poly is not None and (not isinstance(poly, list)
+                             or len(poly) > PANEL_MAX_POINTS
+                             or normalize_panel_poly(poly) is None):
+        return f"{where} camada {j + 1}: panelPoly inválido/grande demais"
+    return ""
+
+
+# Réguas de desenho (Fase 2.3): page.rulers {version: 1, enabled, show,
+# strength, tolerance, activeId, items: [{id, kind, name, enabled,
+# visible, points (perspectiva 1-3 fugas), center, angle}]}. Objeto da
+# página, nunca camada: não entra em achatado/exportação. Ausente =
+# arquivo antigo; versão antiga ignora a chave e abre a arte igual.
+RULER_KINDS = ("perspective", "parallel", "concentric")
+RULERS_MAX = 12
+
+
+def _ruler_num(v, lo, hi, default):
+    import math
+
+    try:
+        n = float(v)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(n):
+        return default
+    return max(lo, min(hi, n))
+
+
+def _ruler_pt(p):
+    import math
+
+    if not isinstance(p, dict):
+        return None
+    try:
+        x, y = float(p.get("x")), float(p.get("y"))
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(x) and math.isfinite(y)):
+        return None
+    return {"x": round(_ruler_num(x, -20000, 20000, 0), 2),
+            "y": round(_ruler_num(y, -20000, 20000, 0), 2)}
+
+
+def normalize_rulers(value):
+    """Réguas de uma página, normalizadas; vazio se ausente/inválido/futuro.
+
+    Espelho de normalizeRulersMeta (ui/pixel_editor.js): versão != 1
+    devolve o vazio (a arte abre igual, sem fingir); tetos cortam o
+    excesso em vez de quebrar a abertura. Quem serializa omite a chave
+    quando items está vazio.
+    """
+    empty = {"version": 1, "enabled": True, "show": True, "strength": 100,
+             "tolerance": 30, "activeId": None, "items": []}
+    if not isinstance(value, dict):
+        return empty
+    if value.get("version") is not None and value.get("version") != 1:
+        return empty
+    items = []
+    raw_items = value.get("items") if isinstance(value.get("items"), list) else []
+    for i, raw in enumerate(raw_items[:RULERS_MAX]):
+        if not isinstance(raw, dict) or raw.get("kind") not in RULER_KINDS:
+            continue
+        kind = raw["kind"]
+        item = {
+            "id": str(raw.get("id") or f"r{i + 1}")[:40],
+            "kind": kind,
+            "name": str(raw.get("name") or "")[:40],
+            "enabled": raw.get("enabled") is not False,
+            "visible": raw.get("visible") is not False,
+            "points": [],
+            "center": _ruler_pt(raw.get("center")),
+            "angle": round(_ruler_num(raw.get("angle"), -180, 180, -30), 2),
+        }
+        if kind == "perspective":
+            pts = raw.get("points") if isinstance(raw.get("points"), list) else []
+            item["points"] = [q for q in (_ruler_pt(x) for x in pts) if q][:3]
+            if not item["points"]:
+                continue
+            if not item["name"]:
+                n = len(item["points"])
+                item["name"] = f"Perspectiva {n} " + ("ponto" if n == 1 else "pontos")
+        elif not item["name"]:
+            item["name"] = "Paralela" if kind == "parallel" else "Concêntrica"
+        if any(x["id"] == item["id"] for x in items):
+            item["id"] = f"{item['id']}-{i + 1}"
+        items.append(item)
+    active = value.get("activeId")
+    if not any(x["id"] == active for x in items):
+        active = items[0]["id"] if items else None
+    return {
+        "version": 1,
+        "enabled": value.get("enabled") is not False,
+        "show": value.get("show") is not False,
+        "strength": int(round(_ruler_num(value.get("strength"), 0, 100, 100))),
+        "tolerance": int(round(_ruler_num(value.get("tolerance"), 2, 60, 30))),
+        "activeId": active,
+        "items": items,
+    }
+
+
+def _validate_rulers(rulers, where):
+    """rulers ausente/None = página comum/arquivo antigo. Presente precisa
+    ser {version: 1, items: [...]} dentro dos tetos; versão futura é erro
+    de validação aqui (o editor, ao abrir, ignora e mantém a arte)."""
+    if rulers is None:
+        return ""
+    if not isinstance(rulers, dict):
+        return f"{where}: rulers inválido"
+    if rulers.get("version") not in (None, 1):
+        return f"{where}: rulers.version desconhecida ({rulers.get('version')!r})"
+    items = rulers.get("items")
+    if not isinstance(items, list) or len(items) > RULERS_MAX:
+        return f"{where}: rulers.items inválido/grande demais"
+    for flag in ("enabled", "show"):
+        val = rulers.get(flag)
+        if val is not None and not isinstance(val, bool):
+            return f"{where}: rulers.{flag} inválido ({val!r})"
+    for key, lo, hi in (("strength", 0, 100), ("tolerance", 2, 60)):
+        val = rulers.get(key)
+        if val is not None and (not isinstance(val, (int, float))
+                                or isinstance(val, bool)
+                                or not lo <= val <= hi):
+            return f"{where}: rulers.{key} fora de {lo}..{hi} ({val!r})"
+    for item in items:
+        if not isinstance(item, dict) or item.get("kind") not in RULER_KINDS:
+            return f"{where}: ruler kind inválido"
+        for flag in ("enabled", "visible"):
+            val = item.get(flag)
+            if val is not None and not isinstance(val, bool):
+                return f"{where}: ruler.{flag} inválido ({val!r})"
+        if item["kind"] == "perspective":
+            pts = item.get("points")
+            if not isinstance(pts, list) or not 1 <= len(pts) <= 3:
+                return f"{where}: ruler perspective points inválido"
+            if any(_ruler_pt(q) is None for q in pts):
+                return f"{where}: ruler point inválido"
+        center = item.get("center")
+        if center is not None and _ruler_pt(center) is None:
+            return f"{where}: ruler center inválido"
+    return ""
+
+
+def _validate_adjustment(adj, where, j):
+    """Camada de ajuste (Fase 1.2): {type, params} com tipo conhecido e
+    parâmetros JSON pequenos (números/textos/listas/dicts). Ausente ou
+    None = camada comum/arquivo antigo. Tipo desconhecido é erro de
+    validação aqui; o editor, ao abrir, mantém a camada como raster."""
+    if adj is None:
+        return ""
+    if not isinstance(adj, dict):
+        return f"{where} camada {j + 1}: adjustment inválido"
+    if adj.get("type") not in ADJUSTMENT_TYPES:
+        return f"{where} camada {j + 1}: adjustment.type desconhecido ({adj.get('type')!r})"
+    params = adj.get("params", {})
+    if not isinstance(params, dict):
+        return f"{where} camada {j + 1}: adjustment.params inválido"
+    import json
+    import math
+
+    def _ok(v, depth):
+        if depth > 6:
+            return False
+        if v is None or isinstance(v, bool):
+            return True
+        if isinstance(v, (int, float)):
+            return math.isfinite(v)
+        if isinstance(v, str):
+            return len(v) <= 64
+        if isinstance(v, list):
+            return len(v) <= 64 and all(_ok(x, depth + 1) for x in v)
+        if isinstance(v, dict):
+            return len(v) <= 32 and all(
+                isinstance(k, str) and _ok(x, depth + 1)
+                for k, x in v.items())
+        return False
+
+    if not _ok(params, 0) or len(json.dumps(params)) > 20000:
+        return f"{where} camada {j + 1}: adjustment.params inválido/grande demais"
+    return ""
+
+
+def _validate_layers(layers, where):
+    """Campos opcionais de máscara/clipping/ajuste/vetor por camada (1.1/1.2/2.2).
+
+    Ausentes = arquivo antigo, abre igual. Presentes precisam ser
+    clipToBelow/maskEnabled bool, mask_data_url texto ou None e
+    adjustment válido (ver _validate_adjustment).
+    """
+    if not isinstance(layers, list):
+        return ""
+    for j, layer in enumerate(layers):
+        if not isinstance(layer, dict):
+            continue
+        for flag in ("clipToBelow", "maskEnabled"):
+            val = layer.get(flag)
+            if val is not None and not isinstance(val, bool):
+                return f"{where} camada {j + 1}: {flag} inválido ({val!r})"
+        mask = layer.get("mask_data_url")
+        if mask is not None and not isinstance(mask, str):
+            return f"{where} camada {j + 1}: mask_data_url inválido"
+        kind = layer.get("kind")
+        if kind is not None and not isinstance(kind, str):
+            return f"{where} camada {j + 1}: kind inválido"
+        err = _validate_adjustment(layer.get("adjustment"), where, j)
+        if err:
+            return err
+        err = _validate_vector(layer.get("vector"), where, j)
+        if err:
+            return err
+        err = _validate_comic(layer, where, j)
+        if err:
+            return err
+        err = _validate_link_source(layer, where, j)
+        if err:
+            return err
+    return ""
+
+
 def _validate_page(page, i):
     if not isinstance(page, dict):
         return f"página {i + 1}: não é um objeto"
@@ -173,6 +796,12 @@ def _validate_page(page, i):
         return f"página {i + 1}: w/h inválidos ({w!r}x{h!r})"
     if not isinstance(page.get("layers"), list):
         return f"página {i + 1}: layers ausente"
+    err = _validate_layers(page.get("layers"), f"página {i + 1}")
+    if err:
+        return err
+    err = _validate_rulers(page.get("rulers"), f"página {i + 1}")
+    if err:
+        return err
     paper = page.get("paper")
     if paper is not None and paper != "custom" and paper not in _PAPER_MM:
         return f"página {i + 1}: paper desconhecido ({paper!r})"
@@ -252,6 +881,9 @@ def validate_btpic(doc):
             return False, "v1: w/h inválidos"
         if not isinstance(doc.get("layers"), list):
             return False, "v1: layers ausente"
+        err = _validate_layers(doc.get("layers"), "v1")
+        if err:
+            return False, err
         err = _validate_custom_colors(doc)
         if err:
             return False, err

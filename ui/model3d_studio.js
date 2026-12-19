@@ -811,6 +811,22 @@ return base;`,
         ctx.beginPath(); ctx.arc(hp.sx, hp.sy, pxR, 0, Math.PI * 2); ctx.stroke();
       }
     }
+    // Prévia da corda do estabilizador (real vs desenhado, px de tela).
+    if (st.stabPreview && st.drag && st.drag.mode === 'paint') {
+      const pv = st.stabPreview;
+      ctx.save();
+      ctx.setLineDash([3, 3]);
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.9)';
+      ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(pv.drawn.x, pv.drawn.y); ctx.lineTo(pv.raw.x, pv.raw.y); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.beginPath(); ctx.arc(pv.drawn.x, pv.drawn.y, 4, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(pv.raw.x - 5, pv.raw.y); ctx.lineTo(pv.raw.x + 5, pv.raw.y);
+      ctx.moveTo(pv.raw.x, pv.raw.y - 5); ctx.lineTo(pv.raw.x, pv.raw.y + 5);
+      ctx.stroke();
+      ctx.restore();
+    }
     // Traços 3D na superfície (Surface Strokes)
     if (st.strokes && st.strokes.length) {
       ctx.save();
@@ -1056,8 +1072,10 @@ return base;`,
           if (drag.origJoints) drag.origJoints.forEach(oj => { oj.j.x = oj.x; oj.j.y = oj.y; oj.j.z = oj.z; });
           st.drag = null;
           st.cloneJob = null;
+          if (window.BtBrush && window.BtBrush.cancelStabilizer) window.BtBrush.cancelStabilizer(st.brushStroke);
           st.brushStroke = null;
           st.penSample = null;
+          st.stabPreview = null;
           rebuildTopology();
           m3dRender();
         },
@@ -1103,6 +1121,42 @@ return base;`,
       cam.dist = Math.max(1.5, Math.min(12, (cam.dist || 4.2) * (e.deltaY < 0 ? 0.9 : 1.1)));
       m3dRender();
     }, { passive: false });
+
+    // Estabilizador (Fase 2.1) em px de tela, antes do pick na superfície:
+    // vale para Textura UV e Traços 3D (pintar e apagar); pincel de arte
+    // segue fora do 3D pelo motivo já declarado (costuras UV).
+    const stabScreen = (sx, sy) => {
+      if (!window.BtBrush || !window.BtBrush.stabilizePoint || !st.brushStroke) return { x: sx, y: sy };
+      const sp = window.BtBrush.stabilizePoint(st.brushStroke, sx, sy, { scale: 1 });
+      st.stabPreview = window.BtBrush.stabilizerPreview(st.brushStroke);
+      return { x: sp.x, y: sp.y };
+    };
+    const applyPaintHit = (hit, drag) => {
+      if (!hit) return;
+      if (drag.pMode === 'uv') {
+        paintUVAt(hit, drag.erase);
+      } else if (drag.erase) {
+        const rad = parseFloat($('m3d-rad')?.value || '0.45') * 0.45;
+        st.strokes = st.strokes.filter(tr => !tr.pts.some(p => Math.hypot(p[0] - hit.pt[0], p[1] - hit.pt[1], p[2] - hit.pt[2]) <= rad));
+      } else if (drag.trMain) {
+        const p3 = vAdd(hit.pt, vScale(hit.normal, 0.015));
+        const last = drag.trMain.pts[drag.trMain.pts.length - 1];
+        if (!last || Math.hypot(p3[0] - last[0], p3[1] - last[1], p3[2] - last[2]) > 0.018) {
+          const pen = penMap3d(drag.trMain.size, drag.trMain.alpha);
+          drag.trMain.pts.push(p3);
+          drag.trMain.norms.push(hit.normal);
+          (drag.trMain.sizes = drag.trMain.sizes || []).push(pen.size);
+          (drag.trMain.alphas = drag.trMain.alphas || []).push(pen.opacity);
+          if (drag.trSym) {
+            drag.trSym.pts.push([-p3[0], p3[1], p3[2]]);
+            drag.trSym.norms.push([-hit.normal[0], hit.normal[1], hit.normal[2]]);
+            (drag.trSym.sizes = drag.trSym.sizes || []).push(pen.size);
+            (drag.trSym.alphas = drag.trSym.alphas || []).push(pen.opacity);
+          }
+        }
+      }
+      st.hoverHit = hit;
+    };
 
     targetEl.addEventListener('pointerdown', e => {
       hideM3dContextMenu();
@@ -1179,6 +1233,7 @@ return base;`,
         if (!hit) return;
         st.brushStroke = window.BtBrush ? window.BtBrush.newStroke() : st.brushStroke;
         st.penSample = window.BtBrush ? window.BtBrush.sampleEvent(e, st.brushStroke) : null;
+        stabScreen(sx, sy); // 1º ponto nasce no ponto real
         const pMode = $('m3d-paint-mode')?.value || st.paintMode || 'strokes';
         const paintSnap = takeSceneSnapshot();
         const isErase = !!(st.invertTool ^ e.shiftKey);
@@ -1189,7 +1244,7 @@ return base;`,
           } else {
             paintUVAt(hit, true);
           }
-          st.drag = { mode: 'paint', cam, w, h, erase: true, pMode, paintSnap };
+          st.drag = { mode: 'paint', cam, w, h, erase: true, pMode, paintSnap, stabRaw: { x: sx, y: sy } };
           m3dRender();
           return;
         }
@@ -1215,7 +1270,7 @@ return base;`,
             st.cloneJob = { src: snap, ox: st.cloneOffset.x, oy: st.cloneOffset.y };
           }
           paintUVAt(hit, false);
-          st.drag = { mode: 'paint', cam, w, h, erase: false, pMode: 'uv', paintSnap };
+          st.drag = { mode: 'paint', cam, w, h, erase: false, pMode: 'uv', paintSnap, stabRaw: { x: sx, y: sy } };
         } else {
           const col = $('m3d-paint-col')?.value || '#111111';
           const sz = Math.max(1, parseFloat($('m3d-paint-size')?.value || '4'));
@@ -1229,7 +1284,7 @@ return base;`,
             trSym = { color: col, size: sz, alpha: op, sizes: [pen0.size], alphas: [pen0.opacity], pts: [[-p3[0], p3[1], p3[2]]], norms: [[-hit.normal[0], hit.normal[1], hit.normal[2]]] };
             st.strokes.push(trSym);
           }
-          st.drag = { mode: 'paint', cam, w, h, erase: false, pMode: 'strokes', trMain, trSym, paintSnap };
+          st.drag = { mode: 'paint', cam, w, h, erase: false, pMode: 'strokes', trMain, trSym, paintSnap, stabRaw: { x: sx, y: sy } };
         }
         m3dRender();
         return;
@@ -1341,33 +1396,11 @@ return base;`,
         m3dRender();
       } else if (st.drag.mode === 'paint') {
         st.penSample = window.BtBrush ? window.BtBrush.sampleEvent(e, st.brushStroke) : null;
-        const hit = pickSurface(sx, sy, st.drag.w, st.drag.h, st.drag.cam, true);
-        if (hit) {
-          if (st.drag.pMode === 'uv') {
-            paintUVAt(hit, st.drag.erase);
-          } else if (st.drag.erase) {
-            const rad = parseFloat($('m3d-rad')?.value || '0.45') * 0.45;
-            st.strokes = st.strokes.filter(tr => !tr.pts.some(p => Math.hypot(p[0] - hit.pt[0], p[1] - hit.pt[1], p[2] - hit.pt[2]) <= rad));
-          } else if (st.drag.trMain) {
-            const p3 = vAdd(hit.pt, vScale(hit.normal, 0.015));
-            const last = st.drag.trMain.pts[st.drag.trMain.pts.length - 1];
-            if (!last || Math.hypot(p3[0] - last[0], p3[1] - last[1], p3[2] - last[2]) > 0.018) {
-              const pen = penMap3d(st.drag.trMain.size, st.drag.trMain.alpha);
-              st.drag.trMain.pts.push(p3);
-              st.drag.trMain.norms.push(hit.normal);
-              (st.drag.trMain.sizes = st.drag.trMain.sizes || []).push(pen.size);
-              (st.drag.trMain.alphas = st.drag.trMain.alphas || []).push(pen.opacity);
-              if (st.drag.trSym) {
-                st.drag.trSym.pts.push([-p3[0], p3[1], p3[2]]);
-                st.drag.trSym.norms.push([-hit.normal[0], hit.normal[1], hit.normal[2]]);
-                (st.drag.trSym.sizes = st.drag.trSym.sizes || []).push(pen.size);
-                (st.drag.trSym.alphas = st.drag.trSym.alphas || []).push(pen.opacity);
-              }
-            }
-          }
-          st.hoverHit = hit;
-          m3dRender();
-        }
+        st.drag.stabRaw = { x: sx, y: sy };
+        const sp = stabScreen(sx, sy);
+        const hit = pickSurface(sp.x, sp.y, st.drag.w, st.drag.h, st.drag.cam, true);
+        if (hit) applyPaintHit(hit, st.drag);
+        m3dRender();
       } else if (st.drag.mode === 'sculpt') {
         const hit = pickSurface(sx, sy, w, h, st.drag.cam, true);
         if (hit) {
@@ -1381,6 +1414,17 @@ return base;`,
 
     const endDrag = (e) => {
       const drag = st.drag;
+      // Compensação do estabilizador: alcança o ponto real ao soltar,
+      // dentro do mesmo snapshot/undo da pintura.
+      if (e && e.type === 'pointerup' && drag && drag.mode === 'paint' && drag.stabRaw &&
+          window.BtBrush && window.BtBrush.finishStabilizer && st.brushStroke) {
+        window.BtBrush.finishStabilizer(st.brushStroke, drag.stabRaw).forEach(q => {
+          applyPaintHit(pickSurface(q.x, q.y, drag.w, drag.h, drag.cam, true), drag);
+        });
+      } else if (window.BtBrush && window.BtBrush.cancelStabilizer) {
+        window.BtBrush.cancelStabilizer(st.brushStroke);
+      }
+      st.stabPreview = null;
       if (drag && drag.strokeMap) pushDeltaStroke(drag.strokeMap);
       if (drag && drag.paintSnap) pushUndoSnapshot(drag.paintSnap);
       st.drag = null;

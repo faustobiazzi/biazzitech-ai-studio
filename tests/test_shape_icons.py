@@ -20,10 +20,10 @@ Cobertura (estática + node, sem navegador):
   nome da forma; onclick/handler inalterados.
 - Node: ribIconOnlyHtml devolve só o SVG (distinto por forma, sem '+'
   e sem o rótulo) — é o que a compacta mostra; ribSplitIconText
-  devolve {icon: <svg>, text: rótulo} — é o que a expandida mostra
-  (ícone em cima, rótulo embaixo).
+  devolve {icon: <svg>, text: rótulo} — o rótulo é o nome do comando
+  (tooltip/foco/Ctrl+K) desde a Fase 0.
 - CSS: o SVG dentro de .rib-ico acompanha o tamanho do ícone da
-  ribbon (20px na expandida, 14px na compacta).
+  ribbon compacta.
 - Manual: seção 15 documenta os ícones e o print 52.
 """
 import json
@@ -157,7 +157,7 @@ class TestCompactIconIsDistinctPerShape(unittest.TestCase):
         self.assertEqual(len(set(icons.values())), 5,
                          "duas formas com o mesmo ícone na compacta")
 
-    def test_expanded_split_returns_svg_icon_and_label(self):
+    def test_split_returns_svg_icon_and_label(self):
         btns = {(func, kind): inner for func, kind, _, inner in _buttons()}
         for kind in SHAPES:
             inner = btns[("m3dLoadPrimitive", kind)]
@@ -165,16 +165,15 @@ class TestCompactIconIsDistinctPerShape(unittest.TestCase):
                 f"ribSplitIconText({json.dumps(inner)})",
                 "function _ribFirstGrapheme", "function _ribIsIconChar",
                 "function ribSplitIconText")
-            self.assertIn("<svg", split["icon"], f"{kind}: expandida sem ícone SVG")
+            self.assertIn("<svg", split["icon"], f"{kind}: sem ícone SVG")
             self.assertEqual(split["text"], SHAPES[kind][0],
-                             f"{kind}: rótulo da expandida errado: {split['text']!r}")
+                             f"{kind}: rótulo errado: {split['text']!r}")
 
 
 class TestShapeIconCss(unittest.TestCase):
     def test_rib_ico_svg_follows_icon_size(self):
         css = _load("ui/studio.css")
-        self.assertIn(".rib-ico svg { width: var(--fs-ico); height: var(--fs-ico); }", css)
-        self.assertIn("body.rib-compact .rib-ico svg { width: var(--fs-ico-sm); height: var(--fs-ico-sm); }", css)
+        self.assertIn(".rib-ico svg { width: var(--fs-ico-sm); height: var(--fs-ico-sm); }", css)
 
 
 class TestManualDocumentsShapeIcons(unittest.TestCase):

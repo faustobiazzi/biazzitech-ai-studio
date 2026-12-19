@@ -306,7 +306,8 @@ class TestSymmetryUi(unittest.TestCase):
         self.assertIn("function symmetryPoints(", js)
         self.assertIn("function drawSymmetryGuides(", js)
         # Pincel/linha/forma/balde passam pela simetria
-        self.assertIn("applySymmetry(x, y, (px, py) => drawStamp", js)
+        self.assertIn("applySymmetry(x, y, (px, py) => {", js)
+        self.assertIn("drawStamp(ctx, px, py, state.tool, state.size, col)", js)
         self.assertIn("symmetryOps(state.sym.mode, state.sym.angle).forEach", js)
 
     def test_manual_has_symmetry_section(self):

@@ -1,39 +1,21 @@
-"""Testes da ribbon v1.10.19: checkbox sempre com texto, hambúrguer de
-overflow, Tela & Visão na expandida, divisão de Edição & Cores e
-Formatação do editor de texto empilhada.
+"""Testes do hambúrguer de overflow da ribbon e checkbox sempre com texto.
 
-Pedido do Fausto (prints da Tela & Visão, Papel & DPI, Sangria &
-Marcações):
-- A ribbon expandida estava "horrível": Papel & DPI + Tela + Sangria &
-  Marcações + Visão + Zoom, tudo espremido numa linha só, com a linha
-  "Sangria [3] mm Marcações" cortada.
-- A compacta só não estava perfeita porque o texto do checkbox de
-  marcação sumia.
-- REGRA NOVA, em todas as ribbons e nos dois modos: checkbox NUNCA
-  perde o texto. Se o espaço não der, os itens que não couberem vão
-  para um menu hambúrguer (☰), inteiros, em vez de serem escondidos,
-  cortados ou compactados sem texto.
-- "Edição & Cores" dividida em dois ribbons por afinidade: Cores
-  (Fundo + Cores) e Transformar (Transformar + Vetor).
-- Formatação do editor de texto, expandida: os ícones empilham em
-  2 linhas (N, I, S em cima, alinhamento embaixo), como no mockup.
+Regra do Fausto (v1.10.19, mantida na Fase 0/v1.13.3): checkbox NUNCA
+perde o texto; se a aba não couber, os grupos que não couberem vão
+inteiros para um menu hambúrguer (☰), em vez de serem escondidos ou
+cortados. "Edição & Cores" dividida em Cores/Transformar. A expandida
+(empilhamentos de Tela & Visão/Formatação, legendas de grupo) saiu na
+Fase 0 — estes testes travam a ausência dela e a presença do ☰.
 
 Cobertura (estática + node, sem navegador):
-- Puro (node): ribOverflowSplit — nada a mover quando cabe; move os
-  grupos do fim até caber; sempre fica pelo menos 1 grupo visível.
-- Puro (node): ribIconOnlyHtml / ribSplitIconText com checkbox — o
-  texto nunca é cortado.
-- Estático: skip universal de checkbox em btApplyRibbonDensity (sem o
-  skip antigo só #doc-rib-view); CSS com checkbox sempre visível na
-  compacta; funções de overflow presentes e chamadas na carga, na troca
-  de aba e na mudança de densidade; CSS do hambúrguer; Tela & Visão
-  empilhada na expandida (Papel+Tela em coluna; a Sangria empilhou em
-  2 linhas no v1.10.19 e voltou para uma linha só no v1.10.20);
-  abas Cores / Transformar com os botões certos e sem a aba antiga;
-  RIB_GROUP_CAPS batendo com os grupos do HTML; Formatação empilhada
-  (classes rib-group-estilo / rib-group-alinhamento + CSS de grade).
-- Manual: seção 15 documenta a regra, o hambúrguer, a divisão e os
-  prints 50/51.
+- Puro (node): ribOverflowSplit; ribIconOnlyHtml/ribSplitIconText com
+  checkbox (texto nunca cortado).
+- Estático: skip universal de checkbox em btApplyRibbonCompact; CSS do
+  hambúrguer e do checkbox visível; overflow chamado na carga, na troca
+  de aba, no auto-ocultar e no resize; Sangria numa linha só; abas
+  Cores/Transformar com os botões certos; sem RIB_GROUP_CAPS nem
+  empilhamento da expandida.
+- Manual: seção 15 documenta a regra, o hambúrguer e a divisão.
 """
 import json
 import os
@@ -129,10 +111,10 @@ class TestCheckboxNeverLosesText(unittest.TestCase):
         self.assertEqual(out["text"], "Marcações")
         self.assertIn("<input", out["inputs"])
 
-    def test_density_skips_every_checkbox_label(self):
+    def test_compact_skips_every_checkbox_label(self):
         js = _load("ui/studio.js")
         # Skip universal: qualquer rótulo com checkbox fica fora da
-        # transformação, em todas as ribbons e nos dois modos.
+        # transformação, em todas as ribbons.
         self.assertIn("el.querySelector('input[type=\"checkbox\"]')", js)
         # O skip antigo, só #doc-rib-view, não pode mais existir.
         self.assertNotIn("el.closest('#doc-rib-view') && el.classList.contains('ed-chk')", js)
@@ -152,7 +134,7 @@ class TestOverflowWiring(unittest.TestCase):
                      "function ribApplyOverflow(", "function ribApplyOverflowAll("):
             self.assertIn(name, js, f"falta {name}")
         self.assertIn("ribApplyOverflowAll()", js)
-        # Na carga (init), na troca de aba e ao mudar a densidade.
+        # Na carga (init), na troca de aba e no auto-ocultar.
         self.assertIn("setTimeout(ribApplyOverflowAll, 50)", js)
         self.assertIn("setTimeout(ribApplyOverflowAll, 30)", js)
         self.assertIn("ribApplyOverflowAll(); window.dispatchEvent", js)
@@ -169,24 +151,22 @@ class TestOverflowWiring(unittest.TestCase):
         self.assertIn(".doc-ribbon-pane { border-bottom: none !important; padding: 6px 10px !important; position: relative; flex-wrap: wrap;", css)
 
 
-class TestExpandedCanvasLayout(unittest.TestCase):
+class TestCanvasLayoutCompactOnly(unittest.TestCase):
     def test_bleed_rows_one_line(self):
         # v1.10.20, refinamento do Fausto: a Sangria empilhava em 2 linhas
         # no v1.10.19 (Sangria em cima, Marcações embaixo) e o print dele
         # mostrava 4 linhas sem sentido — agora os três itens vão numa
-        # linha só, Sangria [3] mm Marcações, nos dois modos e no mobile.
+        # linha só, Sangria [3] mm Marcações, também no mobile.
         html = _load("studio_ui.html")
         self.assertIn('class="ed-bleed-rows"', html)
         css = _load("ui/studio.css")
         self.assertIn("#ed-sec-bleed .ed-bleed-rows { display: flex; flex-direction: row; align-items: center; gap: 6px; padding: 4px 0; flex-wrap: nowrap; white-space: nowrap; }", css)
 
-    def test_paper_tela_group_stacks_in_expanded(self):
+    def test_no_expanded_paper_tela_stacking(self):
         js = _load("ui/studio.js")
-        self.assertIn("rib-group-paper-tela", js)
+        self.assertNotIn("rib-group-paper-tela", js)
         css = _load("ui/studio.css")
-        self.assertIn("body:not(.rib-compact) #ed-rib-canvas .rib-group-paper-tela .rib-group-btns { flex-direction: column;", css)
-        # Grupos não esticam a legenda para o fim (era o espaço vazio da
-        # expandida "horrível").
+        self.assertNotIn("body:not(.rib-compact)", css)
         self.assertIn(".rib-group { display: flex; flex-direction: column; justify-content: flex-start;", css)
 
 
@@ -255,33 +235,31 @@ class TestEditColorsSplit(unittest.TestCase):
                       "Colar (Ctrl+V)", "Transformar (Ctrl+T)", "Vetorizar (.SVG)"):
             self.assertIn(label, transform, f"falta {label!r} na aba Transformar")
 
-    def test_group_caps_match_new_panes(self):
+    def test_no_group_caps_new_panes_still_grouped(self):
         js = _load("ui/studio.js")
-        m = re.search(r"const RIB_GROUP_CAPS = (\{.*?\n\});", js, re.S)
-        assert m, "RIB_GROUP_CAPS não encontrado"
-        caps = json.loads(m.group(1))
-        self.assertNotIn("ed-rib-edit", caps)
-        self.assertEqual(caps["ed-rib-colors"], ["Fundo", "Cores"])
-        self.assertEqual(caps["ed-rib-transform"], ["Transformar", "Vetor"])
+        self.assertNotIn("RIB_GROUP_CAPS", js)
         parser = _PaneParser()
         parser.feed(_load("studio_ui.html"))
         counts = parser.group_counts()
-        self.assertEqual(len(caps["ed-rib-colors"]), counts["ed-rib-colors"])
-        self.assertEqual(len(caps["ed-rib-transform"]), counts["ed-rib-transform"])
+        self.assertGreaterEqual(counts["ed-rib-colors"], 1)
+        self.assertGreaterEqual(counts["ed-rib-transform"], 1)
+        self.assertNotIn("ed-rib-edit", counts)
 
 
-class TestFormatStackedExpanded(unittest.TestCase):
-    def test_style_and_align_groups_are_marked(self):
+class TestNoFormatStackingExpanded(unittest.TestCase):
+    def test_style_and_align_groups_not_marked_anymore(self):
         js = _load("ui/studio.js")
-        self.assertIn("rib-group-estilo", js)
-        self.assertIn("rib-group-alinhamento", js)
-        self.assertIn('[onclick*="docToggleFormat"]', js)
-        self.assertIn('[onclick*="docSetAlign"]', js)
+        self.assertNotIn("rib-group-estilo", js)
+        self.assertNotIn("rib-group-alinhamento", js)
+        # Os comandos continuam no HTML (inventário).
+        html = _load("studio_ui.html")
+        self.assertIn("docToggleFormat('bold')", html)
+        self.assertIn("docSetAlign", html)
 
-    def test_stacked_css_only_in_expanded(self):
+    def test_no_stacked_css(self):
         css = _load("ui/studio.css")
-        self.assertIn("body:not(.rib-compact) #doc-rib-format .rib-group-estilo .rib-group-btns { display: grid; grid-template-columns: repeat(3, auto);", css)
-        self.assertIn("body:not(.rib-compact) #doc-rib-format .rib-group-alinhamento .rib-group-btns { display: grid; grid-template-columns: repeat(2, auto);", css)
+        self.assertNotIn("rib-group-estilo", css)
+        self.assertNotIn("rib-group-alinhamento", css)
 
 
 class TestManualDocumentsLot(unittest.TestCase):

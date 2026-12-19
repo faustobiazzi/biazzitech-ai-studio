@@ -871,8 +871,10 @@ def decode_psd_layers(data):
     Cada camada: {name, visible, opacity 0..1, blend (canvas), is_group,
     collapsed, group_index (índice da pasta ou None), rgba (bytearray
     RGBA no tamanho cheio do canvas, offset aplicado; None p/ pasta)}.
-    Máscara de camada (-2/-3) é aplicada no alfa; clipping/ajuste/smart
-    object usam o raster cacheado e avisam. Texto (TySh) simples ganha
+    Máscara de camada (-2; -3 vetorial vira raster) é preservada
+    editável em layer["mask"] (cinza W*H, branco revela) com
+    mask_enabled; clipping vira clip_to_below. Ajuste/smart object
+    usam o raster cacheado e avisam. Texto (TySh) simples ganha
     text_data editável + psd_text (metadados/fallback); texto complexo
     fica raster com o texto extraído em psd_text p/ recuperação.
     Levanta ValueError se não houver camadas legíveis (quem chama cai
@@ -1029,14 +1031,33 @@ def decode_psd_layers(data):
             "rgba": None,
             "text_data": None,
             "psd_text": None,
+            "mask": None,
+            "mask_enabled": True,
+            "clip_to_below": bool(rec["clipping"]),
+            "adjustment": None,
         }
-        if rec["clipping"]:
-            warn("Camada com clipping mask importada sem o recorte da "
-                 "camada de baixo (raster preservado).")
         keys = set(rec["addl"])
         if keys & _ADJUST_KEYS:
-            warn("Camada de ajuste importada pelo raster cacheado "
-                 "(o ajuste em si não é editável).")
+            # Só importamos editável o que é inequívoco sem chutar o
+            # formato: nvrt (Inverter, sem parâmetros) e post
+            # (Posterizar, uint16 de níveis 2..255). Os demais
+            # (curvas/níveis/matiz/...) seguem pelo raster cacheado,
+            # com aviso — não fingimos fidelidade de formato.
+            adj = None
+            if b"nvrt" in keys:
+                adj = {"type": "invert", "params": {}}
+            elif b"post" in keys and len(rec["addl"][b"post"]) >= 2:
+                lv, = struct.unpack(">H", rec["addl"][b"post"][:2])
+                if 2 <= lv <= 255:
+                    adj = {"type": "posterize", "params": {"levels": lv}}
+            if adj:
+                layer["adjustment"] = adj
+                warn("Camada de ajuste PSD importada editável ("
+                     + adj["type"] + "); raster cacheado descartado "
+                     "para não aplicar duas vezes.")
+            else:
+                warn("Camada de ajuste importada pelo raster cacheado "
+                     "(o ajuste em si não é editável).")
         if b"TySh" in keys:
             # Texto simples nasce editável (textData); o raster cacheado
             # continua no canvas da camada e só é substituído ao editar/
@@ -1084,33 +1105,36 @@ def decode_psd_layers(data):
             elif lw > 0 and lh > 0:
                 warn(f"Camada '{layer['name']}' sem raster legível; "
                      "importada vazia.")
-            # máscara de camada aplicada no alfa (editor não tem máscara
-            # não-destrutiva; aplicar preserva o visual)
+            # Máscara de camada preservada editável (Fase 1.1): cinza
+            # no tamanho cheio, branco revela/preto oculta, default e
+            # inversão do PSD já resolvidos; desativada continua
+            # guardada sem efeito. Não queima mais no alfa.
             mask_plane = planes.get(-2, planes.get(-3))
-            if mask_plane and rec["mask"] and not (rec["mask"]["flags"] & 2):
+            if mask_plane and rec["mask"]:
                 mt, ml, mb, mr = rec["mask"]["rect"]
                 mw, mh = max(0, mr - ml), max(0, mb - mt)
                 invert = bool(rec["mask"]["flags"] & 4)
                 default = rec["mask"]["default"]
                 if invert:
                     default = 255 - default
+                gray = bytearray([default]) * (W * H)
                 for yy in range(H):
                     my = yy - mt
-                    base = yy * W * 4 + 3
+                    if not (0 <= my < mh):
+                        continue
+                    row = yy * W
                     for xx in range(W):
                         mx = xx - ml
-                        if 0 <= mx < mw and 0 <= my < mh \
-                                and my * mw + mx < len(mask_plane):
+                        if 0 <= mx < mw and my * mw + mx < len(mask_plane):
                             mv = mask_plane[my * mw + mx]
-                            if invert:
-                                mv = 255 - mv
-                        else:
-                            mv = default
-                        if mv < 255:
-                            rgba[base + xx * 4] = \
-                                rgba[base + xx * 4] * mv // 255
-                warn("Máscara de camada aplicada no alfa (não destrutiva "
-                     "no PSD; aqui vira transparência da camada).")
+                            gray[row + xx] = 255 - mv if invert else mv
+                layer["mask"] = bytes(gray)
+                layer["mask_enabled"] = not (rec["mask"]["flags"] & 2)
+                if -2 not in planes and -3 in planes:
+                    warn("Máscara vetorial importada como máscara "
+                         "raster editável.")
+                warn("Máscara de camada importada editável "
+                     "(branco revela, preto oculta).")
             layer["rgba"] = rgba
         layers.append(layer)
 

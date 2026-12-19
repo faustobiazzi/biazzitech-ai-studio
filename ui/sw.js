@@ -2,7 +2,7 @@
 // Guarda só a "casca" do painel (HTML, CSS, JS, ícones) para abrir rápido e mostrar um aviso se o servidor
 // estiver desligado. NUNCA guarda respostas da API, conversas, imagens ou dados de login.
 const CACHE = 'bt-studio-v1';
-const SHELL = ['/', '/ui/studio.css', '/ui/studio.js', '/ui/icon-192.png', '/ui/manifest.webmanifest'];
+const SHELL = ['/', '/ui/studio.css', '/ui/studio.js', '/ui/lazy_editors.js', '/ui/icon-192.png', '/ui/manifest.webmanifest'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).catch(() => {}));

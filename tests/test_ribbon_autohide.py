@@ -93,10 +93,13 @@ class TestAutoHideStatic(unittest.TestCase):
         self.assertIn("body.rib-autohide .rib-autohide-handle { display: none; }", mobile)
         self.assertIn("position: static", mobile)
 
-    def test_density_and_release_mechanisms_kept(self):
-        self.assertIn("bt_rib_density", self.js)
-        self.assertIn("ribDensityForRelease(dens, window.btIsReleaseBuild())", self.js)
-        self.assertIn("den.disabled = true", self.js)
+    def test_compact_only_and_release_flag_kept(self):
+        # Fase 0: sem densidade; a chave antiga só é limpa na migração e
+        # a flag de release continua disponível (btIsReleaseBuild).
+        self.assertIn("localStorage.removeItem('bt_rib_density')", self.js)
+        self.assertNotIn("ribDensityForRelease", self.js)
+        self.assertNotIn("rib-density-btn", self.js)
+        self.assertIn("window.btIsReleaseBuild", self.js)
 
 
 class TestModalAboveRibbon(unittest.TestCase):
@@ -179,45 +182,20 @@ class TestModalAboveRibbon(unittest.TestCase):
         self.assertEqual(res.stdout.strip(), "true,false,false,false")
 
 
-class TestWideCanvasTab(unittest.TestCase):
+class TestWideCanvasTabCompactOnly(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.css = load("ui", "studio.css")
+        cls.js = load("ui", "studio.js")
 
-    def test_wide_expanded_only(self):
-        self.assertIn("@media (min-width: 1100px)", self.css)
-        wide = self.css[self.css.index("@media (min-width: 1100px)"):]
-        self.assertIn("body:not(.rib-compact) #ed-rib-canvas", wide)
-        self.assertNotIn("body.rib-compact #ed-rib-canvas", wide)
-
-    def test_groups_distributed_and_zoom_not_pushed_right(self):
-        wide = self.css[self.css.index("@media (min-width: 1100px)"):]
-        self.assertIn("rib-group-paper-tela { flex: 1.5 1 520px; }", wide)
-        self.assertIn("flex-direction: row", wide)
-        self.assertIn("rib-group-zoom { flex: 0.7 1 230px; margin-left: 0; }", wide)
-        self.assertIn("rib-cap { margin-top: auto; }", wide)
-        # Regra base (compacta/estreita) continua existindo.
+    def test_no_wide_expanded_layout_anymore(self):
+        # Fase 0: o layout largo da Tela & Visão expandida saiu junto.
+        self.assertNotIn("body:not(.rib-compact) #ed-rib-canvas", self.css)
+        self.assertNotIn("rib-group-paper-tela", self.css)
+        self.assertNotIn("rib-group-paper-tela", self.js)
+        self.assertNotIn("rib-cap", self.css)
+        # Regra base do zoom continua existindo.
         self.assertIn(".rib-group-zoom { margin-left: auto; }", self.css)
-
-
-class TestAutoHidePure(unittest.TestCase):
-    def test_saved_parsing(self):
-        node = shutil.which("node")
-        if not node:
-            self.skipTest("node não disponível")
-        js = load("ui", "studio.js")
-        start = js.index("function ribAutoHideSaved")
-        fn = js[start:js.index("\n", start)]
-        harness = fn + "\nconsole.log([ribAutoHideSaved('1'),ribAutoHideSaved('0'),ribAutoHideSaved(null),ribAutoHideSaved('true')].join(','));\n"
-        with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".js", delete=False) as tf:
-            tf.write(harness)
-            tmp = tf.name
-        try:
-            res = subprocess.run([node, tmp], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
-        finally:
-            os.unlink(tmp)
-        self.assertEqual(res.returncode, 0, res.stderr)
-        self.assertEqual(res.stdout.strip(), "true,false,false,false")
 
 
 if __name__ == "__main__":

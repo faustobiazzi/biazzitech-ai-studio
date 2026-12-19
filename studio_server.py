@@ -635,6 +635,7 @@ UI_FILES = {"studio.css": "text/css; charset=utf-8", "studio.js": "application/j
             "brush_engine.js": "application/javascript; charset=utf-8",
             "fonts.js": "application/javascript; charset=utf-8",
             "updater.js": "application/javascript; charset=utf-8",
+            "lazy_editors.js": "application/javascript; charset=utf-8",
             "progress.js": "application/javascript; charset=utf-8",
             "icon_pack.js": "application/javascript; charset=utf-8",
             "pixel_editor.js": "application/javascript; charset=utf-8",
@@ -1006,6 +1007,268 @@ def delete_brush(bid: str) -> bool:
     return found
 
 
+# ---------------- Biblioteca de retículas/padrões do usuário (complemento 3.1) ----------------
+# Espelha a biblioteca de pontas (pasta do usuário no servidor +
+# reserva localStorage no cliente), mas separada: padrão é imagem em
+# cores repetida como tile, não máscara de pincel — misturar poluiria
+# a biblioteca de pontas. Sem asset embutido: só o que o usuário sobe.
+PATTERN_ID_RE = BRUSH_ID_RE
+MAX_PATTERN_PNG = 512 * 1024
+MAX_PATTERN_SIDE = 512
+MAX_PATTERNS = 200
+
+
+def get_patterns_dir() -> str:
+    return os.path.join(router.data_dir(), "patterns")
+
+
+def _png_dimensions(data: bytes):
+    """(w, h) do IHDR de um PNG; None se não for PNG íntegro o bastante."""
+    if len(data) < 24 or data[:8] != b"\x89PNG\r\n\x1a\n" or data[12:16] != b"IHDR":
+        return None
+    w, h = struct.unpack(">II", data[16:24])
+    return (w, h) if w > 0 and h > 0 else None
+
+
+def list_patterns() -> list:
+    """Padrões salvos: <id>.png (+ <id>.json com nome). PNG solto vale."""
+    d = get_patterns_dir()
+    out = []
+    if not os.path.isdir(d):
+        return out
+    for fn in sorted(os.listdir(d)):
+        if len(out) >= MAX_PATTERNS:
+            break
+        stem, ext = os.path.splitext(fn)
+        if ext.lower() != ".png" or not PATTERN_ID_RE.fullmatch(stem):
+            continue
+        path = os.path.join(d, fn)
+        try:
+            if os.path.getsize(path) > MAX_PATTERN_PNG:
+                continue
+            with open(path, "rb") as f:
+                png = f.read()
+        except OSError:
+            continue
+        dims = _png_dimensions(png)
+        if not dims or max(dims) > MAX_PATTERN_SIDE:
+            continue
+        meta = {}
+        try:
+            with open(os.path.join(d, stem + ".json"), encoding="utf-8") as f:
+                meta = json.load(f) or {}
+        except Exception:
+            meta = {}
+        out.append({
+            "id": stem,
+            "name": str(meta.get("name") or stem)[:60],
+            "w": dims[0], "h": dims[1],
+            "png": "data:image/png;base64," + base64.b64encode(png).decode("ascii"),
+        })
+    return out
+
+
+def save_pattern(req: dict) -> dict:
+    pid = str(req.get("id") or "").strip()
+    if not PATTERN_ID_RE.fullmatch(pid):
+        raise ValueError("Identificador de padrão inválido.")
+    d = get_patterns_dir()
+    os.makedirs(d, exist_ok=True)
+    png_url = str(req.get("png") or "")
+    if png_url:
+        if not png_url.startswith("data:image/png;base64,"):
+            raise ValueError("O padrão precisa ser um PNG.")
+        try:
+            data = base64.b64decode(png_url.split(",", 1)[1], validate=True)
+        except Exception:
+            raise ValueError("PNG do padrão inválido.")
+        dims = _png_dimensions(data)
+        if len(data) > MAX_PATTERN_PNG or not dims or max(dims) > MAX_PATTERN_SIDE:
+            raise ValueError("Padrão grande demais (máx. 512×512 px e 512 KB; o editor reduz ao importar).")
+        existing = [f for f in os.listdir(d) if f.lower().endswith(".png")]
+        if pid + ".png" not in existing and len(existing) >= MAX_PATTERNS:
+            raise ValueError(f"Biblioteca de padrões cheia (máx. {MAX_PATTERNS}). Exclua algum antes.")
+        with open(os.path.join(d, pid + ".png"), "wb") as f:
+            f.write(data)
+    elif not os.path.isfile(os.path.join(d, pid + ".png")):
+        raise ValueError("Padrão não encontrado.")
+    else:
+        with open(os.path.join(d, pid + ".png"), "rb") as f:
+            dims = _png_dimensions(f.read()) or (0, 0)
+    meta = {"name": str(req.get("name") or pid)[:60]}
+    with open(os.path.join(d, pid + ".json"), "w", encoding="utf-8") as f:
+        json.dump(meta, f, ensure_ascii=False)
+    return {"id": pid, **meta, "w": dims[0], "h": dims[1]}
+
+
+def delete_pattern(pid: str) -> bool:
+    if not PATTERN_ID_RE.fullmatch(pid or ""):
+        return False
+    d = get_patterns_dir()
+    found = False
+    for ext in (".png", ".json"):
+        path = os.path.join(d, pid + ext)
+        if os.path.isfile(path):
+            os.remove(path)
+            found = True
+    return found
+
+
+# ---------------- Objeto inteligente / camada vinculada (Fase 4.3) ----------------
+# Fonte externa de uma camada kind:'linked': imagem da Galeria,
+# arquivo de projeto/obra ou página de .btpic. O endpoint
+# /api/linked-source devolve meta (assinatura p/ detectar mudança +
+# lista de páginas) ou o conteúdo (data_url raster, ou payload da
+# página do .btpic p/ o cliente achatar com o compositor dele —
+# transparência/máscara/ajuste iguais ao palco, sem decodificar PNG
+# no servidor). Segurança: galeria passa por resolve_output_image +
+# dono; projeto só dentro das raízes vinculadas visíveis
+# (lore_universe.linked_source_allowed) e só local/admin, como os
+# demais arquivos do servidor. Tetos duros abaixo; fonte fora deles
+# vira estado quebrado com caminho no editor, nunca some.
+LINKED_SOURCE_MAX_BYTES = 64 * 1024 * 1024
+LINKED_RASTER_MIME = {
+    ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+    ".webp": "image/webp", ".gif": "image/gif", ".bmp": "image/bmp",
+    ".svg": "image/svg+xml", ".avif": "image/avif",
+    ".ico": "image/x-icon",
+}
+LINKED_MERGED_EXTS = (".psd", ".psb", ".ora", ".kra", ".xcf", ".lip",
+                      ".tif", ".tiff", ".tga")
+
+
+def _linked_stamp(paths) -> str:
+    """Assinatura da fonte: mtime_ns:tamanho de cada arquivo envolvido
+    (galeria com .btpic anexo assina os dois). Mudou qualquer um, a
+    assinatura muda e o editor avisa/atualiza."""
+    parts = []
+    for p in paths:
+        try:
+            st = os.stat(p)
+            parts.append(f"{st.st_mtime_ns}:{st.st_size}")
+        except OSError:
+            parts.append("ausente")
+    return ";".join(parts)
+
+
+def _linked_btpic_pages(doc):
+    """[(meta, payload)] das páginas de um .btpic v2 (ou v1 = 1 página)."""
+    if not isinstance(doc, dict):
+        raise ValueError("Arquivo .btpic inválido (não é um objeto).")
+    if isinstance(doc.get("pages"), list) and doc["pages"]:
+        out = []
+        for i, p in enumerate(doc["pages"][:200]):
+            if not isinstance(p, dict) or not isinstance(p.get("layers"), list):
+                raise ValueError(f"Página {i + 1} do .btpic inválida.")
+            out.append(({"id": str(p.get("id") or ""), "index": i,
+                         "title": str(p.get("title") or f"Página {i + 1}")[:120],
+                         "w": int(p.get("w") or 0), "h": int(p.get("h") or 0)},
+                        {"w": p.get("w"), "h": p.get("h"),
+                         "activeLayer": p.get("activeLayer") or 0,
+                         "layers": p["layers"]}))
+        return out
+    if isinstance(doc.get("layers"), list):
+        return [({"id": "", "index": 0, "title": "Página 1",
+                  "w": int(doc.get("w") or 0), "h": int(doc.get("h") or 0)},
+                 {"w": doc.get("w"), "h": doc.get("h"),
+                  "activeLayer": doc.get("activeLayer") or 0,
+                  "layers": doc["layers"]})]
+    raise ValueError("Arquivo .btpic inválido (sem páginas/camadas).")
+
+
+def linked_source_payload(path, page_ref="", meta_only=False,
+                          stamp_paths=None, display_name=""):
+    """Conteúdo/meta de uma fonte vinculada já autorizada e resolvida.
+
+    Levanta FileNotFoundError (fonte movida/apagada) ou ValueError
+    (formato/teto) com mensagem pronta para o estado quebrado."""
+    if not path or not os.path.isfile(path):
+        raise FileNotFoundError("Fonte não encontrada no disco.")
+    size = os.path.getsize(path)
+    if size > LINKED_SOURCE_MAX_BYTES:
+        raise ValueError(
+            f"Fonte grande demais para vincular ({size // 1048576} MB; "
+            f"teto {LINKED_SOURCE_MAX_BYTES // 1048576} MB).")
+    ext = os.path.splitext(path)[1].lower()
+    out = {"ok": True, "name": display_name or os.path.basename(path),
+           "ext": ext, "size": size,
+           "stamp": _linked_stamp(stamp_paths or [path]),
+           "pages": [], "page": None, "srcW": 0, "srcH": 0}
+    if ext == ".btpic":
+        with open(path, "rb") as f:
+            raw = f.read()
+        try:
+            doc = json.loads(raw.decode("utf-8"))
+        except Exception:
+            raise ValueError("Arquivo .btpic ilegível (JSON inválido).")
+        pages = _linked_btpic_pages(doc)
+        out["pages"] = [m for m, _ in pages]
+        chosen = None
+        ref = str(page_ref or "")
+        for meta, payload in pages:
+            if ref and (ref == meta["id"] or ref == str(meta["index"])):
+                chosen = (meta, payload)
+                break
+        if chosen is None:
+            active = doc.get("activePage") if isinstance(doc, dict) else 0
+            idx = active if isinstance(active, int) and \
+                0 <= active < len(pages) else 0
+            chosen = pages[idx]
+        out["page"] = chosen[0]
+        out["srcW"], out["srcH"] = chosen[0]["w"], chosen[0]["h"]
+        out["kind"] = "btpic-page"
+        if not meta_only:
+            out["payload"] = chosen[1]
+        return out
+    if ext in LINKED_RASTER_MIME:
+        out["kind"] = "image"
+        if meta_only:
+            with open(path, "rb") as f:
+                head = f.read(262144)
+            out["srcW"], out["srcH"] = _image_dimensions(head)
+            return out
+        with open(path, "rb") as f:
+            raw = f.read()
+        out["srcW"], out["srcH"] = _image_dimensions(raw)
+        out["data_url"] = (f"data:{LINKED_RASTER_MIME[ext]};base64," +
+                           base64.b64encode(raw).decode("ascii"))
+        return out
+    if ext in LINKED_MERGED_EXTS:
+        # Formatos com composite: a fonte é a imagem mesclada (como a
+        # prévia/abertura já fazem); editar a fonte nesses formatos
+        # continua no programa de origem e a mudança é detectada.
+        out["kind"] = "image"
+        out["merged"] = True
+        if meta_only:
+            return out
+        with open(path, "rb") as f:
+            raw = f.read()
+        png = None
+        if ext in (".psd", ".psb"):
+            w, h, png = _decode_psd_merged_png(raw)
+            out["srcW"], out["srcH"] = w, h
+        elif ext in (".ora", ".kra"):
+            png = thumb_preview.container_merged_png(raw)
+        elif ext == ".xcf":
+            png = thumb_preview.xcf_png(raw)
+        elif ext == ".lip":
+            png = thumb_preview.lip_preview_png(raw)
+        else:  # tif/tga: reamostra com Pillow se houver (variante completa)
+            shrunk = thumb_preview._shrink(raw, (4096, 4096))
+            png = shrunk[0] if shrunk else None
+        if not png:
+            raise ValueError(
+                f"{ext} sem imagem mesclada legível para vincular"
+                + (" (pede o Pillow da variante completa)."
+                   if ext in (".tif", ".tiff", ".tga") else "."))
+        if not out["srcW"]:
+            out["srcW"], out["srcH"] = _image_dimensions(png)
+        out["data_url"] = ("data:image/png;base64," +
+                           base64.b64encode(png).decode("ascii"))
+        return out
+    raise ValueError(f"Formato não vinculável como objeto inteligente: {ext or '(sem extensão)'}")
+
+
 def get_models3d_dir() -> str:
     env_dir = (os.environ.get("BIAZZITECH_MODELS3D") or "").strip()
     if env_dir:
@@ -1307,9 +1570,23 @@ def _psd_layered_btpic(psd_bytes: bytes):
             "collapsed": bool(lyr["collapsed"]),
             "textData": lyr.get("text_data"),
             "psdText": lyr.get("psd_text"),
+            "clipToBelow": bool(lyr.get("clip_to_below")),
+            "maskEnabled": bool(lyr.get("mask_enabled", True)),
+            "mask_data_url": None,
+            "kind": ("adjustment" if lyr.get("adjustment") else None),
+            "adjustment": lyr.get("adjustment"),
             "data_url": "",
         }
-        if not lyr["is_group"] and lyr.get("rgba") is not None:
+        if lyr.get("mask") is not None and not lyr["is_group"]:
+            gray = lyr["mask"]
+            rgba_mask = bytearray(w * h * 4)
+            for i, v in enumerate(gray[:w * h]):
+                rgba_mask[i * 4:i * 4 + 4] = bytes((v, v, v, 255))
+            png = psd_decode.encode_png_rgba(w, h, bytes(rgba_mask))
+            item["mask_data_url"] = ("data:image/png;base64,"
+                                     + base64.b64encode(png).decode("ascii"))
+        if (not lyr["is_group"] and lyr.get("rgba") is not None
+                and not lyr.get("adjustment")):
             png = psd_decode.encode_png_rgba(w, h, bytes(lyr["rgba"]))
             item["data_url"] = ("data:image/png;base64,"
                                 + base64.b64encode(png).decode("ascii"))
@@ -2116,6 +2393,28 @@ class StudioHandler(BaseHTTPRequestHandler):
         self.send_header("X-Frame-Options", "SAMEORIGIN")
         self.send_header("Content-Security-Policy", csp or self.CSP)
 
+    def _send_ui_bytes(self, data, ctype):
+        # Cache coerente com o lazy load: "no-cache" obriga revalidar
+        # (painel sempre atualizado após update), mas o ETag faz a
+        # revalidação custar um 304 sem corpo em vez de rebaixar o
+        # pacote do editor inteiro a cada abertura/reload.
+        etag = 'W/"%d-%s"' % (len(data), hashlib.sha1(data).hexdigest()[:16])
+        if self.headers.get("If-None-Match") == etag:
+            self.send_response(304)
+            self._security_headers()
+            self.send_header("ETag", etag)
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            return
+        self.send_response(200)
+        self._security_headers()
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("ETag", etag)
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        self.wfile.write(data)
+
     def _send_vtuber_page(self, html, csp=None):
         if not self._is_local():
             self._send_json(403, {"ok": False, "error": "Mockup VTuber disponível apenas neste PC (localhost)."})
@@ -2285,13 +2584,7 @@ class StudioHandler(BaseHTTPRequestHandler):
             if data is None:
                 self._send_json(404, {"error": "Modelo 3D nao encontrado"})
                 return
-            self.send_response(200)
-            self._security_headers()
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(data)))
-            self.send_header("Cache-Control", "no-cache")
-            self.end_headers()
-            self.wfile.write(data)
+            self._send_ui_bytes(data, ctype)
             return
 
         if parsed_path.startswith("/ui/") or parsed_path in ROOT_UI_FILES:
@@ -2305,13 +2598,7 @@ class StudioHandler(BaseHTTPRequestHandler):
             if data is None:
                 self._send_json(404, {"error": "Arquivo nao encontrado"})
                 return
-            self.send_response(200)
-            self._security_headers()
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(data)))
-            self.send_header("Cache-Control", "no-cache")
-            self.end_headers()
-            self.wfile.write(data)
+            self._send_ui_bytes(data, ctype)
             return
 
         if parsed_path in ("/api/update/status", "/api/update/progress", "/api/update/backups"):
@@ -2497,6 +2784,69 @@ class StudioHandler(BaseHTTPRequestHandler):
             self._send_json(200, out)
             return
 
+        if parsed_path == "/api/linked-source":
+            # Objeto inteligente (4.3): meta/conteúdo da fonte de uma
+            # camada vinculada. Galeria: nome simples + dono (mesma
+            # regra de /api/images). Projeto: só local/admin (arquivos
+            # do servidor) E dentro das raízes vinculadas visíveis —
+            # caminho gravado num .btpic alheio não lê o disco todo.
+            if not self._guard_any(("chat", "imagens")):
+                return
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            source = (qs.get("source") or [""])[0]
+            ref = (qs.get("ref") or [""])[0]
+            page_ref = (qs.get("page") or [""])[0]
+            meta_only = (qs.get("meta") or ["0"])[0] == "1"
+            try:
+                if source == "gallery":
+                    img_path = resolve_output_image(ref)
+                    if not img_path or not self._can_see_image(ref):
+                        self._send_json(404, {"ok": False, "broken": True,
+                                              "message": "Imagem da Galeria não encontrada (movida/apagada ou de outro usuário)."})
+                        return
+                    bp = sidecar_btpic_path(img_path)
+                    if os.path.isfile(bp):
+                        out = linked_source_payload(
+                            bp, page_ref, meta_only,
+                            stamp_paths=[img_path, bp],
+                            display_name=os.path.basename(img_path))
+                        out["has_btpic"] = True
+                    else:
+                        out = linked_source_payload(img_path, page_ref, meta_only)
+                        out["has_btpic"] = False
+                    self._send_json(200, out)
+                    return
+                if source == "project":
+                    if not self._can_access_server_files():
+                        self._send_json(403, {"ok": False, "broken": True,
+                                              "message": "Fonte de projeto só no PC local ou para administradores logados."})
+                        return
+                    allowed = lore_universe.linked_source_allowed(
+                        self._owner(), self._is_admin(), ref)
+                    if not allowed:
+                        self._send_json(403, {"ok": False, "broken": True,
+                                              "message": "Esse caminho não pertence a nenhuma obra vinculada visível — vincule a pasta à obra ou troque a fonte."})
+                        return
+                    if not os.path.isfile(allowed):
+                        self._send_json(404, {"ok": False, "broken": True,
+                                              "message": "Arquivo da fonte não encontrado (movido/apagado)."})
+                        return
+                    self._send_json(200, linked_source_payload(
+                        allowed, page_ref, meta_only))
+                    return
+                self._send_json(400, {"ok": False,
+                                      "message": "Fonte vinculada desconhecida."})
+            except FileNotFoundError as e:
+                self._send_json(404, {"ok": False, "broken": True,
+                                      "message": str(e)})
+            except ValueError as e:
+                self._send_json(400, {"ok": False, "broken": True,
+                                      "message": str(e)})
+            except OSError as e:
+                self._send_json(500, {"ok": False, "broken": True,
+                                      "message": str(e)})
+            return
+
         if parsed_path == "/api/project/import/preview":
             # pré-visualização de um arquivo que VEM no pacote (para comparar no conflito)
             if not self._guard("chat"):
@@ -2581,6 +2931,12 @@ class StudioHandler(BaseHTTPRequestHandler):
             if not self._guard("imagens"):
                 return
             self._send_json(200, {"ok": True, "dir": get_brushes_dir(), "brushes": list_brushes()})
+            return
+
+        if parsed_path == "/api/patterns":
+            if not self._guard("imagens"):
+                return
+            self._send_json(200, {"ok": True, "dir": get_patterns_dir(), "patterns": list_patterns()})
             return
 
         if parsed_path == "/api/guide3d/models":
@@ -3111,6 +3467,25 @@ class StudioHandler(BaseHTTPRequestHandler):
                 self._send_json(500, {"ok": False, "message": f"Não foi possível gravar a fonte: {e}"})
             return
 
+        if parsed_path in ("/api/patterns/save", "/api/patterns/delete"):
+            if not self._guard("imagens"):
+                return
+            try:
+                req = json.loads(body.decode("utf-8") or "{}")
+            except Exception:
+                req = {}
+            try:
+                if parsed_path.endswith("/save"):
+                    self._send_json(200, {"ok": True, "pattern": save_pattern(req)})
+                else:
+                    ok = delete_pattern(str(req.get("id") or ""))
+                    self._send_json(200 if ok else 404, {"ok": ok, "message": "" if ok else "Padrão não encontrado."})
+            except ValueError as e:
+                self._send_json(400, {"ok": False, "message": str(e)})
+            except OSError as e:
+                self._send_json(500, {"ok": False, "message": f"Não foi possível gravar o padrão: {e}"})
+            return
+
         if parsed_path in ("/api/brushes/save", "/api/brushes/delete"):
             # salvar/apagar ponta mexe nos arquivos do app: só quem pode usar o editor de imagens
             if not self._guard("imagens"):
@@ -3531,6 +3906,10 @@ class StudioHandler(BaseHTTPRequestHandler):
                         "blend": lyr.get("blend") or "source-over",
                         "section_type": lyr.get("section_type"),
                         "rgba": base64.b64decode(lyr.get("rgba_b64") or ""),
+                        "mask": (base64.b64decode(lyr.get("mask_b64"))
+                                 if lyr.get("mask_b64") else None),
+                        "mask_enabled": lyr.get("maskEnabled", True),
+                        "clip_to_below": bool(lyr.get("clipToBelow")),
                     })
                 psd_bytes = psd_export.export_psd(w, h, layers_in, merged_rgba)
                 fname = re.sub(r"[^\w.-]", "_", os.path.splitext(req.get("name") or "pagina")[0]) + ".psd"

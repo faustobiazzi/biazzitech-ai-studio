@@ -138,8 +138,11 @@ class TestSrtWiring(unittest.TestCase):
         self.assertIn("📝 Salvar como SRT", html)
         self.assertIn("docSaveAsSrt()", html)
         self.assertIn("docImportSrt(this)", html)
-        self.assertIn("v1.13.2 (Atual)", html)
-        self.assertIn("/ui/srt_tools.js", html)
+        self.assertIn("v1.13.3 (Atual)", html)
+        # Lazy load: srt_tools entra nos pacotes de texto/vídeo.
+        lazy = (ROOT / "ui/lazy_editors.js").read_text(encoding="utf-8")
+        self.assertIn("/ui/srt_tools.js", lazy)
+        self.assertNotIn('<script src="/ui/srt_tools.js"></script>', html)
         video = (ROOT / "ui/video_studio.js").read_text(encoding="utf-8")
         self.assertIn("Gere o SRT só ao final do trabalho", video)
         self.assertIn("dessincroniza as legendas", video)
@@ -151,7 +154,7 @@ class TestSrtWiring(unittest.TestCase):
         self.assertIn("não foi tocado", doc)
         server = (ROOT / "studio_server.py").read_text(encoding="utf-8")
         self.assertIn("/api/video/transcribe", server)
-        self.assertEqual((ROOT / "VERSION").read_text(encoding="utf-8").strip(), "1.13.2")
+        self.assertEqual((ROOT / "VERSION").read_text(encoding="utf-8").strip(), "1.13.3")
 
 
 class TestTranscribeEndpoint(unittest.TestCase):

@@ -32,7 +32,12 @@ def _pascal_name(name):
 
 
 def export_psd(width, height, layers, merged_rgba):
-    """Gera um arquivo .PSD (v1, 8-bit RGB+Alpha) com todas as camadas."""
+    """Gera um arquivo .PSD (v1, 8-bit RGB+Alpha) com todas as camadas.
+
+    Camada pode trazer mask (cinza w*h, branco revela), mask_enabled e
+    clip/clip_to_below: grava canal -2 + dados de máscara e o byte de
+    clipping, para Photoshop/GIMP/Krita reabrirem editável (Fase 1.1).
+    """
     w = max(1, int(width))
     h = max(1, int(height))
 
@@ -70,19 +75,33 @@ def export_psd(width, height, layers, merged_rgba):
             continue
 
         r_p, g_p, b_p, a_p = _rgba_to_planes(lyr.get("rgba") or b"", w, h)
+        mask = lyr.get("mask")
+        if mask is not None and len(mask) < w * h:
+            mask = bytes(mask).ljust(w * h, b"\xff")
+        chans = [(0, r_p), (1, g_p), (2, b_p), (-1, a_p)]
+        if mask is not None:
+            chans.append((-2, bytes(mask[:w * h])))
         # Rect: top, left, bottom, right
-        layer_records.extend(struct.pack(">iiiiH", 0, 0, h, w, 4))
-        for cid in (0, 1, 2, -1):
+        layer_records.extend(struct.pack(">iiiiH", 0, 0, h, w, len(chans)))
+        for cid, _plane in chans:
             layer_records.extend(struct.pack(">hI", cid, plane_len))
         blend_key = _BLEND_MAP.get(lyr.get("blend") or "source-over", b"norm")
         opacity = max(0, min(255, int(round(float(lyr.get("opacity", 1.0)) * 255))))
+        clipping = 1 if (lyr.get("clip_to_below") or lyr.get("clip")) else 0
         flags = 0 if lyr.get("visible", True) else 2  # bit 1 = hidden
         pname = _pascal_name(lyr.get("name") or "Camada")
-        extra = struct.pack(">II", 0, 0) + pname
-        layer_records.extend(struct.pack(">4s4sBBBB I", b"8BIM", blend_key, opacity, 0, flags, 0, len(extra)))
+        if mask is not None:
+            # Layer mask data: rect cheio, default branco, flags
+            # (bit 1 = desativada), padding.
+            mflags = 0 if lyr.get("mask_enabled", True) else 2
+            mdata = struct.pack(">iiiiBBH", 0, 0, h, w, 255, mflags, 0)
+            extra = struct.pack(">I", len(mdata)) + mdata + struct.pack(">I", 0) + pname
+        else:
+            extra = struct.pack(">II", 0, 0) + pname
+        layer_records.extend(struct.pack(">4s4sBBBB I", b"8BIM", blend_key, opacity, clipping, flags, 0, len(extra)))
         layer_records.extend(extra)
 
-        for plane in (r_p, g_p, b_p, a_p):
+        for _cid, plane in chans:
             channel_data.extend(struct.pack(">H", 0))
             channel_data.extend(plane)
 

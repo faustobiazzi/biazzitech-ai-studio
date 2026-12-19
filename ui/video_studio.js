@@ -548,6 +548,10 @@
     const k1Num = getActiveKfNum(layer, frame);
     if (k1Num == null) return null;
     const kf1 = layer.keyframes[k1Num];
+    if (layer.isVtuber && kf1.vtuber && !window.BtVtuberMask && window.btLoadEditor) {
+      // Lazy load: projeto com camada VTuber baixa a máscara e redesenha.
+      btLoadEditor('vtuber').then(() => renderStage(true)).catch(() => {});
+    }
     if (layer.isVtuber && kf1.vtuber && window.BtVtuberMask) {
       const entries = Object.entries(layer.keyframes)
         .map(([f, kf]) => ({ frame: Number(f), vtuber: kf.vtuber }))
@@ -987,6 +991,25 @@
       ctx.strokeStyle = '#0f1115';
       ctx.lineWidth = 2 * k;
       ctx.beginPath(); ctx.arc(cx, cy, 6 * k, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.restore();
+    }
+
+    // Prévia da corda do estabilizador (ponto real vs desenhado), só no
+    // palco durante o traço — nunca exporta.
+    if (vidState.stabPreview && vidState.drawing && !vidState.exporting) {
+      const pv = vidState.stabPreview;
+      const k2 = stage.width / Math.max(1, stage.getBoundingClientRect().width || stage.width);
+      ctx.save();
+      ctx.setLineDash([3 * k2, 3 * k2]);
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.9)';
+      ctx.lineWidth = 1 * k2;
+      ctx.beginPath(); ctx.moveTo(pv.drawn.x, pv.drawn.y); ctx.lineTo(pv.raw.x, pv.raw.y); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.beginPath(); ctx.arc(pv.drawn.x, pv.drawn.y, 4 * k2, 0, Math.PI * 2); ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(pv.raw.x - 5 * k2, pv.raw.y); ctx.lineTo(pv.raw.x + 5 * k2, pv.raw.y);
+      ctx.moveTo(pv.raw.x, pv.raw.y - 5 * k2); ctx.lineTo(pv.raw.x, pv.raw.y + 5 * k2);
+      ctx.stroke();
       ctx.restore();
     }
 
@@ -5176,6 +5199,24 @@
         y: Math.round(((e.clientY - rect.top) / rect.height) * vidState.h),
       };
     };
+    // Estabilizador (Fase 2.1) em coordenadas do palco: simetria, clone e
+    // rotação do keyframe seguem depois, como antes. Palco pequeno
+    // (<= 320, sprite/pixel art) ignora. scale = px do palco por px de tela.
+    const stabPoint = pt => {
+      if (!window.BtBrush || !window.BtBrush.stabilizePoint || !vidState.brushStroke) return { x: pt.x, y: pt.y };
+      const rect = stage.getBoundingClientRect();
+      const sp = window.BtBrush.stabilizePoint(vidState.brushStroke, pt.x, pt.y, {
+        pixelArt: Math.max(vidState.w, vidState.h) <= 320,
+        scale: vidState.w / Math.max(1, rect.width || vidState.w),
+      });
+      vidState.stabPreview = window.BtBrush.stabilizerPreview(vidState.brushStroke);
+      return { x: sp.x, y: sp.y };
+    };
+    const stabFinish = rawPt => {
+      vidState.stabPreview = null;
+      if (!window.BtBrush || !window.BtBrush.finishStabilizer || !vidState.brushStroke || !rawPt) return [];
+      return window.BtBrush.finishStabilizer(vidState.brushStroke, rawPt);
+    };
     const applyViewRot = () => {
       const wrap = stage.closest('.vid-stage-wrap');
       if (wrap) wrap.style.transform = vidState.viewRot ? `rotate(${vidState.viewRot}deg)` : '';
@@ -5195,7 +5236,10 @@
       }
       vidState.drawing = false;
       vidState.cloneJob = null;
+      if (window.BtBrush && window.BtBrush.cancelStabilizer) window.BtBrush.cancelStabilizer(vidState.brushStroke);
       vidState.brushStroke = null;
+      vidState.stabLast = null;
+      vidState.stabPreview = null;
       vidState.g3dDrag = null;
       vidState.moveStart = null;
       vidState.rotStart = null;
@@ -5419,7 +5463,10 @@
       vidState.artStroke = null;
       vidState.previewData = null;
       vidState.drawing = false;
+      if (window.BtBrush && window.BtBrush.cancelStabilizer) window.BtBrush.cancelStabilizer(vidState.brushStroke);
       vidState.brushStroke = null;
+      vidState.stabLast = null;
+      vidState.stabPreview = null;
       if (window.setStatus) setStatus('🎨 Traço de arte cancelado (nada foi gravado).');
       renderStage();
       return true;
@@ -5655,6 +5702,8 @@
         const lp = toKfLocalPt(kf, pt);
         vidState.brushStroke = window.BtBrush ? window.BtBrush.newStroke() : null;
         const smp = window.BtBrush ? window.BtBrush.sampleEvent(e, vidState.brushStroke) : null;
+        stabPoint(pt); // 1º ponto nasce no ponto real
+        vidState.stabLast = { x: pt.x, y: pt.y };
         const p0 = { x: lp.x, y: lp.y, pointerType: smp && smp.pointerType, pressure: smp && smp.pressure };
         vidState.artStroke = { pts: [p0], start: p0 };
         vidState.previewData = kf.ctx.getImageData(0, 0, vidState.w, vidState.h);
@@ -5691,7 +5740,10 @@
         }
         pushVidUndo(kf);
         vidState.brushStroke = window.BtBrush ? window.BtBrush.newStroke() : null;
-        stampOnKf(kf, pt.x, pt.y, window.BtBrush ? window.BtBrush.sampleEvent(e, vidState.brushStroke) : null);
+        const sp0 = stabPoint(pt);
+        vidState.stabLast = sp0;
+        vidState._stabSample = window.BtBrush ? window.BtBrush.sampleEvent(e, vidState.brushStroke) : null;
+        stampOnKf(kf, sp0.x, sp0.y, vidState._stabSample);
         renderStage();
       }
     });
@@ -5831,7 +5883,7 @@
         const events = window.BtBrush ? window.BtBrush.coalesced(e) : [e];
         for (const ev of events) {
           const p2 = ev === e ? pt : toStagePt(ev);
-          const lp = toKfLocalPt(kf, p2);
+          const lp = toKfLocalPt(kf, ev.shiftKey ? p2 : stabPoint(p2)); // Shift = reto até o real
           const smp = window.BtBrush ? window.BtBrush.sampleEvent(ev, vidState.brushStroke) : null;
           const np = { x: lp.x, y: lp.y, pointerType: smp && smp.pointerType, pressure: smp && smp.pressure };
           if (ev.shiftKey) vidState.artStroke.pts = [vidState.artStroke.start, np];
@@ -5853,18 +5905,21 @@
       } else if (vidState.lastPt) {
         // Eventos coalescidos: cada subponto da caneta entra com a própria pressão.
         const events = window.BtBrush ? window.BtBrush.coalesced(e) : [e];
-        let from = vidState.lastPt;
+        let from = vidState.stabLast || vidState.lastPt;
         for (const ev of events) {
           const p2 = ev === e ? pt : toStagePt(ev);
           const sample = window.BtBrush ? window.BtBrush.sampleEvent(ev, vidState.brushStroke) : null;
-          const steps = Math.max(1, Math.ceil(Math.hypot(p2.x - from.x, p2.y - from.y)));
+          vidState._stabSample = sample;
+          const sp2 = stabPoint(p2);
+          const steps = Math.max(1, Math.ceil(Math.hypot(sp2.x - from.x, sp2.y - from.y)));
           for (let s = 1; s <= steps; s++) {
-            const ix = from.x + ((p2.x - from.x) * s) / steps;
-            const iy = from.y + ((p2.y - from.y) * s) / steps;
+            const ix = from.x + ((sp2.x - from.x) * s) / steps;
+            const iy = from.y + ((sp2.y - from.y) * s) / steps;
             stampOnKf(kf, ix, iy, sample);
           }
-          from = p2;
+          from = sp2;
         }
+        vidState.stabLast = from;
         vidState.lastPt = pt;
         renderStage();
       }
@@ -5875,7 +5930,18 @@
     });
     window.addEventListener('pointerup', () => {
       if (vidState.artStroke) { // soltar grava: o traço já está no keyframe
+        const lA = vidState.layers[vidState.activeLayer];
+        const kfA = lA && lA.keyframes[vidState.curFrame];
+        if (kfA && vidState.lastPt) { // compensação até o ponto real
+          stabFinish(vidState.lastPt).forEach(q => {
+            const lq = toKfLocalPt(kfA, q);
+            const lastQ = vidState.artStroke.pts[vidState.artStroke.pts.length - 1];
+            if (!lastQ || Math.hypot(lq.x - lastQ.x, lq.y - lastQ.y) >= 1) vidState.artStroke.pts.push(lq);
+          });
+          drawVidArtStroke(kfA);
+        } else stabFinish(null);
         vidState.artStroke = null;
+        vidState.stabLast = null;
         vidState.previewData = null;
         vidState.drawing = false;
         vidState.brushStroke = null;
@@ -5897,9 +5963,29 @@
         vidState.selStart = null;
         renderStage();
       }
+      // Compensação do estabilizador no mesmo undo do traço.
+      if (vidState.drawing && vidState.brushStroke && vidState.stabLast && vidState.lastPt &&
+          ['pencil', 'brush', 'eraser', 'spray', 'clone'].includes(vidState.tool)) {
+        const lF = vidState.layers[vidState.activeLayer];
+        const kfF = lF && lF.keyframes[vidState.curFrame];
+        const fin = stabFinish(vidState.lastPt);
+        if (kfF && fin.length) {
+          let fromF = vidState.stabLast;
+          fin.forEach(q => {
+            const steps = Math.max(1, Math.ceil(Math.hypot(q.x - fromF.x, q.y - fromF.y)));
+            for (let si = 1; si <= steps; si++) {
+              stampOnKf(kfF, fromF.x + (q.x - fromF.x) * si / steps, fromF.y + (q.y - fromF.y) * si / steps, vidState._stabSample);
+            }
+            fromF = q;
+          });
+          renderStage();
+        }
+      } else if (vidState.brushStroke) stabFinish(null);
       vidState.drawing = false;
       vidState.cloneJob = null;
       vidState.brushStroke = null;
+      vidState.stabLast = null;
+      vidState.stabPreview = null;
       vidState.g3dDrag = null;
       vidState.moveStart = null;
       vidState.rotStart = null;

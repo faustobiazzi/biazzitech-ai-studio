@@ -1,34 +1,23 @@
-"""Testes da ribbon expandida desativada no release (Fausto, 1.11.0, patch v1.10.21).
+"""Testes da flag de release (BT_RELEASE) após a Fase 0 (v1.13.3).
 
-O modo expandido ainda está muito zoado e não vai para a versão release:
-se release == true, a ribbon fica só na compacta (o compacto, com
-checkbox sempre com texto e hambúrguer, é o mais utilizável por hora).
-Fora do release (dev, do fonte), a expandida continua liberada.
+Histórico: a expandida era desativada no release (v1.10.21) e liberada
+em dev. Na Fase 0 a expandida saiu de vez — release e dev têm a mesma
+ribbon só compacta, sem toggle. A infraestrutura da flag continua
+(servidor injeta window.BT_RELEASE, btIsReleaseBuild lê), porque
+distinguir release de dev segue útil e o .deb/.exe já a alimentam.
 
-Como o Studio sabe se é release (não havia nenhuma flag até aqui):
+Como o Studio sabe se é release:
 - variável de ambiente BIAZZITECH_RELEASE=1 (ganha do frozen, nos dois
-  sentidos — serve para testar o comportamento de release rodando do
-  fonte e para forçar dev num .exe);
-- ou o .exe congelado pelo PyInstaller (sys.frozen == True, o mesmo
-  sinal já usado em auto_update.py, biazzitech_studio.py e
-  file_assoc.py);
-- ou o launcher do .deb (build_deb.py exporta BIAZZITECH_RELEASE=1),
-  porque o .deb roda Python do fonte e não é frozen.
-
-O servidor injeta window.BT_RELEASE no HTML antes de qualquer JS
-rodar (get_ui_html); o JS lê em btIsReleaseBuild, força 'compact' em
-btSetRibbonDensity e desabilita o toggle em btInitCollapsibles.
+  sentidos);
+- ou o .exe congelado pelo PyInstaller (sys.frozen == True);
+- ou o launcher do .deb (build_deb.py exporta BIAZZITECH_RELEASE=1).
 
 Cobertura:
 - Python: is_release_build — matriz da variável de ambiente, frozen
   True/False, env ganhando do frozen; get_ui_html injeta
-  window.BT_RELEASE = true/false antes de </head>.
-- Puro (node): ribDensityForRelease — release força 'compact' mesmo
-  com 'expanded' salvo; fora do release vale o salvo ('expanded' é o
-  padrão).
-- Estático: a trava em btSetRibbonDensity, o toggle desabilitado no
-  release, ribDensityForRelease usado na carga, CSS do botão
-  desabilitado, launcher do .deb e manual documentando.
+  window.BT_RELEASE = true/false antes de </head>; launcher do .deb.
+- Estático: btIsReleaseBuild lê a flag; nenhum mecanismo de densidade/
+  toggle sobrou no JS/CSS; manual documentando a flag.
 """
 import os
 import re
@@ -146,62 +135,21 @@ class TestGetUiHtmlReleaseFlag(unittest.TestCase):
         self.assertIn("export BIAZZITECH_RELEASE=1", src)
 
 
-class TestRibDensityForReleasePure(unittest.TestCase):
-    def _run(self, expr):
-        node = shutil.which("node")
-        if not node:
-            self.skipTest("node não disponível para o smoke test da ribbon")
-        js = _load_js()
-        fn = _extract_fn(js, "function ribDensityForRelease(")
-        harness = "%s\nconsole.log(JSON.stringify(%s));\n" % (fn, expr)
-        with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".js", delete=False) as tf:
-            tf.write(harness)
-            tmp = tf.name
-        try:
-            res = subprocess.run([node, tmp], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
-        finally:
-            os.unlink(tmp)
-        self.assertEqual(res.returncode, 0, res.stderr)
-        return res.stdout.strip().strip('"')
-
-    def test_release_forces_compact(self):
-        self.assertEqual(self._run("ribDensityForRelease('expanded', true)"), "compact")
-        self.assertEqual(self._run("ribDensityForRelease('compact', true)"), "compact")
-        self.assertEqual(self._run("ribDensityForRelease(undefined, true)"), "compact")
-
-    def test_dev_keeps_saved_or_expanded(self):
-        self.assertEqual(self._run("ribDensityForRelease('compact', false)"), "compact")
-        self.assertEqual(self._run("ribDensityForRelease('expanded', false)"), "expanded")
-        self.assertEqual(self._run("ribDensityForRelease(undefined, false)"), "expanded")
-
-
 class TestReleaseRibbonStatic(unittest.TestCase):
     def test_bt_is_release_build_reads_window_flag(self):
         js = _load_js()
         self.assertIn("window.btIsReleaseBuild", js)
         self.assertRegex(js, r"window\.BT_RELEASE\s*===\s*true")
 
-    def test_bt_set_ribbon_density_guards_expanded(self):
+    def test_no_density_mechanism_left(self):
         js = _load_js()
-        fn = _extract_fn(js, "window.btSetRibbonDensity = function")
-        self.assertIn("btIsReleaseBuild()", fn)
-        self.assertIn("'compact'", fn)
-        self.assertIn("mode === 'expanded'", fn)
-
-    def test_init_uses_rib_density_for_release(self):
-        js = _load_js()
-        self.assertIn("ribDensityForRelease(dens, window.btIsReleaseBuild())", js)
-
-    def test_toggle_disabled_in_release(self):
-        js = _load_js()
-        self.assertIn("den.disabled = true", js)
-        self.assertIn("Ribbon expandida desativada nesta versão de release", js)
-        self.assertIn("aria-disabled", js)
-
-    def test_css_disabled_density_button(self):
+        self.assertNotIn("btSetRibbonDensity", js)
+        self.assertNotIn("ribDensityForRelease", js)
+        self.assertNotIn("rib-density-btn", js)
+        # Migração: a preferência antiga é limpa, não lida.
+        self.assertIn("localStorage.removeItem('bt_rib_density')", js)
         css = _load_css()
-        self.assertIn(".rib-density-btn:disabled", css)
-        self.assertIn("cursor: not-allowed", css)
+        self.assertNotIn(".rib-density-btn", css)
 
     def test_manual_documents_release_lock(self):
         manual = _load_manual()

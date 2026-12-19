@@ -1130,6 +1130,9 @@
     selection: null,
     polySelection: null,
     selInverted: false,
+    selMask: null, // seleção raster (Fase 1.3): canvas branco, alfa=força
+    selMaskShared: false, // copy-on-write com snapshot de undo
+    selColorPick: null, // clique armado p/ selecionar por cor
     lassoPts: [],
     freePts: [],
     polyPts: [],
@@ -1138,12 +1141,27 @@
     shapeDrag: null,
     customBrush: null,
     sym: { mode: 'off', cx: null, cy: null, angle: 45, guides: true, dragging: false },
+    rulers: null, // réguas da página ativa (Fase 2.3; syncRulersFromPage)
+    rulerPanelOpen: false, rulerDrag: null, rulerStroke: null,
     undoStack: [],
     redoStack: [],
     sourceName: '',
     galleryFileName: '',
     btmaskSource: null, // .btmask de origem (round-trip editor -> .btmask)
+    editTarget: 'layer', // 'layer' | 'mask' | 'quickmask': onde pincel/borracha pintam (Fases 1.1/1.3)
+    vecSel: null, // ponto vetorial selecionado {layerId, strokeIdx, pointIdx} (Fase 2.2)
+    vecStroke: null, // traço vetorial em curso (prévia; grava ao soltar)
+    vecErase: null, // borracha vetorial em curso (apaga trecho)
+    vecDrag: null, // arraste de ponto vetorial em curso
+    comicDrag: null, // arraste de quadro/balão em curso (Fase 3.1)
+    maskViewLayerId: null, // Alt+clique na miniatura: ver a máscara sozinha no palco
   };
+  // Ações/macros (Fase 4.2): estado do painel declarado cedo porque
+  // os ganchos de gravação (actRecord) vivem em comandos definidos
+  // antes da seção das ações; o resto da fase fica junto do Histórico.
+  const actPanel = { open: false, bound: false, recording: false,
+                     applying: false, store: null, lastBatch: null,
+                     pendingAdjStep: null };
 
   function $(id) { return document.getElementById(id); }
 
@@ -1154,13 +1172,3202 @@
     return { id: Math.random().toString(36).slice(2, 9), name, visible: true, opacity: 1, blend: 'source-over', canvas: c, ctx: c.getContext('2d', { willReadFrequently: true }) };
   }
 
-  function cloneLayersSnapshot() {
+
+  // ---- Máscara de camada + clipping mask (Fase 1.1 do plano) ----
+  // Máscara = canvas em tons de cinza do tamanho da camada: branco
+  // revela, preto oculta, cinza revela parcial (valor = luminância x
+  // alfa, então borracha na máscara oculta como o preto). Clipping:
+  // clipToBelow recorta a camada pelo alfa (já mascarado) da base, a
+  // primeira camada não-recortada abaixo na sequência. Resultado
+  // mascarado/recortado é cacheado com teto (pixels + entradas, LRU)
+  // e só recalcula quando camada/máscara/base mudam; durante o traço
+  // só o retângulo sujo é refeito.
+  const MASK_CACHE_MAX_PX = 40000000;
+  const MASK_CACHE_MAX_ENTRIES = 16;
+  const _maskCacheOrder = [];
+  function maskValue(r, g, b, a) {
+    return Math.round((0.2126 * r + 0.7152 * g + 0.0722 * b) * (a / 255));
+  }
+  function applyMaskToRgba(rgba, maskRgba) {
+    const out = new Uint8ClampedArray(rgba);
+    const n = Math.min(out.length, maskRgba.length);
+    for (let i = 0; i + 3 < n; i += 4) {
+      const v = maskValue(maskRgba[i], maskRgba[i + 1], maskRgba[i + 2], maskRgba[i + 3]);
+      if (v < 255) out[i + 3] = Math.round(out[i + 3] * v / 255);
+    }
+    return out;
+  }
+  function invertMaskRgba(maskRgba) {
+    const out = new Uint8ClampedArray(maskRgba.length);
+    for (let i = 0; i + 3 < maskRgba.length; i += 4) {
+      const v = 255 - maskValue(maskRgba[i], maskRgba[i + 1], maskRgba[i + 2], maskRgba[i + 3]);
+      out[i] = v; out[i + 1] = v; out[i + 2] = v; out[i + 3] = 255;
+    }
+    return out;
+  }
+  // Plano de clipping: para cada índice, o índice da base ou -1.
+  // Pasta (cabeçalho) quebra a sequência; recortada sem base abaixo
+  // vira base da próxima (não some).
+  function clipBasePlan(layers) {
+    const plan = [];
+    let base = -1;
+    (layers || []).forEach((l, i) => {
+      if (!l || l.isGroup) { plan.push(-1); base = -1; return; }
+      if (l.clipToBelow && base >= 0) plan.push(base);
+      else { plan.push(-1); base = i; }
+    });
+    return plan;
+  }
+  // Quais chaves despejar do cache (entradas da mais velha p/ mais nova).
+  function maskCacheEvictions(entries, maxPx, maxEntries, keepKey) {
+    let total = 0;
+    (entries || []).forEach(e => { total += e.px || 0; });
+    const evict = [];
+    for (const e of entries || []) {
+      if (total <= maxPx && (entries.length - evict.length) <= maxEntries) break;
+      if (e.key === keepKey) continue;
+      evict.push(e.key);
+      total -= e.px || 0;
+    }
+    return evict;
+  }
+  function makeMaskCanvas(w, h, fill) {
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, w); c.height = Math.max(1, h);
+    if (fill) {
+      const g = c.getContext('2d');
+      g.fillStyle = fill; g.fillRect(0, 0, c.width, c.height);
+    }
+    return c;
+  }
+  function attachMask(l, canvas, enabled) {
+    l.mask = { canvas, ctx: canvas.getContext('2d', { willReadFrequently: true }),
+               enabled: enabled !== false, ver: (l.mask ? l.mask.ver + 1 : 1) };
+    l._maskedCache = null; l._clippedCache = null; l._dirtyRect = null;
+    return l.mask;
+  }
+  function cloneMaskInto(src, dst) {
+    if (src && src.mask) {
+      const c = makeMaskCanvas(src.mask.canvas.width, src.mask.canvas.height);
+      c.getContext('2d').drawImage(src.mask.canvas, 0, 0);
+      attachMask(dst, c, src.mask.enabled);
+    }
+    if (src && src.clipToBelow) dst.clipToBelow = true;
+  }
+  function touchLayerPixels(l) { if (l) { l._pixVer = (l._pixVer || 0) + 1; l._dirtyRect = null; } }
+  function touchMask(l) { if (l && l.mask) { l.mask.ver++; l._dirtyRect = null; } }
+  function markLayerDirtyRect(l, x, y, r) {
+    if (!l || (!l.mask && !l.clipToBelow)) return;
+    const x0 = Math.max(0, Math.floor(x - r)), y0 = Math.max(0, Math.floor(y - r));
+    const x1 = Math.min(state.w, Math.ceil(x + r + 1)), y1 = Math.min(state.h, Math.ceil(y + r + 1));
+    if (x1 <= x0 || y1 <= y0) return;
+    const d = l._dirtyRect;
+    l._dirtyRect = d ? { x0: Math.min(d.x0, x0), y0: Math.min(d.y0, y0),
+                         x1: Math.max(d.x1, x1), y1: Math.max(d.y1, y1) }
+                     : { x0, y0, x1, y1 };
+  }
+  function registerMaskCache(key, px, layer, slot) {
+    const at = _maskCacheOrder.findIndex(e => e.key === key);
+    if (at >= 0) _maskCacheOrder.splice(at, 1);
+    _maskCacheOrder.push({ key, px, layer, slot });
+    const evict = maskCacheEvictions(_maskCacheOrder, MASK_CACHE_MAX_PX, MASK_CACHE_MAX_ENTRIES, key);
+    evict.forEach(k => {
+      const i = _maskCacheOrder.findIndex(e => e.key === k);
+      if (i < 0) return;
+      const e = _maskCacheOrder.splice(i, 1)[0];
+      if (e.layer) e.layer[e.slot] = null;
+    });
+  }
+  function maskRgbaAt(l, x, y, w, h) {
+    const mc = l.mask.canvas;
+    if (mc.width === l.canvas.width && mc.height === l.canvas.height) {
+      return l.mask.ctx.getImageData(x, y, w, h).data;
+    }
+    const tmp = makeMaskCanvas(l.canvas.width, l.canvas.height, '#ffffff');
+    tmp.getContext('2d').drawImage(mc, 0, 0, tmp.width, tmp.height);
+    return tmp.getContext('2d').getImageData(x, y, w, h).data;
+  }
+  // Canvas da camada com a máscara aplicada (cacheado). Sem máscara
+  // (ou desativada) devolve o próprio canvas, sem custo.
+  function maskedCanvas(l) {
+    if (l && isVectorLayer(l)) ensureVectorRaster(l);
+    if (l && isComicLayer(l)) ensureComicRaster(l);
+    if (l && isLinkedLayer(l)) ensureLinkedRaster(l);
+    if (!l || !l.mask || l.mask.enabled === false) return l ? l.canvas : null;
+    const w = l.canvas.width, h = l.canvas.height;
+    const pixVer = l._pixVer || 0, maskVer = l.mask.ver;
+    const cache = l._maskedCache;
+    if (cache && cache.w === w && cache.h === h &&
+        cache.pixVer === pixVer && cache.maskVer === maskVer) {
+      if (l._dirtyRect) {
+        const d = l._dirtyRect; l._dirtyRect = null;
+        const dw = d.x1 - d.x0, dh = d.y1 - d.y0;
+        if (dw > 0 && dh > 0) {
+          const rgba = l.ctx.getImageData(d.x0, d.y0, dw, dh);
+          rgba.data.set(applyMaskToRgba(rgba.data, maskRgbaAt(l, d.x0, d.y0, dw, dh)));
+          cache.ctx.putImageData(rgba, d.x0, d.y0);
+        }
+      }
+      registerMaskCache('m:' + l.id, w * h, l, '_maskedCache');
+      return cache.canvas;
+    }
+    const canvas = cache && cache.canvas.width === w && cache.canvas.height === h
+      ? cache.canvas : makeMaskCanvas(w, h);
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    ctx.clearRect(0, 0, w, h);
+    ctx.drawImage(l.canvas, 0, 0);
+    const img = ctx.getImageData(0, 0, w, h);
+    img.data.set(applyMaskToRgba(img.data, maskRgbaAt(l, 0, 0, w, h)));
+    ctx.putImageData(img, 0, 0);
+    l._maskedCache = { canvas, ctx, w, h, pixVer, maskVer };
+    l._dirtyRect = null;
+    registerMaskCache('m:' + l.id, w * h, l, '_maskedCache');
+    return canvas;
+  }
+  // Camada recortada pelo alfa da base (cacheado; invalida se qualquer
+  // um dos dois mudar). Blend/opacidade continuam na hora de desenhar.
+  function clippedCanvas(l, base) {
+    const dirtyRects = [l._dirtyRect, base._dirtyRect].filter(Boolean);
+    const src = maskedCanvas(l);
+    const baseSrc = maskedCanvas(base);
+    const w = src.width, h = src.height;
+    const key = [l._pixVer || 0, l.mask ? l.mask.ver : 0, l.mask && l.mask.enabled === false ? 0 : 1,
+                 base.id, base._pixVer || 0, base.mask ? base.mask.ver : 0,
+                 base.mask && base.mask.enabled === false ? 0 : 1, w, h].join(':');
+    const cache = l._clippedCache;
+    const dirty = (state.drawing && (curLayer() === l || curLayer() === base) && dirtyRects.length)
+      ? { x0: Math.min(...dirtyRects.map(d => d.x0)), y0: Math.min(...dirtyRects.map(d => d.y0)),
+          x1: Math.max(...dirtyRects.map(d => d.x1)), y1: Math.max(...dirtyRects.map(d => d.y1)) }
+      : null;
+    if (cache && cache.key === key) {
+      if (dirty) {
+        const dw = dirty.x1 - dirty.x0, dh = dirty.y1 - dirty.y0;
+        if (dw > 0 && dh > 0) {
+          const tmp = makeMaskCanvas(dw, dh);
+          const tg = tmp.getContext('2d');
+          tg.drawImage(src, dirty.x0, dirty.y0, dw, dh, 0, 0, dw, dh);
+          tg.globalCompositeOperation = 'destination-in';
+          tg.drawImage(baseSrc, dirty.x0, dirty.y0, dw, dh, 0, 0, dw, dh);
+          cache.ctx.clearRect(dirty.x0, dirty.y0, dw, dh);
+          cache.ctx.drawImage(tmp, dirty.x0, dirty.y0);
+        }
+        l._dirtyRect = null; base._dirtyRect = null;
+      }
+      registerMaskCache('c:' + l.id, w * h, l, '_clippedCache');
+      return cache.canvas;
+    }
+    const canvas = cache && cache.canvas.width === w && cache.canvas.height === h
+      ? cache.canvas : makeMaskCanvas(w, h);
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    ctx.clearRect(0, 0, w, h);
+    ctx.drawImage(src, 0, 0);
+    ctx.globalCompositeOperation = 'destination-in';
+    ctx.drawImage(baseSrc, 0, 0);
+    ctx.globalCompositeOperation = 'source-over';
+    l._clippedCache = { canvas, ctx, key };
+    registerMaskCache('c:' + l.id, w * h, l, '_clippedCache');
+    return canvas;
+  }
+  function layerCanMask(l) {
+    return !!l && !l.isGroup && !l.isGuide3D && l.kind !== 'bleed-marks';
+  }
+  function editingMask(l) {
+    return state.editTarget === 'mask' && layerCanMask(l) && !!l.mask;
+  }
+  function editTargetCtx(l) {
+    if (quickMaskOn()) return state.selMask.getContext('2d', { willReadFrequently: true });
+    return editingMask(l) ? l.mask.ctx : l.ctx;
+  }
+
+  // ---- Seleção refinável + máscara rápida (Fase 1.3 do plano) ----
+  // A seleção clássica (retângulo/laço + selInverted) continua como
+  // estava. Ao refinar (expandir/contrair/feather/refinar borda),
+  // selecionar por cor ou entrar na máscara rápida, ela vira RASTER:
+  // state.selMask é um canvas do tamanho da página onde branco com
+  // alfa v = selecionado com força v (transparente = fora). Assim
+  // feather é alfa parcial de verdade e os consumidores compõem com
+  // destination-in/out sobre esse alfa (máscara de camada, ajuste,
+  // balde, gradiente, pincel, copiar/cortar, Delete). As operações
+  // morfológicas rodam só no retângulo envolvente (+ folga da
+  // operação), nunca na página inteira, com filtro separável O(n)
+  // por linha/coluna (janela deslizante), sem dependência nova.
+  function selAlphaBbox(a, w, h) {
+    let x0 = w, y0 = h, x1 = -1, y1 = -1;
+    for (let y = 0; y < h; y++) {
+      const row = y * w;
+      for (let x = 0; x < w; x++) {
+        if (a[row + x] > 0) {
+          if (x < x0) x0 = x;
+          if (x > x1) x1 = x;
+          if (y < y0) y0 = y;
+          if (y > y1) y1 = y;
+        }
+      }
+    }
+    if (x1 < 0) return null;
+    return { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 };
+  }
+  function selCropAlpha(a, w, box) {
+    const out = new Uint8ClampedArray(box.w * box.h);
+    for (let y = 0; y < box.h; y++) {
+      const src = (box.y + y) * w + box.x;
+      out.set(a.subarray(src, src + box.w), y * box.w);
+    }
+    return out;
+  }
+  // Extremo (máx=mín conforme maxMode) em janela quadrada de raio r,
+  // separável: passagem horizontal + vertical com deque monotônica.
+  function selSlideExtreme(a, w, h, r, maxMode) {
+    if (r <= 0) return new Uint8ClampedArray(a);
+    const tmp = new Uint8ClampedArray(w * h);
+    const out = new Uint8ClampedArray(w * h);
+    const dq = new Int32Array(Math.max(w, h) + 2 * r + 2);
+    const better = maxMode
+      ? (v, cur) => v >= cur
+      : (v, cur) => v <= cur;
+    for (let y = 0; y < h; y++) {
+      const row = y * w;
+      let head = 0, tail = 0, added = -1;
+      for (let x = 0; x < w; x++) {
+        const hi = Math.min(w - 1, x + r);
+        while (added < hi) {
+          added++;
+          const v = a[row + added];
+          while (tail > head && better(v, a[row + dq[tail - 1]])) tail--;
+          dq[tail++] = added;
+        }
+        while (dq[head] < x - r) head++;
+        tmp[row + x] = a[row + dq[head]];
+      }
+    }
+    for (let x = 0; x < w; x++) {
+      let head = 0, tail = 0, added = -1;
+      for (let y = 0; y < h; y++) {
+        const hi = Math.min(h - 1, y + r);
+        while (added < hi) {
+          added++;
+          const v = tmp[added * w + x];
+          while (tail > head && better(v, tmp[dq[tail - 1] * w + x])) tail--;
+          dq[tail++] = added;
+        }
+        while (dq[head] < y - r) head++;
+        out[y * w + x] = tmp[dq[head] * w + x];
+      }
+    }
+    return out;
+  }
+  // px > 0 expande (dilata), px < 0 contrai (erode). Chebyshev:
+  // cresce igual em todas as direções, inclusive diagonais.
+  function selMorphAlpha(a, w, h, px) {
+    const r = Math.round(Math.abs(Number(px) || 0));
+    if (!r) return new Uint8ClampedArray(a);
+    return selSlideExtreme(a, w, h, r, Number(px) > 0);
+  }
+  function selBoxBlurAlpha(a, w, h, r) {
+    r = Math.round(Number(r) || 0);
+    if (r <= 0) return new Uint8ClampedArray(a);
+    const tmp = new Uint8ClampedArray(w * h);
+    const out = new Uint8ClampedArray(w * h);
+    for (let y = 0; y < h; y++) {
+      const row = y * w;
+      let sum = 0;
+      for (let x = -r; x <= r; x++) sum += a[row + Math.max(0, Math.min(w - 1, x))];
+      for (let x = 0; x < w; x++) {
+        tmp[row + x] = sum / (2 * r + 1);
+        sum -= a[row + Math.max(0, x - r)];
+        sum += a[row + Math.min(w - 1, x + r + 1)];
+      }
+    }
+    for (let x = 0; x < w; x++) {
+      let sum = 0;
+      for (let y = -r; y <= r; y++) sum += tmp[Math.max(0, Math.min(h - 1, y)) * w + x];
+      for (let y = 0; y < h; y++) {
+        out[y * w + x] = sum / (2 * r + 1);
+        sum -= tmp[Math.max(0, y - r) * w + x];
+        sum += tmp[Math.min(h - 1, y + r + 1) * w + x];
+      }
+    }
+    return out;
+  }
+  // Feather: 3 box blurs ≈ gaussiana; raio é a meia-largura da
+  // transição (borda original fica ~50%).
+  function selFeatherAlpha(a, w, h, radius) {
+    const r = Math.max(1, Math.round((Number(radius) || 0) / 2));
+    let cur = selBoxBlurAlpha(a, w, h, r);
+    cur = selBoxBlurAlpha(cur, w, h, r);
+    cur = selBoxBlurAlpha(cur, w, h, r);
+    return cur;
+  }
+  // Refino de borda básico: deslocar (expandir/contrair), suavizar
+  // (blur curto) e contraste (curva S em torno de 50% que aperta a
+  // transição). Sem detecção de cabelo/franja — declarado no plano.
+  function selRefineAlpha(a, w, h, opts) {
+    const o = opts || {};
+    let cur = new Uint8ClampedArray(a);
+    const shift = Math.round(Number(o.shift) || 0);
+    if (shift) cur = selMorphAlpha(cur, w, h, shift);
+    const smooth = Math.round(Number(o.smooth) || 0);
+    if (smooth > 0) {
+      cur = selBoxBlurAlpha(cur, w, h, Math.max(1, Math.round(smooth / 2)));
+      cur = selBoxBlurAlpha(cur, w, h, Math.max(1, Math.round(smooth / 2)));
+    }
+    const contrast = Math.max(0, Math.min(100, Number(o.contrast) || 0));
+    if (contrast > 0) {
+      const f = 1 + contrast / 50;
+      for (let i = 0; i < cur.length; i++) {
+        cur[i] = Math.max(0, Math.min(255, Math.round(((cur[i] / 255 - 0.5) * f + 0.5) * 255)));
+      }
+    }
+    return cur;
+  }
+  function selInvertAlpha(a) {
+    const out = new Uint8ClampedArray(a.length);
+    for (let i = 0; i < a.length; i++) out[i] = 255 - a[i];
+    return out;
+  }
+  function selCombineAlpha(a, b, mode) {
+    const out = new Uint8ClampedArray(a.length);
+    for (let i = 0; i < a.length; i++) {
+      if (mode === 'add') out[i] = Math.max(a[i], b[i]);
+      else if (mode === 'subtract') out[i] = Math.min(a[i], 255 - b[i]);
+      else if (mode === 'intersect') out[i] = Math.min(a[i], b[i]);
+      else out[i] = b[i];
+    }
+    return out;
+  }
+  // Selecionar por cor: distância Manhattan RGBA <= threshold (mesma
+  // régua do balde: tolerância da UI x3). Contíguo = só a região
+  // ligada à semente (4-vizinhos); solto = toda a imagem. seedColor
+  // opcional [r,g,b,a] dispensa o ponto (cor atual, modo solto).
+  function selColorAlpha(rgba, w, h, sx, sy, threshold, contiguous, seedColor) {
+    const out = new Uint8ClampedArray(w * h);
+    let sr, sg, sb, sa;
+    if (seedColor) {
+      sr = seedColor[0]; sg = seedColor[1]; sb = seedColor[2];
+      sa = seedColor.length > 3 ? seedColor[3] : 255;
+    } else {
+      if (sx < 0 || sy < 0 || sx >= w || sy >= h) return out;
+      const i0 = (sy * w + sx) * 4;
+      sr = rgba[i0]; sg = rgba[i0 + 1]; sb = rgba[i0 + 2]; sa = rgba[i0 + 3];
+    }
+    const tol = Math.max(0, Number(threshold) || 0);
+    const match = p => {
+      const i = p * 4;
+      return Math.abs(rgba[i] - sr) + Math.abs(rgba[i + 1] - sg) +
+        Math.abs(rgba[i + 2] - sb) + Math.abs(rgba[i + 3] - sa) <= tol;
+    };
+    if (!contiguous || seedColor) {
+      for (let p = 0; p < w * h; p++) if (match(p)) out[p] = 255;
+      return out;
+    }
+    const stack = [sy * w + sx];
+    while (stack.length) {
+      const p = stack.pop();
+      if (out[p] || !match(p)) continue;
+      out[p] = 255;
+      const x = p % w, y = (p / w) | 0;
+      if (x > 0) stack.push(p - 1);
+      if (x + 1 < w) stack.push(p + 1);
+      if (y > 0) stack.push(p - w);
+      if (y + 1 < h) stack.push(p + w);
+    }
+    return out;
+  }
+  // Plano alfa a partir de canvas em tons de cinza (máscara rápida /
+  // selMask): valor = luminância x alfa, igual à máscara de camada.
+  function selAlphaFromMaskRgba(rgba) {
+    const out = new Uint8ClampedArray(rgba.length / 4);
+    for (let i = 0, p = 0; i + 3 < rgba.length; i += 4, p++) {
+      out[p] = maskValue(rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]);
+    }
+    return out;
+  }
+  // Véu vermelho da máscara rápida: vermelho onde NÃO selecionado,
+  // proporcional (seleção parcial = vermelho parcial).
+  function selQuickOverlayRgba(a) {
+    const out = new Uint8ClampedArray(a.length * 4);
+    for (let p = 0; p < a.length; p++) {
+      const i = p * 4;
+      out[i] = 255;
+      out[i + 3] = Math.round((255 - a[p]) * 0.55);
+    }
+    return out;
+  }
+  // Contorno (marching ants simplificado): pixel selecionado (>=50%)
+  // com vizinho fora, ou na borda da página.
+  function selEdgeAlpha(a, w, h) {
+    const out = new Uint8ClampedArray(w * h);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const p = y * w + x;
+        if (a[p] < 128) continue;
+        if (x === 0 || y === 0 || x === w - 1 || y === h - 1 ||
+            a[p - 1] < 128 || a[p + 1] < 128 || a[p - w] < 128 || a[p + w] < 128) {
+          out[p] = 255;
+        }
+      }
+    }
+    return out;
+  }
+
+  function hasSelection() {
+    return !!state.selMask || !!state.selection ||
+      !!(state.polySelection && state.polySelection.length >= 3);
+  }
+  function quickMaskOn() {
+    return state.editTarget === 'quickmask' && !!state.selMask;
+  }
+  function clearSelectionState() {
+    state.selection = null;
+    state.polySelection = null;
+    state.selInverted = false;
+    state.selMask = null;
+    state.selMaskShared = false;
+    state._selPlaneCache = null;
+    state._selOverlayCache = null;
+    if (state.editTarget === 'quickmask') state.editTarget = 'layer';
+  }
+  function setSelMaskCanvas(canvas) {
+    state.selMask = canvas;
+    state.selMaskShared = false;
+    state.selection = null;
+    state.polySelection = null;
+    state.selInverted = false;
+    state._selPlaneCache = null;
+    state._selOverlayCache = null;
+    state._selVer = (state._selVer || 0) + 1;
+  }
+  function touchSelMask() {
+    state._selPlaneCache = null;
+    state._selOverlayCache = null;
+    state._selVer = (state._selVer || 0) + 1;
+  }
+  // Copy-on-write: snapshot de undo guarda a referência do canvas da
+  // seleção (sem copiar a página a cada pushUndo); a primeira pintura
+  // depois do snapshot clona antes de mexer.
+  function ensureSelMaskWritable() {
+    if (!state.selMask || !state.selMaskShared) return;
+    const c = makeMaskCanvas(state.selMask.width, state.selMask.height);
+    c.getContext('2d').drawImage(state.selMask, 0, 0);
+    state.selMask = c;
+    state.selMaskShared = false;
+    touchSelMask();
+  }
+  // Canvas alfa da seleção atual (branco, alfa = força). Raster:
+  // devolve o próprio (só leitura). Retângulo/laço: rasteriza.
+  function selectionAlphaCanvas() {
+    if (state.selMask) return state.selMask;
+    if (!state.selection && !(state.polySelection && state.polySelection.length >= 3)) return null;
+    const c = makeMaskCanvas(state.w, state.h);
+    const g = c.getContext('2d');
+    g.fillStyle = '#ffffff';
+    g.beginPath();
+    if (state.polySelection && state.polySelection.length >= 3) {
+      state.polySelection.forEach((p, k) => {
+        if (k === 0) g.moveTo(p.x, p.y); else g.lineTo(p.x, p.y);
+      });
+      g.closePath();
+    } else {
+      g.rect(state.selection.x, state.selection.y, state.selection.w, state.selection.h);
+    }
+    g.fill();
+    if (state.selInverted) {
+      const inv = makeMaskCanvas(state.w, state.h, '#ffffff');
+      const ig = inv.getContext('2d');
+      ig.globalCompositeOperation = 'destination-out';
+      ig.drawImage(c, 0, 0);
+      return inv;
+    }
+    return c;
+  }
+  function selectionAlphaPlane() {
+    const c = selectionAlphaCanvas();
+    if (!c) return null;
+    if (state.selMask && state._selPlaneCache &&
+        state._selPlaneCache.ver === state._selVer) {
+      return state._selPlaneCache.plane;
+    }
+    const rgba = c.getContext('2d', { willReadFrequently: true })
+      .getImageData(0, 0, state.w, state.h).data;
+    const plane = selAlphaFromMaskRgba(rgba);
+    if (state.selMask) state._selPlaneCache = { ver: state._selVer, plane };
+    return plane;
+  }
+  function alphaPlaneToCanvas(plane, w, h) {
+    const c = makeMaskCanvas(w, h);
+    const g = c.getContext('2d');
+    const img = g.createImageData(w, h);
+    for (let p = 0; p < plane.length; p++) {
+      const i = p * 4;
+      img.data[i] = 255; img.data[i + 1] = 255; img.data[i + 2] = 255;
+      img.data[i + 3] = plane[p];
+    }
+    g.putImageData(img, 0, 0);
+    return c;
+  }
+  // Converte retângulo/laço em raster (sem pushUndo: quem chama já
+  // registrou, ou a conversão é neutra como entrar na máscara rápida).
+  function rasterizeSelection() {
+    if (state.selMask) return true;
+    const c = selectionAlphaCanvas();
+    if (!c) return false;
+    setSelMaskCanvas(c);
+    return true;
+  }
+  // Operação refinável sobre o bbox (+folga): lê o plano, recorta,
+  // aplica a função pura no recorte e grava de volta só o recorte.
+  function applySelPlaneOp(pad, fn, doneMsg) {
+    if (!hasSelection()) {
+      if (window.setStatus) setStatus('🎯 Faça uma seleção primeiro (⬚, 🧲 Laço, cor ou máscara rápida Q).');
+      return false;
+    }
+    pushUndo();
+    rasterizeSelection();
+    const plane = selectionAlphaPlane();
+    const bb = selAlphaBbox(plane, state.w, state.h);
+    if (!bb) {
+      clearSelectionState();
+      renderAll();
+      if (window.setStatus) setStatus('🎯 Seleção vazia — nada selecionado.');
+      return false;
+    }
+    const box = {
+      x: Math.max(0, bb.x - pad), y: Math.max(0, bb.y - pad),
+      w: 0, h: 0,
+    };
+    box.w = Math.min(state.w, bb.x + bb.w + pad) - box.x;
+    box.h = Math.min(state.h, bb.y + bb.h + pad) - box.y;
+    const crop = selCropAlpha(plane, state.w, box);
+    const outCrop = fn(crop, box.w, box.h);
+    ensureSelMaskWritable();
+    const g = state.selMask.getContext('2d', { willReadFrequently: true });
+    const img = g.createImageData(box.w, box.h);
+    for (let p = 0; p < outCrop.length; p++) {
+      const i = p * 4;
+      img.data[i] = 255; img.data[i + 1] = 255; img.data[i + 2] = 255;
+      img.data[i + 3] = outCrop[p];
+    }
+    g.clearRect(box.x, box.y, box.w, box.h);
+    g.putImageData(img, box.x, box.y);
+    touchSelMask();
+    if (!selAlphaBbox(selectionAlphaPlane(), state.w, state.h)) {
+      clearSelectionState();
+      renderAll();
+      if (window.setStatus) setStatus('🎯 A seleção sumiu com essa operação (contraiu demais?).');
+      return true;
+    }
+    renderAll();
+    if (doneMsg && window.setStatus) setStatus(doneMsg);
+    return true;
+  }
+  window.edExpandSelection = function (px) {
+    const n = Math.max(1, Math.min(500, Math.round(Number(px) || 1)));
+    if (applySelPlaneOp(n, (a, w, h) => selMorphAlpha(a, w, h, n),
+      '🎯 Seleção expandida em ' + n + 'px.')) {
+      actRecord('expand_selection', { px: n }); // ações/macros (4.2)
+    }
+  };
+  window.edContractSelection = function (px) {
+    const n = Math.max(1, Math.min(500, Math.round(Number(px) || 1)));
+    if (applySelPlaneOp(0, (a, w, h) => selMorphAlpha(a, w, h, -n),
+      '🎯 Seleção contraída em ' + n + 'px.')) {
+      actRecord('contract_selection', { px: n });
+    }
+  };
+  window.edFeatherSelection = function (radius) {
+    const n = Math.max(1, Math.min(500, Math.round(Number(radius) || 1)));
+    if (applySelPlaneOp(Math.ceil(n * 1.6), (a, w, h) => selFeatherAlpha(a, w, h, n),
+      '🎯 Borda suavizada (feather ' + n + 'px): preencher/mascarar agora entra em degradê.')) {
+      actRecord('feather_selection', { px: n });
+    }
+  };
+  window.edRefineSelectionEdge = function (smooth, contrast, shift) {
+    const sm = Math.max(0, Math.min(100, Math.round(Number(smooth) || 0)));
+    const ct = Math.max(0, Math.min(100, Math.round(Number(contrast) || 0)));
+    const sh = Math.max(-500, Math.min(500, Math.round(Number(shift) || 0)));
+    const pad = Math.abs(sh) + Math.ceil(sm * 1.6);
+    applySelPlaneOp(pad,
+      (a, w, h) => selRefineAlpha(a, w, h, { smooth: sm, contrast: ct, shift: sh }),
+      '🎯 Borda refinada (suavizar ' + sm + ', contraste ' + ct + ', deslocar ' + sh + 'px).');
+  };
+  window.edClearSelection = function () {
+    if (!hasSelection()) return;
+    pushUndo();
+    clearSelectionState();
+    renderAll();
+    actRecord('clear_selection', {});
+    if (window.setStatus) setStatus('🎯 Seleção limpa (Ctrl+Z desfaz).');
+  };
+  // Selecionar por cor a partir de um ponto (clique armado no painel)
+  // ou da cor atual (seedColor). mode: replace/add/subtract/intersect.
+  function selectByColorAt(sx, sy, opts) {
+    const o = opts || {};
+    const l = curLayer();
+    let src = null;
+    if (l && !l.isGroup && !l.isGuide3D && !isAdjustmentLayer(l)) {
+      src = maskedCanvas(l);
+    } else {
+      src = composeLayersToCanvas(state.layers, state.w, state.h, { tag: 'selcolor' });
+    }
+    if (!src) return false;
+    const rgba = src.getContext('2d', { willReadFrequently: true })
+      .getImageData(0, 0, state.w, state.h).data;
+    const tol = o.tol != null ? Number(o.tol) : (Number(state.tol) || 24);
+    const fresh = selColorAlpha(rgba, state.w, state.h, sx, sy,
+      tol * 3, !!o.contiguous, o.seedColor || null);
+    if (!selAlphaBbox(fresh, state.w, state.h)) {
+      if (window.setStatus) setStatus('🎯 Nenhum pixel com essa cor dentro da tolerância ' + tol + '.');
+      return false;
+    }
+    pushUndo();
+    let plane = fresh;
+    const mode = o.mode || 'replace';
+    if (mode !== 'replace' && hasSelection()) {
+      plane = selCombineAlpha(selectionAlphaPlane(), fresh, mode);
+    }
+    setSelMaskCanvas(alphaPlaneToCanvas(plane, state.w, state.h));
+    renderAll();
+    if (window.setStatus) {
+      setStatus('🎯 Seleção por cor (' + (o.contiguous && !o.seedColor ? 'região contígua' : 'imagem toda') +
+        ', tolerância ' + tol + (mode !== 'replace' ? ', ' + mode : '') +
+        '). Refine com expandir/feather ou Q (máscara rápida).');
+    }
+    return true;
+  }
+  window.edSelectByCurrentColor = function (tol, mode) {
+    const hex = ($('ed-color') && $('ed-color').value) || '#000000';
+    const rgb = hexToRgba(hex);
+    selectByColorAt(0, 0, { tol, mode, contiguous: false, seedColor: rgb });
+  };
+  window.edArmSelectByColor = function (tol, contiguous, mode) {
+    state.selColorPick = { tol, contiguous: !!contiguous, mode: mode || 'replace' };
+    if (window.setStatus) {
+      setStatus('🎯 Clique na imagem na cor que quer selecionar (' +
+        (contiguous ? 'só a região ligada ao clique' : 'todas as ocorrências da cor') +
+        ', tolerância ' + tol + '). Esc cancela.');
+    }
+  };
+  // Máscara rápida (Q): a seleção vira véu vermelho editável —
+  // vermelho = fora da seleção. Pincel BRANCO inclui (apaga o
+  // vermelho), pincel PRETO ou borracha exclui (pinta vermelho),
+  // com simetria e pressão iguais ao resto. Sair volta a ser seleção
+  // (o mesmo canvas, round-trip exato).
+  window.edToggleQuickMask = function (on) {
+    const want = on != null ? !!on : !quickMaskOn();
+    if (want === quickMaskOn()) return;
+    if (want) {
+      if (!hasSelection()) {
+        setSelMaskCanvas(makeMaskCanvas(state.w, state.h));
+      } else {
+        rasterizeSelection();
+      }
+      state.editTarget = 'quickmask';
+      state.maskViewLayerId = null;
+      if (!['pencil', 'brush', 'eraser', 'spray', 'eyedropper', 'pan'].includes(state.tool)) {
+        window['edSetTool']('brush'); // indireto: não quebrar fatia estática de test_symmetry
+      }
+      renderAll();
+      if (window.setStatus) {
+        setStatus('🔴 Máscara rápida: vermelho = FORA da seleção. Pinte de BRANCO para incluir, PRETO ou borracha para excluir (simetria/pressão valem). Q ou o botão de novo volta a ser seleção.');
+      }
+    } else {
+      state.editTarget = 'layer';
+      if (state.selMask && !selAlphaBbox(selectionAlphaPlane(), state.w, state.h)) {
+        clearSelectionState();
+        renderAll();
+        if (window.setStatus) setStatus('🔴 Máscara rápida vazia: nada ficou selecionado.');
+        return;
+      }
+      renderAll();
+      if (window.setStatus) setStatus('🎯 Máscara rápida virou seleção (contorno ciano). Ctrl+Z desfaz a pintura.');
+    }
+  };
+  // Painel sob demanda de refino (sem toolbar nova): expandir/
+  // contrair, feather, refinar borda, por cor, máscara rápida,
+  // inverter/limpar. Avançado (refino/cor) recolhido por padrão.
+  window.edOpenSelectionRefine = function () {
+    const old = $('ed-sel-refine-modal');
+    if (old) { old.remove(); return; }
+    const ov = document.createElement('div');
+    ov.id = 'ed-sel-refine-modal';
+    ov.className = 'overlay';
+    ov.style.display = 'flex';
+    const box = document.createElement('div');
+    box.className = 'modal-box';
+    box.setAttribute('role', 'dialog');
+    box.setAttribute('aria-modal', 'true');
+    box.setAttribute('aria-label', 'Refinar seleção');
+    box.style.cssText = 'min-width:300px;max-width:min(94vw,460px);max-height:92vh;overflow:auto';
+    const has = hasSelection();
+    const num = (id, val, min, max, label) =>
+      '<label style="display:flex;gap:6px;align-items:center;font-size:12px">' + label +
+      ' <input id="' + id + '" type="number" value="' + val + '" min="' + min +
+      '" max="' + max + '" style="width:64px"></label>';
+    box.innerHTML =
+      '<h3 style="margin:0 0 4px">🎯 Refinar seleção</h3>' +
+      '<p style="margin:0 0 10px;font-size:12px;opacity:.85">' +
+      (has ? 'A seleção atual vira raster editável: expandir/contrair, feather (borda em degradê) e refino valem para máscara de camada/ajuste, balde, gradiente e pincel.'
+           : 'Sem seleção ainda: selecione por cor abaixo, ou feche e use ⬚/🧲, ou Q para pintar a seleção como máscara rápida.') +
+      '</p>' +
+      '<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px">' +
+      num('ed-sel-px', 4, 1, 500, 'Pixels') +
+      '<button type="button" class="mini-btn" id="ed-sel-expand">⤢ Expandir</button>' +
+      '<button type="button" class="mini-btn" id="ed-sel-contract">⤡ Contrair</button>' +
+      '</div>' +
+      '<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px">' +
+      num('ed-sel-feather', 4, 1, 500, 'Feather (raio)') +
+      '<button type="button" class="mini-btn" id="ed-sel-feather-btn">🌫 Suavizar borda</button>' +
+      '</div>' +
+      '<details style="margin-bottom:8px"><summary style="cursor:pointer;font-size:13px">Refinar borda (avançado)</summary>' +
+      '<div style="display:flex;flex-direction:column;gap:6px;margin-top:8px">' +
+      num('ed-sel-smooth', 4, 0, 100, 'Suavizar') +
+      num('ed-sel-contrast', 25, 0, 100, 'Contraste') +
+      num('ed-sel-shift', 0, -500, 500, 'Deslocar (+expande/−contrai)') +
+      '<button type="button" class="mini-btn" id="ed-sel-refine-btn">✨ Aplicar refino</button>' +
+      '</div></details>' +
+      '<details style="margin-bottom:8px"><summary style="cursor:pointer;font-size:13px">Selecionar por cor</summary>' +
+      '<div style="display:flex;flex-direction:column;gap:6px;margin-top:8px">' +
+      num('ed-sel-tol', Number(state.tol) || 24, 0, 255, 'Tolerância') +
+      '<label style="font-size:12px;display:flex;gap:6px;align-items:center"><input type="checkbox" id="ed-sel-contig" checked> Só região contígua ao clique</label>' +
+      '<label style="font-size:12px;display:flex;gap:6px;align-items:center">Combinar ' +
+      '<select id="ed-sel-mode"><option value="replace">substituir</option>' +
+      '<option value="add">somar</option><option value="subtract">subtrair</option>' +
+      '<option value="intersect">interseção</option></select></label>' +
+      '<div style="display:flex;flex-wrap:wrap;gap:8px">' +
+      '<button type="button" class="mini-btn" id="ed-sel-pick">🎯 Clicar na cor…</button>' +
+      '<button type="button" class="mini-btn" id="ed-sel-current">🎨 Cor atual</button>' +
+      '</div></div></details>' +
+      '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px">' +
+      '<button type="button" class="mini-btn" id="ed-sel-quick">' +
+      (quickMaskOn() ? '🎯 Voltar a seleção (Q)' : '🔴 Máscara rápida (Q)') + '</button>' +
+      '<button type="button" class="mini-btn" id="ed-sel-invert">⇄ Inverter</button>' +
+      '<button type="button" class="mini-btn" id="ed-sel-clear">✕ Limpar seleção</button>' +
+      '<button type="button" class="mini-btn" id="ed-sel-close">Fechar</button>' +
+      '</div>';
+    ov.appendChild(box);
+    document.body.appendChild(ov);
+    const val = id => Number(box.querySelector('#' + id).value) || 0;
+    box.querySelector('#ed-sel-expand').onclick = () => window.edExpandSelection(val('ed-sel-px'));
+    box.querySelector('#ed-sel-contract').onclick = () => window.edContractSelection(val('ed-sel-px'));
+    box.querySelector('#ed-sel-feather-btn').onclick = () => window.edFeatherSelection(val('ed-sel-feather'));
+    box.querySelector('#ed-sel-refine-btn').onclick = () =>
+      window.edRefineSelectionEdge(val('ed-sel-smooth'), val('ed-sel-contrast'), val('ed-sel-shift'));
+    box.querySelector('#ed-sel-pick').onclick = () => {
+      ov.remove();
+      window.edArmSelectByColor(val('ed-sel-tol'),
+        box.querySelector('#ed-sel-contig').checked,
+        box.querySelector('#ed-sel-mode').value);
+    };
+    box.querySelector('#ed-sel-current').onclick = () =>
+      window.edSelectByCurrentColor(val('ed-sel-tol'), box.querySelector('#ed-sel-mode').value);
+    box.querySelector('#ed-sel-quick').onclick = () => { ov.remove(); window.edToggleQuickMask(); };
+    box.querySelector('#ed-sel-invert').onclick = () => window.edInvertSelection();
+    box.querySelector('#ed-sel-clear').onclick = () => window.edClearSelection();
+    box.querySelector('#ed-sel-close').onclick = () => ov.remove();
+    ov.addEventListener('pointerdown', ev => { if (ev.target === ov) ov.remove(); });
+    ov.addEventListener('keydown', ev => {
+      if (ev.key === 'Escape') { ev.preventDefault(); ov.remove(); }
+    });
+    const first = box.querySelector('#ed-sel-expand');
+    if (first) first.focus();
+  };
+  // Véu/contorno da seleção raster, cacheado por versão (1 canvas).
+  function selectionOverlayCanvas() {
+    if (!state.selMask) return null;
+    const kind = quickMaskOn() ? 'quick' : 'edge';
+    const cache = state._selOverlayCache;
+    if (cache && cache.ver === state._selVer && cache.kind === kind) return cache.canvas;
+    const plane = selectionAlphaPlane();
+    const c = makeMaskCanvas(state.w, state.h);
+    const g = c.getContext('2d');
+    const img = g.createImageData(state.w, state.h);
+    if (kind === 'quick') {
+      img.data.set(selQuickOverlayRgba(plane));
+    } else {
+      const edge = selEdgeAlpha(plane, state.w, state.h);
+      for (let p = 0; p < edge.length; p++) {
+        if (!edge[p]) continue;
+        const i = p * 4;
+        img.data[i] = 0; img.data[i + 1] = 229; img.data[i + 2] = 255;
+        img.data[i + 3] = 255;
+      }
+    }
+    g.putImageData(img, 0, 0);
+    state._selOverlayCache = { ver: state._selVer, kind, canvas: c };
+    return c;
+  }
+
+  // ---- Camadas de ajuste não destrutivas (Fase 1.2 do plano) ----
+  // Camada kind:'adjustment' guarda parâmetros, não pixels: no render ela
+  // transforma o composto do que está abaixo (ou só a camada-base, com
+  // clipping da 1.1), com máscara própria, opacidade e blend. Curvas/
+  // níveis/inverter/posterizar usam LUT de 256 entradas por canal; mapa
+  // de gradiente usa LUT de luminância; os demais são por pixel em JS.
+  // Alfa nunca muda: ajuste sobre transparência continua transparente.
+  const ADJUSTMENT_TYPES = {
+    'curves': { label: 'Curvas', icon: '📈' },
+    'levels': { label: 'Níveis', icon: '🎚' },
+    'hue-saturation': { label: 'Matiz/Saturação', icon: '🌈' },
+    'color-balance': { label: 'Balanço de cor', icon: '⚖' },
+    'black-white': { label: 'Preto e branco', icon: '◐' },
+    'gradient-map': { label: 'Mapa de gradiente', icon: '🌇' },
+    'invert': { label: 'Inverter', icon: '🔄' },
+    'posterize': { label: 'Posterizar', icon: '🪜' },
+  };
+  function isAdjustmentLayer(l) {
+    return !!l && l.kind === 'adjustment' && !!l.adjustment &&
+      Object.prototype.hasOwnProperty.call(ADJUSTMENT_TYPES, l.adjustment.type);
+  }
+  function clampNum(v, lo, hi, def) {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : def;
+  }
+  function normalizeCurvePoints(points) {
+    let pts = (Array.isArray(points) ? points : [])
+      .filter(p => Array.isArray(p) && p.length >= 2)
+      .map(p => [Math.round(clampNum(p[0], 0, 255, 0)),
+                 Math.round(clampNum(p[1], 0, 255, 0))])
+      .sort((a, b) => a[0] - b[0])
+      .slice(0, 16);
+    const dedup = [];
+    pts.forEach(p => {
+      if (dedup.length && dedup[dedup.length - 1][0] === p[0]) dedup[dedup.length - 1] = p;
+      else dedup.push(p);
+    });
+    pts = dedup;
+    if (!pts.length) return [[0, 0], [255, 255]];
+    if (pts[0][0] > 0) pts.unshift([0, pts[0][1]]);
+    if (pts[pts.length - 1][0] < 255) pts.push([255, pts[pts.length - 1][1]]);
+    return pts;
+  }
+  function normalizeLevelsChannel(p) {
+    const src = (p && typeof p === 'object') ? p : {};
+    let inBlack = Math.round(clampNum(src.inBlack, 0, 254, 0));
+    let inWhite = Math.round(clampNum(src.inWhite, 1, 255, 255));
+    if (inWhite <= inBlack) inWhite = inBlack + 1;
     return {
-      w: state.w,
-      h: state.h,
-      activeLayer: state.activeLayer,
-      layers: state.layers.map(l => {
-        const copy = createLayer(l.name, state.w, state.h);
+      inBlack, inWhite,
+      gamma: Math.round(clampNum(src.gamma, 0.1, 9.99, 1) * 100) / 100,
+      outBlack: Math.round(clampNum(src.outBlack, 0, 255, 0)),
+      outWhite: Math.round(clampNum(src.outWhite, 0, 255, 255)),
+    };
+  }
+  function normalizeHexColor(v, def) {
+    const s = String(v || '').trim().toLowerCase();
+    if (/^#[0-9a-f]{6}$/.test(s)) return s;
+    if (/^#[0-9a-f]{3}$/.test(s)) return '#' + s[1] + s[1] + s[2] + s[2] + s[3] + s[3];
+    return def;
+  }
+  // Normaliza/valida um ajuste vindo do .btpic/PSD/UI: tipo desconhecido
+  // devolve null (quem carrega mantém a camada como raster, sem fingir);
+  // parâmetros fora da faixa são limitados, nunca quebram a abertura.
+  function normalizeAdjustment(adj) {
+    if (!adj || typeof adj !== 'object') return null;
+    const type = adj.type;
+    if (!Object.prototype.hasOwnProperty.call(ADJUSTMENT_TYPES, type)) return null;
+    const p = (adj.params && typeof adj.params === 'object') ? adj.params : {};
+    const chan = ['rgb', 'r', 'g', 'b'].includes(p.channel) ? p.channel : 'rgb';
+    let params;
+    if (type === 'curves') {
+      const src = (p.points && typeof p.points === 'object') ? p.points : {};
+      params = { channel: chan, points: {
+        rgb: normalizeCurvePoints(src.rgb), r: normalizeCurvePoints(src.r),
+        g: normalizeCurvePoints(src.g), b: normalizeCurvePoints(src.b) } };
+    } else if (type === 'levels') {
+      const src = (p.channels && typeof p.channels === 'object') ? p.channels : {};
+      params = { channel: chan, channels: {
+        rgb: normalizeLevelsChannel(src.rgb || p),
+        r: normalizeLevelsChannel(src.r), g: normalizeLevelsChannel(src.g),
+        b: normalizeLevelsChannel(src.b) } };
+    } else if (type === 'hue-saturation') {
+      params = {
+        hue: Math.round(clampNum(p.hue, -180, 180, 0)),
+        saturation: Math.round(clampNum(p.saturation, -100, 100, 0)),
+        lightness: Math.round(clampNum(p.lightness, -100, 100, 0)),
+        colorize: !!p.colorize,
+      };
+    } else if (type === 'color-balance') {
+      const trio = v => [0, 1, 2].map(i =>
+        Math.round(clampNum(Array.isArray(v) ? v[i] : 0, -100, 100, 0)));
+      params = {
+        shadows: trio(p.shadows), midtones: trio(p.midtones),
+        highlights: trio(p.highlights),
+        preserveLuminosity: p.preserveLuminosity !== false,
+      };
+    } else if (type === 'black-white') {
+      params = {};
+      [['reds', 40], ['yellows', 60], ['greens', 40],
+       ['cyans', 60], ['blues', 20], ['magentas', 80]].forEach(([k, def]) => {
+        params[k] = Math.round(clampNum(p[k], -200, 300, def));
+      });
+    } else if (type === 'gradient-map') {
+      let stops = (Array.isArray(p.stops) ? p.stops : [])
+        .filter(s => Array.isArray(s) && s.length >= 2)
+        .map(s => [Math.round(clampNum(s[0], 0, 1, 0) * 1000) / 1000,
+                   normalizeHexColor(s[1], '#000000')])
+        .sort((a, b) => a[0] - b[0]).slice(0, 16);
+      if (stops.length < 2) stops = [[0, '#000000'], [1, '#ffffff']];
+      params = { stops, reverse: !!p.reverse };
+    } else if (type === 'posterize') {
+      params = { levels: Math.round(clampNum(p.levels, 2, 255, 4)) };
+    } else {
+      params = {};
+    }
+    return { type, params };
+  }
+  function adjustmentDefaults(type) {
+    const n = normalizeAdjustment({ type, params: {} });
+    return n ? n.params : {};
+  }
+  // LUT de curva: cúbica monótona (Fritsch-Carlson) entre os pontos —
+  // suave como a do Photoshop, sem overshoot além dos vizinhos.
+  function curveLut(points) {
+    const pts = normalizeCurvePoints(points);
+    const n = pts.length;
+    const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+    const d = [], m = new Array(n).fill(0);
+    for (let i = 0; i < n - 1; i++) d.push((ys[i + 1] - ys[i]) / (xs[i + 1] - xs[i]));
+    m[0] = d[0]; m[n - 1] = d[n - 2];
+    for (let i = 1; i < n - 1; i++) m[i] = (d[i - 1] * d[i] <= 0) ? 0 : (d[i - 1] + d[i]) / 2;
+    for (let i = 0; i < n - 1; i++) {
+      if (d[i] === 0) { m[i] = 0; m[i + 1] = 0; continue; }
+      const a = m[i] / d[i], b = m[i + 1] / d[i], s = a * a + b * b;
+      if (s > 9) {
+        const t = 3 / Math.sqrt(s);
+        m[i] = t * a * d[i]; m[i + 1] = t * b * d[i];
+      }
+    }
+    const lut = new Uint8Array(256);
+    let seg = 0;
+    for (let x = 0; x < 256; x++) {
+      while (seg < n - 2 && x > xs[seg + 1]) seg++;
+      const h = xs[seg + 1] - xs[seg];
+      const t = h ? (x - xs[seg]) / h : 0;
+      const t2 = t * t, t3 = t2 * t;
+      const y = (2 * t3 - 3 * t2 + 1) * ys[seg] +
+        (t3 - 2 * t2 + t) * h * m[seg] +
+        (-2 * t3 + 3 * t2) * ys[seg + 1] +
+        (t3 - t2) * h * m[seg + 1];
+      lut[x] = Math.max(0, Math.min(255, Math.round(y)));
+    }
+    return lut;
+  }
+  function levelsLut(p) {
+    const c = normalizeLevelsChannel(p);
+    const lut = new Uint8Array(256);
+    for (let i = 0; i < 256; i++) {
+      let t = (i - c.inBlack) / (c.inWhite - c.inBlack);
+      t = Math.max(0, Math.min(1, t));
+      t = Math.pow(t, 1 / c.gamma);
+      lut[i] = Math.max(0, Math.min(255,
+        Math.round(c.outBlack + t * (c.outWhite - c.outBlack))));
+    }
+    return lut;
+  }
+  function posterizeLut(levels) {
+    const lv = Math.round(clampNum(levels, 2, 255, 4));
+    const step = 255 / (lv - 1);
+    const lut = new Uint8Array(256);
+    for (let i = 0; i < 256; i++) lut[i] = Math.round(Math.round(i / step) * step);
+    return lut;
+  }
+  function composeLuts(first, second) {
+    const lut = new Uint8Array(256);
+    for (let i = 0; i < 256; i++) lut[i] = second[first[i]];
+    return lut;
+  }
+  // LUTs por canal (curvas/níveis: mestre RGB primeiro, canal depois),
+  // ou null para os tipos por pixel.
+  function buildAdjustmentLuts(adj) {
+    const n = normalizeAdjustment(adj);
+    if (!n) return null;
+    if (n.type === 'invert') {
+      const lut = new Uint8Array(256);
+      for (let i = 0; i < 256; i++) lut[i] = 255 - i;
+      return { r: lut, g: lut, b: lut };
+    }
+    if (n.type === 'posterize') {
+      const lut = posterizeLut(n.params.levels);
+      return { r: lut, g: lut, b: lut };
+    }
+    if (n.type === 'curves') {
+      const master = curveLut(n.params.points.rgb);
+      return {
+        r: composeLuts(master, curveLut(n.params.points.r)),
+        g: composeLuts(master, curveLut(n.params.points.g)),
+        b: composeLuts(master, curveLut(n.params.points.b)),
+      };
+    }
+    if (n.type === 'levels') {
+      const master = levelsLut(n.params.channels.rgb);
+      return {
+        r: composeLuts(master, levelsLut(n.params.channels.r)),
+        g: composeLuts(master, levelsLut(n.params.channels.g)),
+        b: composeLuts(master, levelsLut(n.params.channels.b)),
+      };
+    }
+    return null;
+  }
+  function hexToRgb(hex) {
+    const s = normalizeHexColor(hex, '#000000');
+    return [parseInt(s.slice(1, 3), 16), parseInt(s.slice(3, 5), 16),
+            parseInt(s.slice(5, 7), 16)];
+  }
+  // LUT luminância -> RGB (256 x 3) do mapa de gradiente.
+  function gradientMapLut(stops, reverse) {
+    const norm = normalizeAdjustment(
+      { type: 'gradient-map', params: { stops, reverse } }).params;
+    const lut = new Uint8Array(256 * 3);
+    const st = norm.stops;
+    for (let i = 0; i < 256; i++) {
+      let t = i / 255;
+      if (norm.reverse) t = 1 - t;
+      let a = st[0], b = st[st.length - 1];
+      for (let k = 0; k < st.length - 1; k++) {
+        if (t >= st[k][0] && t <= st[k + 1][0]) { a = st[k]; b = st[k + 1]; break; }
+      }
+      const span = b[0] - a[0];
+      const f = span > 0 ? Math.max(0, Math.min(1, (t - a[0]) / span)) : 0;
+      const ca = hexToRgb(a[1]), cb = hexToRgb(b[1]);
+      for (let c = 0; c < 3; c++) lut[i * 3 + c] = Math.round(ca[c] + (cb[c] - ca[c]) * f);
+    }
+    return lut;
+  }
+  function rgbToHsl(r, g, b) {
+    r /= 255; g /= 255; b /= 255;
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+    const l = (mx + mn) / 2;
+    if (mx === mn) return [0, 0, l];
+    const d = mx - mn;
+    const s = l > 0.5 ? d / (2 - mx - mn) : d / (mx + mn);
+    let h;
+    if (mx === r) h = ((g - b) / d + (g < b ? 6 : 0)) * 60;
+    else if (mx === g) h = ((b - r) / d + 2) * 60;
+    else h = ((r - g) / d + 4) * 60;
+    return [h, s, l];
+  }
+  function hslToRgb(h, s, l) {
+    h = ((h % 360) + 360) % 360;
+    s = Math.max(0, Math.min(1, s));
+    l = Math.max(0, Math.min(1, l));
+    const c = (1 - Math.abs(2 * l - 1)) * s;
+    const x = c * (1 - Math.abs(((h / 60) % 2) - 1));
+    const m = l - c / 2;
+    let rgb;
+    if (h < 60) rgb = [c, x, 0];
+    else if (h < 120) rgb = [x, c, 0];
+    else if (h < 180) rgb = [0, c, x];
+    else if (h < 240) rgb = [0, x, c];
+    else if (h < 300) rgb = [x, 0, c];
+    else rgb = [c, 0, x];
+    return rgb.map(v => Math.round((v + m) * 255));
+  }
+  function luminance255(r, g, b) {
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  }
+  // Pixel ajustado (antes de blend/força). luts/gradLut pré-calculados
+  // por applyAdjustmentRgba; sem eles, calcula na hora (uso pontual).
+  function adjustmentPixel(adj, r, g, b, luts, gradLut) {
+    const n = normalizeAdjustment(adj);
+    if (!n) return [r, g, b];
+    const p = n.params;
+    const lut = luts || buildAdjustmentLuts(n);
+    if (lut) return [lut.r[r], lut.g[g], lut.b[b]];
+    if (n.type === 'gradient-map') {
+      const gl = gradLut || gradientMapLut(p.stops, p.reverse);
+      const y = Math.round(luminance255(r, g, b));
+      return [gl[y * 3], gl[y * 3 + 1], gl[y * 3 + 2]];
+    }
+    if (n.type === 'hue-saturation') {
+      let [h, s, l] = rgbToHsl(r, g, b);
+      if (p.colorize) {
+        h = p.hue;
+        s = Math.max(0, Math.min(1, p.saturation / 100));
+      } else {
+        h += p.hue;
+        s = Math.max(0, Math.min(1, s * (1 + p.saturation / 100)));
+      }
+      if (p.lightness > 0) l += (1 - l) * p.lightness / 100;
+      else if (p.lightness < 0) l += l * p.lightness / 100;
+      return hslToRgb(h, s, l);
+    }
+    if (n.type === 'color-balance') {
+      const lum = luminance255(r, g, b) / 255;
+      const wS = (1 - lum) * (1 - lum);
+      const wM = 1 - Math.pow(2 * lum - 1, 2);
+      const wH = lum * lum;
+      const src = [r, g, b];
+      const out = src.map((v, c) => v +
+        (p.shadows[c] * wS + p.midtones[c] * wM + p.highlights[c] * wH) / 100 * 96);
+      if (p.preserveLuminosity) {
+        const dy = luminance255(r, g, b) - luminance255(out[0], out[1], out[2]);
+        for (let c = 0; c < 3; c++) out[c] += dy;
+      }
+      return out.map(v => Math.max(0, Math.min(255, Math.round(v))));
+    }
+    if (n.type === 'black-white') {
+      const [h, s] = rgbToHsl(r, g, b);
+      const sectors = [[0, p.reds], [60, p.yellows], [120, p.greens],
+        [180, p.cyans], [240, p.blues], [300, p.magentas], [360, p.reds]];
+      let w = p.reds;
+      for (let k = 0; k < sectors.length - 1; k++) {
+        if (h >= sectors[k][0] && h <= sectors[k + 1][0]) {
+          const f = (h - sectors[k][0]) / 60;
+          w = sectors[k][1] + (sectors[k + 1][1] - sectors[k][1]) * f;
+          break;
+        }
+      }
+      // Peso 50 = neutro; pixel sem cor (cinza) não muda com os pesos.
+      let factor = 0.5 + w / 100;
+      factor = 1 + (factor - 1) * Math.min(1, s * 2);
+      const gray = Math.max(0, Math.min(255,
+        Math.round(luminance255(r, g, b) * factor)));
+      return [gray, gray, gray];
+    }
+    return [r, g, b];
+  }
+  // Blend do resultado ajustado com a base (modos do seletor do editor).
+  function blendAdjustmentPixel(blend, base, adj) {
+    if (!blend || blend === 'source-over') return adj;
+    const sep = (fn) => [0, 1, 2].map(c =>
+      Math.max(0, Math.min(255, Math.round(fn(base[c] / 255, adj[c] / 255) * 255))));
+    switch (blend) {
+      case 'multiply': return sep((a, b) => a * b);
+      case 'screen': return sep((a, b) => 1 - (1 - a) * (1 - b));
+      case 'overlay': return sep((a, b) => a < 0.5 ? 2 * a * b : 1 - 2 * (1 - a) * (1 - b));
+      case 'hard-light': return sep((a, b) => b < 0.5 ? 2 * a * b : 1 - 2 * (1 - a) * (1 - b));
+      case 'soft-light': return sep((a, b) => {
+        const d = a <= 0.25 ? ((16 * a - 12) * a + 4) * a : Math.sqrt(a);
+        return b <= 0.5 ? a - (1 - 2 * b) * a * (1 - a) : a + (2 * b - 1) * (d - a);
+      });
+      case 'darken': return sep(Math.min);
+      case 'lighten': return sep(Math.max);
+      case 'color-dodge': return sep((a, b) => b >= 1 ? 1 : Math.min(1, a / (1 - b)));
+      case 'color-burn': return sep((a, b) => b <= 0 ? 0 : 1 - Math.min(1, (1 - a) / b));
+      case 'difference': return sep((a, b) => Math.abs(a - b));
+      case 'exclusion': return sep((a, b) => a + b - 2 * a * b);
+      case 'lighter':
+        return [0, 1, 2].map(c => Math.min(255, base[c] + adj[c]));
+      case 'hue': case 'saturation': case 'color': case 'luminosity': {
+        const hb = rgbToHsl(base[0], base[1], base[2]);
+        const ha = rgbToHsl(adj[0], adj[1], adj[2]);
+        if (blend === 'hue') return hslToRgb(ha[0], hb[1], hb[2]);
+        if (blend === 'saturation') return hslToRgb(hb[0], ha[1], hb[2]);
+        if (blend === 'color') return hslToRgb(ha[0], ha[1], hb[2]);
+        return hslToRgb(hb[0], hb[1], ha[2]);
+      }
+      default: return adj;
+    }
+  }
+  // Aplica o ajuste num buffer RGBA. Força por pixel = opacidade x
+  // máscara (maskRgba, tons de cinza da 1.1) x alfa da base recortada
+  // (clipAlpha: 1 byte/pixel). opts.inPlace reaproveita o buffer.
+  function applyAdjustmentRgba(rgba, adj, opts) {
+    const o = opts || {};
+    const out = o.inPlace ? rgba : new Uint8ClampedArray(rgba);
+    const n = normalizeAdjustment(adj);
+    if (!n) return out;
+    const opacity = clampNum(o.opacity, 0, 1, 1);
+    if (opacity <= 0) return out;
+    const blend = o.blend || 'source-over';
+    const mask = o.maskRgba || null;
+    const clip = o.clipAlpha || null;
+    const luts = buildAdjustmentLuts(n);
+    const gradLut = n.type === 'gradient-map'
+      ? gradientMapLut(n.params.stops, n.params.reverse) : null;
+    const full = opacity >= 1 && !mask && !clip && blend === 'source-over';
+    for (let i = 0, px = 0; i + 3 < out.length; i += 4, px++) {
+      let s = opacity;
+      if (mask && i + 3 < mask.length) {
+        s *= maskValue(mask[i], mask[i + 1], mask[i + 2], mask[i + 3]) / 255;
+      }
+      if (clip && px < clip.length) s *= clip[px] / 255;
+      if (s <= 0) continue;
+      const r = out[i], g = out[i + 1], b = out[i + 2];
+      let adjPx;
+      if (luts) adjPx = [luts.r[r], luts.g[g], luts.b[b]];
+      else if (gradLut) {
+        const y = Math.round(luminance255(r, g, b));
+        adjPx = [gradLut[y * 3], gradLut[y * 3 + 1], gradLut[y * 3 + 2]];
+      } else adjPx = adjustmentPixel(n, r, g, b, null, null);
+      const blended = full ? adjPx : blendAdjustmentPixel(blend, [r, g, b], adjPx);
+      if (s >= 1) {
+        out[i] = blended[0]; out[i + 1] = blended[1]; out[i + 2] = blended[2];
+      } else {
+        out[i] = r + (blended[0] - r) * s;
+        out[i + 1] = g + (blended[1] - g) * s;
+        out[i + 2] = b + (blended[2] - b) * s;
+      }
+    }
+    return out;
+  }
+  // Histograma RGB+luminância (contagens 0..255), com passo opcional
+  // para amostrar página grande sem varrer tudo no diálogo.
+  function histogramRgba(rgba, stepPixels) {
+    const step = Math.max(1, Math.round(stepPixels || 1));
+    const hist = {
+      r: new Array(256).fill(0), g: new Array(256).fill(0),
+      b: new Array(256).fill(0), lum: new Array(256).fill(0), total: 0,
+    };
+    for (let i = 0; i + 3 < rgba.length; i += 4 * step) {
+      if (rgba[i + 3] === 0) continue;
+      hist.r[rgba[i]]++; hist.g[rgba[i + 1]]++; hist.b[rgba[i + 2]]++;
+      hist.lum[Math.round(luminance255(rgba[i], rgba[i + 1], rgba[i + 2]))]++;
+      hist.total++;
+    }
+    return hist;
+  }
+  // Escala da prévia reduzida (arraste de slider/traço): teto de pixels
+  // e de dimensão, nunca amplia.
+  function adjustmentPreviewScale(w, h, maxPx, maxDim) {
+    const pxCap = maxPx || 1100000, dimCap = maxDim || 1280;
+    if (!w || !h) return 1;
+    return Math.min(1, Math.sqrt(pxCap / (w * h)), dimCap / Math.max(w, h));
+  }
+  // Chave de um trecho da pilha (até o índice upto, exclusivo) para o
+  // cache de composição: versões de pixel/máscara + propriedades que
+  // mudam a aparência + parâmetros do ajuste. Pasta entra pelo
+  // groupId (visibilidade/opacidade dela afetam as filhas).
+  function adjustmentSegmentKey(layers, upto, w, h, tag) {
+    const parts = [w + 'x' + h, tag || ''];
+    const list = layers || [];
+    const groupOf = id => list.find(x => x && x.id === id && x.isGroup);
+    for (let i = 0; i < Math.min(upto, list.length); i++) {
+      const l = list[i];
+      if (!l) { parts.push('null'); continue; }
+      const grp = l.groupId ? groupOf(l.groupId) : null;
+      parts.push([
+        l.id || i, l._pixVer || 0, l.visible === false ? 0 : 1,
+        l.opacity == null ? 1 : l.opacity, l.blend || 'source-over',
+        l.isGroup ? 'G' : '', l.isRef ? 'R' : '', l.kind || '',
+        l.clipToBelow ? 'C' : '',
+        l.mask ? 'M' + l.mask.ver + (l.mask.enabled === false ? '0' : '1') : '',
+        grp ? 'g' + (grp.visible === false ? 0 : 1) + ':' +
+          (grp.opacity == null ? 1 : grp.opacity) + (grp.isRef ? 'R' : '') : '',
+        l.panelPoly ? JSON.stringify(l.panelPoly) + (l.panelOverflow ? 'o' : '') : '',
+        l.guide3d ? JSON.stringify(l.guide3d) + (l.exportable ? 'e' : '') : '',
+        isAdjustmentLayer(l) ? JSON.stringify(normalizeAdjustment(l.adjustment)) : '',
+        l.kind === 'balloon' ? JSON.stringify(l.balloon || null) : '',
+        l.kind === 'tone' ? JSON.stringify(l.tone || null) : '',
+        l.kind === 'linked' ? JSON.stringify(l.linkSource || null) + ':' + (l._linkVer || 0) : '',
+        l.panelFrame ? JSON.stringify(l.panelFrame) : '',
+      ].join(':'));
+    }
+    return parts.join('|');
+  }
+  // Cache de trechos compostos (antes/depois de cada ajuste): teto em
+  // pixels e entradas, LRU como o cache de máscara da 1.1.
+  const ADJ_CACHE_MAX_PX = 40000000;
+  const ADJ_CACHE_MAX_ENTRIES = 8;
+  const _adjCache = new Map();
+  const _adjCacheOrder = [];
+  function registerAdjCache(key, canvas) {
+    const px = canvas.width * canvas.height;
+    if (px > ADJ_CACHE_MAX_PX) return; // trecho gigante sozinho não cacheia
+    const at = _adjCacheOrder.findIndex(e => e.key === key);
+    if (at >= 0) _adjCacheOrder.splice(at, 1);
+    _adjCache.set(key, canvas);
+    _adjCacheOrder.push({ key, px });
+    maskCacheEvictions(_adjCacheOrder, ADJ_CACHE_MAX_PX,
+      ADJ_CACHE_MAX_ENTRIES, key).forEach(k => {
+      const i = _adjCacheOrder.findIndex(e => e.key === k);
+      if (i >= 0) _adjCacheOrder.splice(i, 1);
+      _adjCache.delete(k);
+    });
+  }
+  function cloneCanvasOf(src) {
+    const c = makeMaskCanvas(src.width, src.height);
+    c.getContext('2d').drawImage(src, 0, 0);
+    return c;
+  }
+  function scaledMaskRgba(l, cw, ch) {
+    if (!l.mask || l.mask.enabled === false) return null;
+    const tmp = makeMaskCanvas(cw, ch, '#ffffff');
+    tmp.getContext('2d').drawImage(l.mask.canvas, 0, 0, cw, ch);
+    return tmp.getContext('2d', { willReadFrequently: true })
+      .getImageData(0, 0, cw, ch).data;
+  }
+  // Alfa da base recortada (já mascarada, com a opacidade dela) e/ou do
+  // quadro (panelPoly): 1 byte por pixel, na resolução da composição.
+  function clipAlphaOf(base, baseOpacity, panelPoly, w, h, cw, ch) {
+    const tmp = makeMaskCanvas(cw, ch);
+    const tg = tmp.getContext('2d', { willReadFrequently: true });
+    if (base) {
+      tg.globalAlpha = baseOpacity == null ? 1 : baseOpacity;
+      tg.drawImage(maskedCanvas(base), 0, 0, cw, ch);
+      tg.globalAlpha = 1;
+    }
+    if (panelPoly) {
+      tg.globalCompositeOperation = base ? 'destination-in' : 'source-over';
+      tg.fillStyle = '#ffffff';
+      tg.beginPath();
+      panelPoly.forEach(([px, py], k) => {
+        const sx = px * cw / w, sy = py * ch / h;
+        if (k === 0) tg.moveTo(sx, sy); else tg.lineTo(sx, sy);
+      });
+      tg.closePath();
+      tg.fill();
+    }
+    const data = tg.getImageData(0, 0, cw, ch).data;
+    const alpha = new Uint8Array(cw * ch);
+    for (let i = 0, px = 0; i + 3 < data.length; i += 4, px++) alpha[px] = data[i + 3];
+    return alpha;
+  }
+  // Compositor da pilha com ajustes: desenha as camadas incluídas em
+  // ordem; ajuste transforma o acumulado. opts: {scale, background,
+  // included:[bool], upto, useCache, cacheFinal, drawPanelFrames, tag}.
+  // Sem opts.included, inclui o visível (respeitando pasta).
+  function composeLayersToCanvas(layers, w, h, opts) {
+    const o = opts || {};
+    const scale = o.scale && o.scale > 0 ? Math.min(1, o.scale) : 1;
+    const cw = Math.max(1, Math.round(w * scale));
+    const ch = Math.max(1, Math.round(h * scale));
+    const upto = o.upto == null ? layers.length : Math.min(o.upto, layers.length);
+    const clipPlan = clipBasePlan(layers);
+    const propsOf = o.propsOf || (l => resolveLayerProps(l));
+    const included = o.included || layers.map(l => {
+      const rp = propsOf(l);
+      return rp.visible && !l.isGroup;
+    });
+    const out = makeMaskCanvas(cw, ch);
+    const ctx = out.getContext('2d', { willReadFrequently: true });
+    ctx.imageSmoothingEnabled = scale < 1;
+    const tag = (o.tag || '') + ':' + (o.background || '') + ':' +
+      included.slice(0, upto).map(v => v ? '1' : '0').join('') +
+      (o.drawPanelFrames ? ':F' : '');
+    let start = 0;
+    const useCache = scale === 1 && o.useCache !== false;
+    if (useCache) {
+      // Maior trecho já composto que termina num ajuste (ou no fim).
+      for (let end = upto; end > 0; end--) {
+        if (end !== upto && !isAdjustmentLayer(layers[end - 1])) continue;
+        const key = adjustmentSegmentKey(layers, end, w, h, tag);
+        const hit = _adjCache.get(key);
+        if (hit && hit.width === cw && hit.height === ch) {
+          ctx.drawImage(hit, 0, 0);
+          registerAdjCache(key, hit);
+          start = end;
+          break;
+        }
+      }
+    }
+    if (start === 0 && o.background) {
+      ctx.fillStyle = o.background;
+      ctx.fillRect(0, 0, cw, ch);
+    }
+    for (let i = start; i < upto; i++) {
+      const l = layers[i];
+      if (!l) continue;
+      if (l.isGroup) {
+        // Moldura do quadro-pasta: filhas já desenhadas (índice menor).
+        if (o.drawPanelFrames && l.panelPoly && !l.panelHiddenFrame &&
+            propsOf(l).visible) {
+          const fr = panelFrameOf(l);
+          if (fr.width > 0) {
+            ctx.save();
+            ctx.beginPath();
+            l.panelPoly.forEach(([px, py], k) => {
+              const sx = px * scale, sy = py * scale;
+              if (k === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
+            });
+            ctx.closePath();
+            ctx.strokeStyle = fr.color;
+            ctx.lineWidth = Math.max(0.5, fr.width * scale);
+            ctx.stroke();
+            ctx.restore();
+          }
+        }
+        continue;
+      }
+      if (!included[i]) continue;
+      const rp = propsOf(l);
+      if (isAdjustmentLayer(l)) {
+        const baseIdx = clipPlan[i];
+        if (baseIdx >= 0 && !included[baseIdx]) continue;
+        const img = ctx.getImageData(0, 0, cw, ch);
+        let clipAlpha = null;
+        if (baseIdx >= 0 || (rp.panelPoly && !rp.panelOverflow)) {
+          clipAlpha = clipAlphaOf(
+            baseIdx >= 0 ? layers[baseIdx] : null,
+            baseIdx >= 0 ? propsOf(layers[baseIdx]).opacity : 1,
+            (rp.panelPoly && !rp.panelOverflow) ? rp.panelPoly : null,
+            w, h, cw, ch);
+        }
+        applyAdjustmentRgba(img.data, l.adjustment, {
+          inPlace: true, opacity: rp.opacity, blend: l.blend || 'source-over',
+          maskRgba: scaledMaskRgba(l, cw, ch), clipAlpha,
+        });
+        ctx.putImageData(img, 0, 0);
+        if (useCache) {
+          registerAdjCache(
+            adjustmentSegmentKey(layers, i + 1, w, h, tag), cloneCanvasOf(out));
+        }
+        continue;
+      }
+      ctx.save();
+      ctx.globalAlpha = rp.opacity;
+      ctx.globalCompositeOperation = l.blend || 'source-over';
+      if (rp.panelPoly && !rp.panelOverflow) {
+        ctx.beginPath();
+        rp.panelPoly.forEach(([px, py], k) => {
+          const sx = px * scale, sy = py * scale;
+          if (k === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
+        });
+        ctx.closePath();
+        ctx.clip();
+      }
+      if (l.isGuide3D && l.guide3d && window.EdGuide3D) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(0, 0, cw, ch);
+        ctx.clip();
+        window.EdGuide3D.render(ctx, l.guide3d, cw, ch, { hideHandles: true });
+        ctx.restore();
+      } else if (clipPlan[i] >= 0 && !included[clipPlan[i]]) {
+        // Base fora da composição: recortada fora também.
+      } else {
+        const src = clipPlan[i] >= 0
+          ? clippedCanvas(l, layers[clipPlan[i]]) : maskedCanvas(l);
+        if (src) ctx.drawImage(src, 0, 0, cw, ch);
+      }
+      ctx.restore();
+      if (o.drawPanelFrames && l.panelPoly && !l.panelHiddenFrame &&
+          propsOf(l).visible) {
+        const fr = panelFrameOf(l);
+        if (fr.width > 0) {
+          ctx.save();
+          ctx.beginPath();
+          l.panelPoly.forEach(([px, py], k) => {
+            const sx = px * scale, sy = py * scale;
+            if (k === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
+          });
+          ctx.closePath();
+          ctx.strokeStyle = fr.color;
+          ctx.lineWidth = Math.max(0.5, fr.width * scale);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+    }
+    if (useCache && o.cacheFinal) {
+      registerAdjCache(
+        adjustmentSegmentKey(layers, upto, w, h, tag), cloneCanvasOf(out));
+    }
+    return out;
+  }
+  function stackHasAdjustment(layers, included) {
+    return (layers || []).some((l, i) =>
+      isAdjustmentLayer(l) && (!included || included[i]));
+  }
+
+  // ---- Camada vetorial / Bézier editável (Fase 2.2 do plano) ----
+  // kind:'vector' guarda traços como polilinhas: cada ponto é
+  // [x, y, largura, pressão, cor, alfa] (pressão/largura/cor por
+  // ponto, capturados do pincel/lápis com estabilizador e pressão da
+  // caneta). O canvas da camada é o CACHE RASTER versionado desses
+  // traços: máscara/clipping/ajuste acima/compositor/exportações
+  // reaproveitam o caminho raster existente sem saber do vetor.
+  // Persistência .btpic: vector {version:1, strokes} + data_url com o
+  // raster (fallback: versão antiga ignora vector/kind e abre a
+  // camada raster com a mesma aparência; arquivo antigo sem vector
+  // abre igual). Ao abrir, o raster do arquivo é o cache (lazy: não
+  // re-renderiza até editar); edição re-renderiza só o retângulo
+  // sujo. Tetos de traços/pontos protegem memória/arquivo em hardware
+  // modesto; os caches mascarado/recortado/ajuste que consomem este
+  // raster já têm teto próprio (40 MP, LRU).
+  // Curva: a polilinha é suavizada por Catmull-Rom convertido em
+  // Bézier cúbica (render e SVG usam a mesma amostragem); os nós
+  // editáveis são os pontos da polilinha — sem alças independentes
+  // nesta fase (limite declarado; a curva deriva dos nós).
+  const VECTOR_MAX_STROKES = 2000;
+  const VECTOR_MAX_POINTS = 200000;
+  const VECTOR_MAX_POINTS_PER_STROKE = 20000;
+  function isVectorLayer(l) {
+    return !!l && l.kind === 'vector' && !!l.vector &&
+      Array.isArray(l.vector.strokes);
+  }
+  function vecRound(v, d) {
+    const f = Math.pow(10, d == null ? 2 : d);
+    return Math.round(Number(v) * f) / f;
+  }
+  function normalizeVectorPoint(p, strokeColor) {
+    let x, y, w, pr, c, a;
+    if (Array.isArray(p)) {
+      x = p[0]; y = p[1]; w = p[2]; pr = p[3]; c = p[4]; a = p[5];
+    } else if (p && typeof p === 'object') {
+      x = p.x; y = p.y;
+      w = p.w != null ? p.w : p.width;
+      pr = p.p != null ? p.p : p.pressure;
+      c = p.c != null ? p.c : p.color;
+      a = p.a != null ? p.a : p.alpha;
+    } else return null;
+    x = Number(x); y = Number(y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+    return [
+      vecRound(Math.max(-8192, Math.min(16384, x))),
+      vecRound(Math.max(-8192, Math.min(16384, y))),
+      vecRound(clampNum(w, 0.1, 512, 2)),
+      vecRound(clampNum(pr, 0, 1, 1), 3),
+      normalizeHexColor(c, normalizeHexColor(strokeColor, '#000000')),
+      vecRound(clampNum(a, 0, 1, 1), 3),
+    ];
+  }
+  function normalizeVectorStroke(s, idx) {
+    if (!s || typeof s !== 'object' || !Array.isArray(s.points)) return null;
+    const color = normalizeHexColor(s.color, '#000000');
+    const points = [];
+    for (const raw of s.points) {
+      const p = normalizeVectorPoint(raw, color);
+      if (!p) continue;
+      const last = points[points.length - 1];
+      if (last && last[0] === p[0] && last[1] === p[1] &&
+          last[2] === p[2] && last[4] === p[4] && last[5] === p[5]) continue;
+      points.push(p);
+      if (points.length >= VECTOR_MAX_POINTS_PER_STROKE) break;
+    }
+    if (!points.length) return null;
+    return {
+      id: String(s.id || ('v' + (idx || 0))).slice(0, 64),
+      tool: s.tool === 'brush' ? 'brush' : 'pencil',
+      smooth: s.smooth !== false,
+      color: points[0][4],
+      points,
+    };
+  }
+  // Versão futura/desconhecida devolve null: quem carrega mantém o
+  // raster do data_url, sem fingir que entendeu o vetor.
+  function normalizeVector(v) {
+    if (!v || typeof v !== 'object' || !Array.isArray(v.strokes)) return null;
+    if (v.version != null && Number(v.version) !== 1) return null;
+    const strokes = [];
+    let total = 0;
+    for (let i = 0; i < v.strokes.length && strokes.length < VECTOR_MAX_STROKES; i++) {
+      const s = normalizeVectorStroke(v.strokes[i], i);
+      if (!s) continue;
+      if (total + s.points.length > VECTOR_MAX_POINTS) {
+        s.points = s.points.slice(0, Math.max(0, VECTOR_MAX_POINTS - total));
+        if (!s.points.length) break;
+      }
+      total += s.points.length;
+      strokes.push(s);
+    }
+    return { version: 1, strokes };
+  }
+  function vectorPointCount(strokes) {
+    return (strokes || []).reduce((n, s) => n + (s.points || []).length, 0);
+  }
+  function vectorStrokeBounds(stroke, pad) {
+    const pts = (stroke && stroke.points) || [];
+    if (!pts.length) return null;
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    pts.forEach(p => {
+      const r = (p[2] || 1) / 2 + 1;
+      if (p[0] - r < x0) x0 = p[0] - r;
+      if (p[1] - r < y0) y0 = p[1] - r;
+      if (p[0] + r > x1) x1 = p[0] + r;
+      if (p[1] + r > y1) y1 = p[1] + r;
+    });
+    const extra = pad || 0;
+    return { x0: x0 - extra, y0: y0 - extra, x1: x1 + extra, y1: y1 + extra };
+  }
+  function vectorBounds(strokes, pad) {
+    let out = null;
+    (strokes || []).forEach(s => {
+      const b = vectorStrokeBounds(s, pad);
+      if (!b) return;
+      out = out ? { x0: Math.min(out.x0, b.x0), y0: Math.min(out.y0, b.y0),
+                    x1: Math.max(out.x1, b.x1), y1: Math.max(out.y1, b.y1) } : b;
+    });
+    return out;
+  }
+  function vecLerpColor(c1, c2, t) {
+    if (c1 === c2) return c1;
+    const a = hexToRgb(c1), b = hexToRgb(c2);
+    const ch = i => Math.round(a[i] + (b[i] - a[i]) * t)
+      .toString(16).padStart(2, '0');
+    return '#' + ch(0) + ch(1) + ch(2);
+  }
+  function vecInterpPoint(p, q, t) {
+    return {
+      x: p[0] + (q[0] - p[0]) * t,
+      y: p[1] + (q[1] - p[1]) * t,
+      w: p[2] + (q[2] - p[2]) * t,
+      p: p[3] + (q[3] - p[3]) * t,
+      c: vecLerpColor(p[4], q[4], t),
+      a: p[5] + (q[5] - p[5]) * t,
+    };
+  }
+  // Amostra o traço: Catmull-Rom (uniforme) convertido em Bézier
+  // cúbica por segmento — pontos de controle
+  // c1 = p1 + (p2-p0)/6, c2 = p2 - (p3-p1)/6 — avaliado em passos de
+  // ~step px. Largura/pressão/cor/alfa interpolam no parâmetro.
+  // smooth=false (ou 2 pontos) amostra a polilinha reta.
+  function vectorSampleStroke(stroke, step) {
+    const pts = (stroke && stroke.points) || [];
+    if (!pts.length) return [];
+    const st = Math.max(0.5, Number(step) || 2);
+    const asObj = p => ({ x: p[0], y: p[1], w: p[2], p: p[3], c: p[4], a: p[5] });
+    if (pts.length === 1) return [asObj(pts[0])];
+    const out = [asObj(pts[0])];
+    const smooth = stroke.smooth !== false && pts.length >= 3;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const p1 = pts[i], p2 = pts[i + 1];
+      const dist = Math.hypot(p2[0] - p1[0], p2[1] - p1[1]);
+      const n = Math.max(1, Math.min(96, Math.ceil(dist / st)));
+      let c1 = null, c2 = null;
+      if (smooth) {
+        const p0 = pts[Math.max(0, i - 1)], p3 = pts[Math.min(pts.length - 1, i + 2)];
+        c1 = [p1[0] + (p2[0] - p0[0]) / 6, p1[1] + (p2[1] - p0[1]) / 6];
+        c2 = [p2[0] - (p3[0] - p1[0]) / 6, p2[1] - (p3[1] - p1[1]) / 6];
+      }
+      for (let k = 1; k <= n; k++) {
+        const t = k / n;
+        const base = vecInterpPoint(p1, p2, t);
+        if (smooth) {
+          const u = 1 - t;
+          base.x = u * u * u * p1[0] + 3 * u * u * t * c1[0] +
+                   3 * u * t * t * c2[0] + t * t * t * p2[0];
+          base.y = u * u * u * p1[1] + 3 * u * u * t * c1[1] +
+                   3 * u * t * t * c2[1] + t * t * t * p2[1];
+        }
+        out.push(base);
+      }
+    }
+    return out;
+  }
+  // Contorno preenchível do traço (largura variável): lados esquerdo/
+  // direito da linha central amostrada + tampas redondas nas pontas.
+  function vectorStrokeOutline(stroke, step) {
+    const smp = vectorSampleStroke(stroke, step);
+    if (!smp.length) return null;
+    const varying = smp.some(q => q.c !== smp[0].c || q.a !== smp[0].a);
+    if (smp.length === 1) {
+      const q = smp[0], r = Math.max(0.05, q.w / 2), ring = [];
+      for (let i = 0; i < 16; i++) {
+        const th = (i / 16) * Math.PI * 2;
+        ring.push([q.x + Math.cos(th) * r, q.y + Math.sin(th) * r]);
+      }
+      return { points: ring, sampled: smp, color: q.c, alpha: q.a, varying };
+    }
+    const left = [], right = [];
+    smp.forEach((q, i) => {
+      const prev = smp[Math.max(0, i - 1)], next = smp[Math.min(smp.length - 1, i + 1)];
+      let dx = next.x - prev.x, dy = next.y - prev.y;
+      const len = Math.hypot(dx, dy) || 1;
+      dx /= len; dy /= len;
+      const r = Math.max(0.05, q.w / 2);
+      left.push([q.x - dy * r, q.y + dx * r]);
+      right.push([q.x + dy * r, q.y - dx * r]);
+    });
+    const cap = (q, dirx, diry) => {
+      const r = Math.max(0.05, q.w / 2), pts = [];
+      const base = Math.atan2(diry, dirx);
+      for (let i = 1; i < 6; i++) {
+        const th = base - Math.PI / 2 + (i / 6) * Math.PI;
+        pts.push([q.x + Math.cos(th) * r, q.y + Math.sin(th) * r]);
+      }
+      return pts;
+    };
+    const first = smp[0], last = smp[smp.length - 1];
+    const d0x = first.x - smp[1].x, d0y = first.y - smp[1].y;
+    const d1x = last.x - smp[smp.length - 2].x, d1y = last.y - smp[smp.length - 2].y;
+    const points = [...left, ...cap(last, d1x, d1y),
+                    ...right.reverse(), ...cap(first, d0x, d0y)];
+    return { points, sampled: smp, color: smp[0].c, alpha: smp[0].a, varying };
+  }
+  function drawVectorStroke(ctx, stroke) {
+    const outline = vectorStrokeOutline(stroke);
+    if (!outline) return;
+    ctx.save();
+    if (!outline.varying) {
+      ctx.globalAlpha = outline.alpha;
+      ctx.fillStyle = outline.color;
+      ctx.beginPath();
+      outline.points.forEach((p, i) => {
+        if (i === 0) ctx.moveTo(p[0], p[1]); else ctx.lineTo(p[0], p[1]);
+      });
+      ctx.closePath();
+      ctx.fill();
+    } else {
+      // Cor/alfa por ponto: quadros por segmento amostrado + disco
+      // nas juntas (a cor muda ao longo do traço de verdade).
+      const smp = outline.sampled;
+      if (smp.length === 1) {
+        ctx.globalAlpha = smp[0].a;
+        ctx.fillStyle = smp[0].c;
+        ctx.beginPath();
+        ctx.arc(smp[0].x, smp[0].y, Math.max(0.05, smp[0].w / 2), 0, Math.PI * 2);
+        ctx.fill();
+      }
+      for (let i = 0; i < smp.length - 1; i++) {
+        const a = smp[i], b = smp[i + 1];
+        let dx = b.x - a.x, dy = b.y - a.y;
+        const len = Math.hypot(dx, dy) || 1;
+        dx /= len; dy /= len;
+        const ra = Math.max(0.05, a.w / 2), rb = Math.max(0.05, b.w / 2);
+        ctx.globalAlpha = (a.a + b.a) / 2;
+        ctx.fillStyle = vecLerpColor(a.c, b.c, 0.5);
+        ctx.beginPath();
+        ctx.moveTo(a.x - dy * ra, a.y + dx * ra);
+        ctx.lineTo(b.x - dy * rb, b.y + dx * rb);
+        ctx.lineTo(b.x + dy * rb, b.y - dx * rb);
+        ctx.lineTo(a.x + dy * ra, a.y - dx * ra);
+        ctx.closePath();
+        ctx.fill();
+        ctx.beginPath();
+        ctx.arc(b.x, b.y, rb, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+  // Cache raster: re-renderiza só se a versão dos traços mudou (ou o
+  // tamanho), e só o retângulo sujo quando ele é dado.
+  function vectorCacheStale(l) {
+    return isVectorLayer(l) &&
+      (l._vecCacheVer !== (l._vecVer || 0) ||
+       l.canvas.width !== state.w || l.canvas.height !== state.h);
+  }
+  function touchVector(l, dirtyRect) {
+    if (!l) return;
+    l._vecVer = (l._vecVer || 0) + 1;
+    if (dirtyRect) {
+      const d = l._vecDirtyRect;
+      l._vecDirtyRect = d
+        ? { x0: Math.min(d.x0, dirtyRect.x0), y0: Math.min(d.y0, dirtyRect.y0),
+            x1: Math.max(d.x1, dirtyRect.x1), y1: Math.max(d.y1, dirtyRect.y1) }
+        : { ...dirtyRect };
+    } else {
+      l._vecDirtyRect = null;
+    }
+    touchLayerPixels(l);
+    state._thumbDirty = true;
+  }
+  function renderVectorLayer(l, force) {
+    if (!isVectorLayer(l)) return false;
+    if (!force && !vectorCacheStale(l)) return false;
+    detachCowLayer(l); // redesenhar o cache não pode sujar snapshot (4.1)
+    if (l.canvas.width !== state.w || l.canvas.height !== state.h) {
+      l.canvas.width = state.w;
+      l.canvas.height = state.h;
+      l.ctx = l.canvas.getContext('2d', { willReadFrequently: true });
+      l._vecDirtyRect = null;
+    }
+    const dirty = (!force && l._vecDirtyRect) ? l._vecDirtyRect : null;
+    const ctx = l.ctx;
+    ctx.save();
+    if (dirty) {
+      const x0 = Math.max(0, Math.floor(dirty.x0)), y0 = Math.max(0, Math.floor(dirty.y0));
+      const x1 = Math.min(state.w, Math.ceil(dirty.x1)), y1 = Math.min(state.h, Math.ceil(dirty.y1));
+      if (x1 > x0 && y1 > y0) {
+        ctx.beginPath();
+        ctx.rect(x0, y0, x1 - x0, y1 - y0);
+        ctx.clip();
+        ctx.clearRect(x0, y0, x1 - x0, y1 - y0);
+        l.vector.strokes.forEach(s => {
+          const b = vectorStrokeBounds(s, 2);
+          if (b && b.x1 >= x0 && b.x0 <= x1 && b.y1 >= y0 && b.y0 <= y1) {
+            drawVectorStroke(ctx, s);
+          }
+        });
+      }
+    } else {
+      ctx.clearRect(0, 0, state.w, state.h);
+      l.vector.strokes.forEach(s => drawVectorStroke(ctx, s));
+    }
+    ctx.restore();
+    l._vecCacheVer = l._vecVer || 0;
+    l._vecDirtyRect = null;
+    return true;
+  }
+  function ensureVectorRaster(l) {
+    if (isVectorLayer(l)) renderVectorLayer(l, false);
+  }
+  function vecDistToSegment(px, py, a, b) {
+    const dx = b[0] - a[0], dy = b[1] - a[1];
+    const len2 = dx * dx + dy * dy;
+    let t = len2 ? ((px - a[0]) * dx + (py - a[1]) * dy) / len2 : 0;
+    t = Math.max(0, Math.min(1, t));
+    return { dist: Math.hypot(px - (a[0] + dx * t), py - (a[1] + dy * t)), t };
+  }
+  function vectorHitPoint(strokes, x, y, maxDist) {
+    let best = null;
+    (strokes || []).forEach((s, si) => {
+      (s.points || []).forEach((p, pi) => {
+        const dist = Math.hypot(p[0] - x, p[1] - y);
+        if (dist <= maxDist && (!best || dist < best.dist)) {
+          best = { strokeIdx: si, pointIdx: pi, dist };
+        }
+      });
+    });
+    return best;
+  }
+  function vectorHitStroke(strokes, x, y, maxDist) {
+    let best = null;
+    (strokes || []).forEach((s, si) => {
+      const pts = s.points || [];
+      const consider = (dist, pi) => {
+        if (dist <= maxDist && (!best || dist < best.dist)) {
+          best = { strokeIdx: si, pointIdx: pi, dist };
+        }
+      };
+      if (pts.length === 1) {
+        consider(Math.hypot(pts[0][0] - x, pts[0][1] - y) - pts[0][2] / 2, 0);
+      }
+      for (let i = 0; i < pts.length - 1; i++) {
+        const hit = vecDistToSegment(x, y, pts[i], pts[i + 1]);
+        const w = pts[i][2] + (pts[i + 1][2] - pts[i][2]) * hit.t;
+        consider(hit.dist - w / 2, hit.t < 0.5 ? i : i + 1);
+      }
+    });
+    return best;
+  }
+  // Borracha vetorial: apaga o TRECHO dentro do raio, partindo o
+  // traço nos pedaços que sobram (não apaga o traço inteiro).
+  function vectorEraseAt(strokes, x, y, radius) {
+    const r = Math.max(0.1, Number(radius) || 1);
+    let changed = false;
+    let removed = 0;
+    let bounds = null;
+    const growBounds = b => {
+      if (!b) return;
+      bounds = bounds
+        ? { x0: Math.min(bounds.x0, b.x0), y0: Math.min(bounds.y0, b.y0),
+            x1: Math.max(bounds.x1, b.x1), y1: Math.max(bounds.y1, b.y1) }
+        : { ...b };
+    };
+    const usedIds = new Set((strokes || []).map(s => s.id));
+    const out = [];
+    (strokes || []).forEach(s => {
+      const pts = s.points || [];
+      const near = pts.some((p, i) => {
+        if (Math.hypot(p[0] - x, p[1] - y) <= r + p[2] / 2 + 2) return true;
+        if (i + 1 < pts.length) {
+          const hit = vecDistToSegment(x, y, p, pts[i + 1]);
+          return hit.dist <= r + Math.max(p[2], pts[i + 1][2]) / 2;
+        }
+        return false;
+      });
+      if (!near) { out.push(s); return; }
+      // Subdivide só para achar a fronteira do trecho apagado.
+      const expanded = [];
+      pts.forEach((p, i) => {
+        if (i === 0) { expanded.push(p); return; }
+        const prev = pts[i - 1];
+        const dist = Math.hypot(p[0] - prev[0], p[1] - prev[1]);
+        const n = Math.max(1, Math.min(64, Math.ceil(dist / 1.5)));
+        for (let k = 1; k <= n; k++) {
+          const q = vecInterpPoint(prev, p, k / n);
+          expanded.push([vecRound(q.x), vecRound(q.y), vecRound(q.w),
+                         vecRound(q.p, 3), q.c, vecRound(q.a, 3)]);
+        }
+      });
+      const runs = [];
+      let run = [];
+      expanded.forEach(p => {
+        if (Math.hypot(p[0] - x, p[1] - y) <= r + p[2] / 2) {
+          removed++;
+          if (run.length) { runs.push(run); run = []; }
+        } else {
+          run.push(p);
+        }
+      });
+      if (run.length) runs.push(run);
+      if (runs.length === 1 && runs[0].length === expanded.length) {
+        out.push(s);
+        return;
+      }
+      changed = true;
+      growBounds(vectorStrokeBounds(s, 16));
+      runs.forEach((runPts, ri) => {
+        if (!runPts.length) return;
+        let id = ri === 0 ? s.id : s.id + '~' + ri;
+        let suffix = ri;
+        while (ri > 0 && usedIds.has(id)) id = s.id + '~' + (++suffix);
+        usedIds.add(id);
+        out.push({ id, tool: s.tool, smooth: s.smooth,
+                   color: runPts[0][4], points: runPts });
+      });
+    });
+    return { strokes: out, changed, removedPoints: removed, bounds };
+  }
+  function vectorMovePoint(strokes, strokeIdx, pointIdx, x, y) {
+    const s = (strokes || [])[strokeIdx];
+    if (!s || !s.points[pointIdx]) return false;
+    s.points[pointIdx][0] = vecRound(x);
+    s.points[pointIdx][1] = vecRound(y);
+    return true;
+  }
+  function vectorScaleWidths(strokes, strokeIdx, pointIdx, factor) {
+    const s = (strokes || [])[strokeIdx];
+    if (!s || !(factor > 0)) return false;
+    const idxs = pointIdx == null
+      ? s.points.map((_, i) => i) : [pointIdx];
+    let changed = false;
+    idxs.forEach(i => {
+      if (!s.points[i]) return;
+      const w = vecRound(clampNum(s.points[i][2] * factor, 0.1, 512, s.points[i][2]));
+      if (w !== s.points[i][2]) { s.points[i][2] = w; changed = true; }
+    });
+    return changed;
+  }
+  function vectorDeletePoint(strokes, strokeIdx, pointIdx) {
+    const out = (strokes || []).slice();
+    const s = out[strokeIdx];
+    if (!s || !s.points[pointIdx]) return out;
+    if (s.points.length <= 1) {
+      out.splice(strokeIdx, 1);
+      return out;
+    }
+    out[strokeIdx] = { ...s, points: s.points.filter((_, i) => i !== pointIdx) };
+    out[strokeIdx].color = out[strokeIdx].points[0][4];
+    return out;
+  }
+  function vectorTransformStrokes(strokes, fn, widthScale) {
+    const ws = widthScale > 0 ? widthScale : 1;
+    return (strokes || []).map(s => ({
+      ...s,
+      points: s.points.map(p => {
+        const q = fn(p[0], p[1]);
+        return [vecRound(q[0]), vecRound(q[1]),
+                vecRound(clampNum(p[2] * ws, 0.1, 512, p[2])),
+                p[3], p[4], p[5]];
+      }),
+    }));
+  }
+  // Recorta os traços a um retângulo (Junta/recortar seleção): o
+  // trecho que atravessa a borda é cortado nela, com largura/cor
+  // interpoladas; devolve traços já deslocados por -box.x/-box.y.
+  function vectorClipStrokes(strokes, box) {
+    const out = [];
+    const usedIds = new Set();
+    (strokes || []).forEach(s => {
+      const pts = s.points || [];
+      const runs = [];
+      let run = [];
+      const pushRun = () => { if (run.length) { runs.push(run); run = []; } };
+      const clipSeg = (a, b) => {
+        let t0 = 0, t1 = 1;
+        const dx = b[0] - a[0], dy = b[1] - a[1];
+        const edges = [[-dx, a[0] - box.x], [dx, box.x + box.w - a[0]],
+                       [-dy, a[1] - box.y], [dy, box.y + box.h - a[1]]];
+        for (const [p, q] of edges) {
+          if (Math.abs(p) < 1e-9) { if (q < 0) return null; continue; }
+          const t = q / p;
+          if (p < 0) { if (t > t1) return null; if (t > t0) t0 = t; }
+          else { if (t < t0) return null; if (t < t1) t1 = t; }
+        }
+        return [t0, t1];
+      };
+      const at = (a, b, t) => {
+        const q = vecInterpPoint(a, b, t);
+        return [vecRound(q.x - box.x), vecRound(q.y - box.y),
+                vecRound(q.w), vecRound(q.p, 3), q.c, vecRound(q.a, 3)];
+      };
+      if (pts.length === 1) {
+        const p = pts[0];
+        if (p[0] >= box.x && p[0] <= box.x + box.w &&
+            p[1] >= box.y && p[1] <= box.y + box.h) {
+          run.push(at(p, p, 0));
+        }
+        pushRun();
+      }
+      for (let i = 0; i < pts.length - 1; i++) {
+        const seg = clipSeg(pts[i], pts[i + 1]);
+        if (!seg) { pushRun(); continue; }
+        const [t0, t1] = seg;
+        if (t0 > 0) pushRun();
+        if (!run.length) run.push(at(pts[i], pts[i + 1], t0));
+        run.push(at(pts[i], pts[i + 1], t1));
+        if (t1 < 1) pushRun();
+      }
+      pushRun();
+      runs.forEach((runPts, ri) => {
+        const dedup = runPts.filter((p, i) =>
+          i === 0 || p[0] !== runPts[i - 1][0] || p[1] !== runPts[i - 1][1]);
+        if (!dedup.length) return;
+        let id = ri === 0 && !usedIds.has(s.id) ? s.id : s.id + '~' + ri;
+        let suffix = ri;
+        while (usedIds.has(id)) id = s.id + '~' + (++suffix);
+        usedIds.add(id);
+        out.push({ id, tool: s.tool, smooth: s.smooth,
+                   color: dedup[0][4], points: dedup });
+      });
+    });
+    return out;
+  }
+  function escXml(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+  // Caminho SVG do contorno: Catmull-Rom -> Bézier cúbica fechada,
+  // preservando a largura variável (preenchimento, não stroke fixo).
+  function vectorOutlineSvgPath(points) {
+    const pts = [];
+    (points || []).forEach(p => {
+      const last = pts[pts.length - 1];
+      if (!last || Math.hypot(p[0] - last[0], p[1] - last[1]) >= 0.75) pts.push(p);
+    });
+    if (pts.length > 1) {
+      const first = pts[0], last = pts[pts.length - 1];
+      if (Math.hypot(first[0] - last[0], first[1] - last[1]) < 0.75) pts.pop();
+    }
+    if (!pts.length) return '';
+    const f = v => vecRound(v, 2);
+    if (pts.length < 3) {
+      return 'M' + pts.map(p => f(p[0]) + ' ' + f(p[1])).join('L') + 'Z';
+    }
+    let d = 'M' + f(pts[0][0]) + ' ' + f(pts[0][1]);
+    for (let i = 0; i < pts.length; i++) {
+      const p0 = pts[(i - 1 + pts.length) % pts.length];
+      const p1 = pts[i];
+      const p2 = pts[(i + 1) % pts.length];
+      const p3 = pts[(i + 2) % pts.length];
+      const c1x = p1[0] + (p2[0] - p0[0]) / 6, c1y = p1[1] + (p2[1] - p0[1]) / 6;
+      const c2x = p2[0] - (p3[0] - p1[0]) / 6, c2y = p2[1] - (p3[1] - p1[1]) / 6;
+      d += 'C' + f(c1x) + ' ' + f(c1y) + ' ' + f(c2x) + ' ' + f(c2y) +
+           ' ' + f(p2[0]) + ' ' + f(p2[1]);
+    }
+    return d + 'Z';
+  }
+  function vectorStrokeSvg(stroke) {
+    const outline = vectorStrokeOutline(stroke);
+    if (!outline) return '';
+    if (!outline.varying) {
+      const d = vectorOutlineSvgPath(outline.points);
+      if (!d) return '';
+      const op = outline.alpha < 1
+        ? ' fill-opacity="' + vecRound(outline.alpha, 3) + '"' : '';
+      return '<path d="' + d + '" fill="' + outline.color + '"' + op + '/>';
+    }
+    // Cor/alfa por ponto no SVG: um caminho por segmento amostrado.
+    const smp = outline.sampled;
+    const parts = [];
+    if (smp.length === 1) {
+      parts.push('<circle cx="' + vecRound(smp[0].x) + '" cy="' +
+        vecRound(smp[0].y) + '" r="' + vecRound(Math.max(0.05, smp[0].w / 2)) +
+        '" fill="' + smp[0].c + '" fill-opacity="' + vecRound(smp[0].a, 3) + '"/>');
+    }
+    for (let i = 0; i < smp.length - 1; i++) {
+      const a = smp[i], b = smp[i + 1];
+      let dx = b.x - a.x, dy = b.y - a.y;
+      const len = Math.hypot(dx, dy) || 1;
+      dx /= len; dy /= len;
+      const ra = Math.max(0.05, a.w / 2), rb = Math.max(0.05, b.w / 2);
+      const quad = [[a.x - dy * ra, a.y + dx * ra], [b.x - dy * rb, b.y + dx * rb],
+                    [b.x + dy * rb, b.y - dx * rb], [a.x + dy * ra, a.y - dx * ra]];
+      const d = vectorOutlineSvgPath(quad);
+      if (d) {
+        parts.push('<path d="' + d + '" fill="' +
+          vecLerpColor(a.c, b.c, 0.5) + '" fill-opacity="' +
+          vecRound((a.a + b.a) / 2, 3) + '"/>');
+      }
+    }
+    return parts.join('');
+  }
+  function vectorLayerSvg(strokes) {
+    return (strokes || []).map(vectorStrokeSvg).filter(Boolean).join('');
+  }
+
+  // ---- Quadrinhos: quadros, balões e retícula (Fase 3.1 do plano) ----
+  // Quadro = pasta (ou camada) com panelPoly: o polígono já recortava
+  // as filhas e desenhava a moldura (modelo de quadrinhos); a 3.1
+  // torna isso editável (criar, arrastar vértices, inserir/remover
+  // vértice, cortar em diagonal duplicando o quadro com as filhas
+  // recortadas complementarmente, largura/cor da moldura em
+  // panelFrame) reusando máscara/clipping das filhas como estão.
+  // Balão = camada paramétrica kind:'balloon' (forma + rabinho
+  // arrastável + texto editável dentro, medido/quebrado por largura;
+  // texto que não cabe NUNCA é cortado calado: a fonte encolhe até o
+  // mínimo, depois o balão avisa e desenha tudo, transbordando).
+  // Retícula = camada paramétrica kind:'tone' (padrão procedural
+  // pontos/linhas/cruz/grade, ângulo/densidade/espaçamento, zero
+  // asset), recortável por máscara/clipping/quadro como um padrão.
+  // Balão/retícula guardam os parâmetros no .btpic + data_url raster
+  // de fallback (versão antiga ignora kind/balloon/tone e abre o
+  // raster com a mesma aparência; arquivo antigo abre igual). O
+  // canvas da camada é o cache raster versionado (lazy ao abrir,
+  // como o vetor): máscara/clipping/ajuste/compositor/achatado/PNG/
+  // PDF reaproveitam o caminho raster; PSD rasteriza com aviso; SVG
+  // emite caminho+texto do balão e <pattern> da retícula quando não
+  // há máscara/clipping/quadro/blend (senão rasteriza nomeando).
+  // Editor de imagens apenas; animação/vídeo fora (modelo próprio).
+  const BALLOON_SHAPES = ['ellipse', 'roundrect', 'rect', 'cloud', 'burst', 'thought'];
+  const TONE_PATTERNS = ['dots', 'lines', 'cross', 'grid', 'custom'];
+  // Retícula personalizada (complemento 3.1): imagem do usuário como
+  // tile repetido. Biblioteca própria do usuário no servidor
+  // (patterns/, espelho da de pontas; reserva localStorage), lazy —
+  // só carrega ao abrir o diálogo da retícula. No .btpic o tile vai
+  // EMBUTIDO reduzido (tetos abaixo) + raster de fallback: abre e
+  // continua editável sem a biblioteca, sem inflar o arquivo.
+  const TONE_TILE_MAX_SIDE = 512;
+  const TONE_TILE_MAX_BYTES = 512 * 1024;
+  const TONE_LIB_MAX = 200;
+  const TONE_CACHE_MAX = 8; // tiles decodificados em memória (LRU)
+  const PANEL_MAX_POINTS = 64;
+  function isBalloonLayer(l) {
+    return !!l && l.kind === 'balloon' && !!l.balloon &&
+      BALLOON_SHAPES.includes(l.balloon.shape);
+  }
+  function isToneLayer(l) {
+    return !!l && l.kind === 'tone' && !!l.tone &&
+      TONE_PATTERNS.includes(l.tone.pattern);
+  }
+  function isComicLayer(l) { return isBalloonLayer(l) || isToneLayer(l); }
+  function comicRound(v) { return Math.round(Number(v) * 100) / 100; }
+  function normalizePanelPoly(poly) {
+    if (!Array.isArray(poly)) return null;
+    const pts = [];
+    for (const p of poly.slice(0, PANEL_MAX_POINTS)) {
+      if (!Array.isArray(p) || p.length < 2) continue;
+      const x = Number(p[0]), y = Number(p[1]);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+      const pt = [comicRound(clampNum(x, -8192, 16384, 0)),
+                  comicRound(clampNum(y, -8192, 16384, 0))];
+      if (pts.length && pts[pts.length - 1][0] === pt[0] &&
+          pts[pts.length - 1][1] === pt[1]) continue;
+      pts.push(pt);
+    }
+    if (pts.length > 1 && pts[0][0] === pts[pts.length - 1][0] &&
+        pts[0][1] === pts[pts.length - 1][1]) pts.pop();
+    return pts.length >= 3 ? pts : null;
+  }
+  function normalizePanelFrame(frame) {
+    if (!frame || typeof frame !== 'object') return null;
+    if (frame.version != null && frame.version !== 1) return null;
+    return { version: 1,
+      width: comicRound(clampNum(frame.width, 0, 64, 2)),
+      color: normalizeHexColor(frame.color, '#000000') };
+  }
+  function panelFrameOf(l) {
+    return normalizePanelFrame(l && l.panelFrame) ||
+      { version: 1, width: 2, color: '#000000' };
+  }
+  function panelPolyArea(poly) {
+    let a = 0;
+    (poly || []).forEach((p, i) => {
+      const q = poly[(i + 1) % poly.length];
+      a += p[0] * q[1] - q[0] * p[1];
+    });
+    return a / 2;
+  }
+  function panelPolyCentroid(poly) {
+    const pts = normalizePanelPoly(poly) || [[0, 0], [1, 0], [1, 1]];
+    let x = 0, y = 0;
+    pts.forEach(p => { x += p[0]; y += p[1]; });
+    return [x / pts.length, y / pts.length];
+  }
+  // Recorta o polígono pelo semiplano nx*x+ny*y <= c (Sutherland).
+  function panelClipHalfPlane(poly, nx, ny, c) {
+    const pts = normalizePanelPoly(poly) || [];
+    const out = [];
+    const val = p => nx * p[0] + ny * p[1] - c;
+    pts.forEach((p, i) => {
+      const q = pts[(i + 1) % pts.length];
+      const vp = val(p), vq = val(q);
+      if (vp <= 0) out.push(p);
+      if ((vp < 0 && vq > 0) || (vp > 0 && vq < 0)) {
+        const t = vp / (vp - vq);
+        out.push([comicRound(p[0] + (q[0] - p[0]) * t),
+                  comicRound(p[1] + (q[1] - p[1]) * t)]);
+      }
+    });
+    return normalizePanelPoly(out);
+  }
+  // Corte diagonal do quadro: dir 'down' = diagonal ↘ (canto sup.-
+  // esquerdo p/ inf.-direito), 'up' = ↗. gutter = respiro entre os
+  // dois quadros resultantes (cada lado recua gutter/2 da diagonal).
+  function panelSplitDiagonal(poly, dir, gutter) {
+    const pts = normalizePanelPoly(poly);
+    if (!pts) return null;
+    const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+    const w = Math.max(...xs) - Math.min(...xs);
+    const h = Math.max(...ys) - Math.min(...ys);
+    if (w < 8 || h < 8) return null;
+    const [cx, cy] = panelPolyCentroid(pts);
+    // Normal à diagonal: ↘ tem direção (w,h), normal (-h,w)/len.
+    let nx = dir === 'up' ? h : -h, ny = dir === 'up' ? w : w;
+    const len = Math.hypot(nx, ny) || 1;
+    nx /= len; ny /= len;
+    const c = nx * cx + ny * cy;
+    const g = Math.max(0, Number(gutter) || 0) / 2;
+    const a = panelClipHalfPlane(pts, nx, ny, c - g);
+    const b = panelClipHalfPlane(pts, -nx, -ny, -(c + g));
+    if (!a || !b || Math.abs(panelPolyArea(a)) < 16 ||
+        Math.abs(panelPolyArea(b)) < 16) return null;
+    return [a, b];
+  }
+  function panelHitVertex(poly, x, y, tol) {
+    const pts = normalizePanelPoly(poly) || [];
+    let best = -1, bestD = tol;
+    pts.forEach((p, i) => {
+      const d = Math.hypot(p[0] - x, p[1] - y);
+      if (d <= bestD) { bestD = d; best = i; }
+    });
+    return best;
+  }
+  function panelHitEdge(poly, x, y, tol) {
+    const pts = normalizePanelPoly(poly) || [];
+    let best = -1, bestD = tol, bestPt = null;
+    pts.forEach((p, i) => {
+      const q = pts[(i + 1) % pts.length];
+      const dx = q[0] - p[0], dy = q[1] - p[1];
+      const len2 = dx * dx + dy * dy || 1;
+      const t = Math.max(0, Math.min(1,
+        ((x - p[0]) * dx + (y - p[1]) * dy) / len2));
+      const px = p[0] + dx * t, py = p[1] + dy * t;
+      const d = Math.hypot(px - x, py - y);
+      if (d <= bestD) { bestD = d; best = i; bestPt = [comicRound(px), comicRound(py)]; }
+    });
+    return best < 0 ? null : { edge: best, point: bestPt, dist: bestD };
+  }
+  function panelPointInPoly(poly, x, y) {
+    const pts = normalizePanelPoly(poly) || [];
+    let inside = false;
+    pts.forEach((p, i) => {
+      const q = pts[(i + 1) % pts.length];
+      if ((p[1] > y) !== (q[1] > y) &&
+          x < (q[0] - p[0]) * (y - p[1]) / (q[1] - p[1]) + p[0]) {
+        inside = !inside;
+      }
+    });
+    return inside;
+  }
+  function normalizeBalloonText(td) {
+    const src = (td && typeof td === 'object') ? td : {};
+    return {
+      text: String(src.text == null ? '' : src.text).slice(0, 4000),
+      font: String(src.font || 'Comic Sans MS').slice(0, 64),
+      size: comicRound(clampNum(src.size, 4, 600, 28)),
+      bold: src.bold !== false, italic: !!src.italic,
+      color: normalizeHexColor(src.color, '#111111'),
+      lineHeight: comicRound(clampNum(src.lineHeight, 0.8, 2.5, 1.15)),
+    };
+  }
+  function normalizeBalloon(value) {
+    if (!value || typeof value !== 'object') return null;
+    if (value.version != null && value.version !== 1) return null;
+    const tail = (value.tail && typeof value.tail === 'object') ? value.tail : {};
+    return {
+      version: 1,
+      shape: BALLOON_SHAPES.includes(value.shape) ? value.shape : 'ellipse',
+      cx: comicRound(clampNum(value.cx, -8192, 16384, 0)),
+      cy: comicRound(clampNum(value.cy, -8192, 16384, 0)),
+      rx: comicRound(clampNum(value.rx, 8, 8192, 120)),
+      ry: comicRound(clampNum(value.ry, 8, 8192, 70)),
+      fill: normalizeHexColor(value.fill, '#ffffff'),
+      stroke: normalizeHexColor(value.stroke, '#111111'),
+      strokeWidth: comicRound(clampNum(value.strokeWidth, 0, 64, 3)),
+      tail: {
+        x: comicRound(clampNum(tail.x, -8192, 16384, 0)),
+        y: comicRound(clampNum(tail.y, -8192, 16384, 0)),
+        width: comicRound(clampNum(tail.width, 2, 512, 26)),
+        curve: comicRound(clampNum(tail.curve, -1, 1, 0)),
+        hidden: !!tail.hidden,
+      },
+      textData: normalizeBalloonText(value.textData),
+    };
+  }
+  function balloonDefaults(w, h) {
+    const rx = Math.max(40, Math.round(Math.min(w, h) * 0.22));
+    const ry = Math.max(28, Math.round(rx * 0.62));
+    const cx = Math.round(w / 2), cy = Math.round(h * 0.32);
+    return normalizeBalloon({
+      shape: 'ellipse', cx, cy, rx, ry,
+      tail: { x: cx - Math.round(rx * 0.5), y: cy + ry + Math.round(ry * 0.9),
+              width: Math.max(10, Math.round(rx * 0.22)) },
+      textData: { text: 'Texto do balão', size: Math.max(12, Math.round(ry * 0.34)) },
+    });
+  }
+  // Largura útil do texto dentro da forma (elipse/nuvem/pensamento
+  // estreitam nas bordas; retângulo aproveita quase tudo).
+  function balloonInnerBox(b) {
+    const n = normalizeBalloon(b);
+    const fx = (n.shape === 'rect' || n.shape === 'roundrect') ? 0.86 : 0.72;
+    const fy = (n.shape === 'rect' || n.shape === 'roundrect') ? 0.84 : 0.68;
+    return { w: Math.max(8, n.rx * 2 * fx), h: Math.max(8, n.ry * 2 * fy) };
+  }
+  // Quebra o texto por largura usando measure(texto, tamanho)->px.
+  // Palavra maior que a caixa quebra por caractere (nunca some).
+  function balloonWrapText(text, maxW, size, measure) {
+    const lines = [];
+    String(text == null ? '' : text).split('\n').forEach(par => {
+      const words = par.split(/\s+/).filter(Boolean);
+      if (!words.length) { lines.push(''); return; }
+      let line = '';
+      const pushWord = word => {
+        let rest = word;
+        while (rest && measure(rest, size) > maxW) {
+          let cut = 1;
+          while (cut < rest.length &&
+                 measure(rest.slice(0, cut + 1), size) <= maxW) cut++;
+          lines.push(rest.slice(0, cut));
+          rest = rest.slice(cut);
+        }
+        return rest;
+      };
+      words.forEach(word => {
+        const cand = line ? line + ' ' + word : word;
+        if (measure(cand, size) <= maxW) { line = cand; return; }
+        if (line) lines.push(line);
+        line = pushWord(word);
+      });
+      if (line) lines.push(line);
+    });
+    return lines.length ? lines : [''];
+  }
+  // Layout do texto: encolhe a fonte até caber (mínimo 8px ou 40% do
+  // tamanho pedido, o maior); se ainda não couber, overflow=true e
+  // TODAS as linhas voltam (quem desenha mostra tudo e avisa).
+  function balloonTextLayout(b, measure) {
+    const n = normalizeBalloon(b);
+    const box = balloonInnerBox(n);
+    const wanted = n.textData.size;
+    const minSize = Math.max(8, Math.round(wanted * 0.4));
+    let size = wanted, lines = balloonWrapText(n.textData.text, box.w, size, measure);
+    const fits = (ls, s) => ls.length * s * n.textData.lineHeight <= box.h &&
+      ls.every(l => measure(l, s) <= box.w + 0.5);
+    while (!fits(lines, size) && size > minSize) {
+      size = Math.max(minSize, Math.floor(size * 0.92));
+      lines = balloonWrapText(n.textData.text, box.w, size, measure);
+    }
+    return { lines, size, wanted, box,
+             overflow: !fits(lines, size),
+             height: lines.length * size * n.textData.lineHeight };
+  }
+  // Contorno da forma como pontos (nuvem/estouro = raio ondulado;
+  // pensamento = elipse; retângulos = cantos). Serve canvas e SVG.
+  function balloonShapePoints(b, segments) {
+    const n = normalizeBalloon(b);
+    const seg = Math.max(12, Math.min(128, Math.round(segments || 64)));
+    if (n.shape === 'rect' || n.shape === 'roundrect') {
+      const r = n.shape === 'rect' ? 0 : Math.min(n.rx, n.ry) * 0.35;
+      const pts = [];
+      [[n.cx - n.rx + r, n.cy - n.ry], [n.cx + n.rx - r, n.cy - n.ry],
+       [n.cx + n.rx, n.cy - n.ry + r], [n.cx + n.rx, n.cy + n.ry - r],
+       [n.cx + n.rx - r, n.cy + n.ry], [n.cx - n.rx + r, n.cy + n.ry],
+       [n.cx - n.rx, n.cy + n.ry - r], [n.cx - n.rx, n.cy - n.ry + r],
+      ].forEach(p => pts.push([comicRound(p[0]), comicRound(p[1])]));
+      return pts;
+    }
+    const pts = [];
+    for (let i = 0; i < seg; i++) {
+      const a = i / seg * Math.PI * 2;
+      let f = 1;
+      if (n.shape === 'cloud') f = 1 + 0.09 * Math.sin(a * 9);
+      else if (n.shape === 'burst') f = (i % 2 ? 0.82 : 1.08);
+      pts.push([comicRound(n.cx + Math.cos(a) * n.rx * f),
+                comicRound(n.cy + Math.sin(a) * n.ry * f)]);
+    }
+    return pts;
+  }
+  // Rabinho: base = dois pontos na borda virados para a ponta,
+  // ponta arrastável, controle da curva (curve -1..1 desloca o meio).
+  function balloonTailGeometry(b) {
+    const n = normalizeBalloon(b);
+    const dx = n.tail.x - n.cx, dy = n.tail.y - n.cy;
+    const dist = Math.hypot(dx, dy) || 1;
+    const ux = dx / dist, uy = dy / dist;
+    // Ponto da borda da elipse na direção da ponta.
+    const edge = 1 / Math.sqrt((ux / n.rx) ** 2 + (uy / n.ry) ** 2);
+    const bx = n.cx + ux * edge * 0.92, by = n.cy + uy * edge * 0.92;
+    const half = Math.max(2, n.tail.width / 2);
+    const px = -uy, py = ux;
+    const baseA = [comicRound(bx + px * half), comicRound(by + py * half)];
+    const baseB = [comicRound(bx - px * half), comicRound(by - py * half)];
+    const midX = (bx + n.tail.x) / 2 + px * n.tail.curve * dist * 0.25;
+    const midY = (by + n.tail.y) / 2 + py * n.tail.curve * dist * 0.25;
+    return { baseA, baseB, tip: [n.tail.x, n.tail.y],
+             ctrlA: [comicRound((baseA[0] + midX) / 2), comicRound((baseA[1] + midY) / 2)],
+             ctrlB: [comicRound((baseB[0] + midX) / 2), comicRound((baseB[1] + midY) / 2)],
+             inside: dist <= edge };
+  }
+  function balloonBounds(b) {
+    const n = normalizeBalloon(b);
+    const pts = balloonShapePoints(n, 32);
+    if (!n.tail.hidden) pts.push([n.tail.x, n.tail.y]);
+    const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+    return { x: Math.min(...xs), y: Math.min(...ys),
+             w: Math.max(...xs) - Math.min(...xs),
+             h: Math.max(...ys) - Math.min(...ys) };
+  }
+  function normalizeToneCustom(value) {
+    if (!value || typeof value !== 'object') return null;
+    const tile = value.tile;
+    if (typeof tile !== 'string' ||
+        !tile.startsWith('data:image/png;base64,')) return null;
+    if (tile.length > (TONE_TILE_MAX_BYTES * 4 / 3) + 64) return null;
+    const w = Math.round(Number(value.w)), h = Math.round(Number(value.h));
+    if (!(w >= 1 && w <= TONE_TILE_MAX_SIDE &&
+          h >= 1 && h <= TONE_TILE_MAX_SIDE)) return null;
+    const id = /^[A-Za-z0-9_-]{1,64}$/.test(String(value.id || ''))
+      ? String(value.id) : '';
+    return { id, name: String(value.name || 'Padrão').slice(0, 60), w, h, tile };
+  }
+  function normalizeTone(value) {
+    if (!value || typeof value !== 'object') return null;
+    if (value.version != null && value.version !== 1) return null;
+    const pattern = TONE_PATTERNS.includes(value.pattern)
+      ? value.pattern : 'dots';
+    const custom = normalizeToneCustom(value.custom);
+    // Custom sem tile válido nos tetos: camada volta a raster do
+    // data_url (fallback), nunca inventa padrão.
+    if (pattern === 'custom' && !custom) return null;
+    const out = {
+      version: 1,
+      pattern,
+      angle: comicRound(clampNum(value.angle, -180, 180, 45)),
+      spacing: comicRound(clampNum(value.spacing, 3, 256, 14)),
+      density: comicRound(clampNum(value.density, 1, 100, 35)),
+      color: normalizeHexColor(value.color, '#111111'),
+      offsetX: comicRound(clampNum(value.offsetX, -8192, 8192, 0)),
+      offsetY: comicRound(clampNum(value.offsetY, -8192, 8192, 0)),
+      scale: comicRound(clampNum(value.scale, 5, 800, 100)),
+      opacity: comicRound(clampNum(value.opacity, 1, 100, 100)),
+    };
+    if (custom) out.custom = custom;
+    return out;
+  }
+  // Cache LRU dos tiles decodificados (canvas), teto pequeno: tile
+  // máx. 512×512 ≈ 1 MB decodificado; 8 ≈ 8 MB no pior caso.
+  const _toneTileCache = new Map();
+  function toneTileKey(custom) {
+    return (custom.id || '') + ':' + custom.tile.length + ':' +
+      custom.tile.slice(-24);
+  }
+  function toneTileCanvas(custom) {
+    if (!custom) return null;
+    const key = toneTileKey(custom);
+    const hit = _toneTileCache.get(key);
+    if (hit) { _toneTileCache.delete(key); _toneTileCache.set(key, hit); }
+    return hit || null;
+  }
+  function toneTileStore(custom, canvas) {
+    const key = toneTileKey(custom);
+    _toneTileCache.delete(key);
+    _toneTileCache.set(key, canvas);
+    while (_toneTileCache.size > TONE_CACHE_MAX) {
+      _toneTileCache.delete(_toneTileCache.keys().next().value);
+    }
+    return canvas;
+  }
+  // Decodifica o tile embutido sob demanda (lazy). cb(canvas|null).
+  function ensureToneTile(custom, cb) {
+    const hit = toneTileCanvas(custom);
+    if (hit) { if (cb) cb(hit); return hit; }
+    const im = new Image();
+    im.onload = () => {
+      const c = makeMaskCanvas(Math.max(1, im.naturalWidth),
+                               Math.max(1, im.naturalHeight));
+      c.getContext('2d').drawImage(im, 0, 0);
+      toneTileStore(custom, c);
+      if (cb) cb(c);
+    };
+    im.onerror = () => { if (cb) cb(null); };
+    im.src = custom.tile;
+    return null;
+  }
+  // Reduz uma imagem-fonte ao tile da biblioteca/.btpic: lado máx.
+  // 512 e PNG máx. 512 KB (encolhe até caber; piso 32px). Devolve
+  // {w,h,tile,shrunk} ou null. Puro o bastante p/ teste com canvas fake.
+  function toneTileFromCanvas(srcCanvas, makeCanvas) {
+    const mk = makeCanvas || ((w, h) => makeMaskCanvas(w, h));
+    let w = srcCanvas.width, h = srcCanvas.height;
+    if (!(w >= 1 && h >= 1)) return null;
+    const k0 = Math.min(1, TONE_TILE_MAX_SIDE / Math.max(w, h));
+    w = Math.max(1, Math.round(w * k0)); h = Math.max(1, Math.round(h * k0));
+    let shrunk = k0 < 1;
+    for (;;) {
+      const c = mk(w, h);
+      c.getContext('2d').drawImage(srcCanvas, 0, 0, w, h);
+      const tile = c.toDataURL('image/png');
+      const bytes = Math.floor((tile.length - tile.indexOf(',') - 1) * 3 / 4);
+      if (bytes <= TONE_TILE_MAX_BYTES || Math.max(w, h) <= 32) {
+        return bytes <= TONE_TILE_MAX_BYTES
+          ? { w, h, tile, canvas: c, shrunk } : null;
+      }
+      w = Math.max(1, Math.round(w / 2)); h = Math.max(1, Math.round(h / 2));
+      shrunk = true;
+    }
+  }
+  function toneDefaults() {
+    return normalizeTone({ pattern: 'dots', angle: 45, spacing: 14, density: 35 });
+  }
+  // Geometria do padrão: densidade = cobertura aproximada (% da área
+  // pintada). Ponto: raio pela área do círculo na célula; linha:
+  // espessura = densidade% do espaçamento (cruz/grade dividem).
+  function toneGeometry(tone) {
+    const t = normalizeTone(tone) || toneDefaults();
+    const frac = t.density / 100;
+    const dotR = Math.max(0.4, t.spacing * Math.sqrt(frac / Math.PI));
+    const lineW = Math.max(0.4, t.spacing *
+      (t.pattern === 'lines' ? frac : 1 - Math.sqrt(1 - frac)));
+    return { spacing: t.spacing, dotR: comicRound(dotR),
+             lineW: comicRound(lineW), angle: t.angle };
+  }
+  function comicTransformParams(l, fn, scale) {
+    // fn(x,y)->[x,y] aplicado à geometria; scale p/ tamanhos.
+    const s = scale == null ? 1 : scale;
+    if (isBalloonLayer(l)) {
+      const b = normalizeBalloon(l.balloon);
+      [b.cx, b.cy] = fn(b.cx, b.cy);
+      [b.tail.x, b.tail.y] = fn(b.tail.x, b.tail.y);
+      b.rx *= Math.abs(s); b.ry *= Math.abs(s);
+      b.tail.width *= Math.abs(s);
+      b.strokeWidth *= Math.abs(s);
+      b.textData.size = Math.max(4, b.textData.size * Math.abs(s));
+      l.balloon = normalizeBalloon(b);
+      touchComic(l);
+    } else if (isToneLayer(l)) {
+      const t = normalizeTone(l.tone);
+      t.spacing = Math.max(3, t.spacing * Math.abs(s));
+      t.scale = Math.max(5, (t.scale || 100) * Math.abs(s));
+      [t.offsetX, t.offsetY] = fn(t.offsetX, t.offsetY);
+      l.tone = normalizeTone(t);
+      touchComic(l);
+    }
+    if (l.panelPoly) {
+      l.panelPoly = normalizePanelPoly(l.panelPoly.map(p => fn(p[0], p[1]))) || l.panelPoly;
+    }
+  }
+  function touchComic(l) {
+    if (!l) return;
+    l._comicVer = (l._comicVer || 0) + 1;
+    touchLayerPixels(l);
+  }
+  function comicCacheStale(l) {
+    return isComicLayer(l) && (l._comicCacheVer || 0) !== (l._comicVer || 0);
+  }
+  let _balloonMeasureCtx = null;
+  function balloonMeasure(td) {
+    if (!_balloonMeasureCtx) {
+      _balloonMeasureCtx = makeMaskCanvas(4, 4).getContext('2d');
+    }
+    return (text, size) => {
+      _balloonMeasureCtx.font = (td.italic ? 'italic ' : '') +
+        (td.bold ? 'bold ' : '') + size + 'px "' + td.font + '", sans-serif';
+      return _balloonMeasureCtx.measureText(text).width;
+    };
+  }
+  function balloonPath(ctx, b) {
+    const pts = balloonShapePoints(b, 72);
+    ctx.beginPath();
+    pts.forEach((p, i) => { if (i === 0) ctx.moveTo(p[0], p[1]); else ctx.lineTo(p[0], p[1]); });
+    ctx.closePath();
+  }
+  function renderBalloonLayer(l) {
+    detachCowLayer(l); // idem: cache compartilhado com snapshot (4.1)
+    const b = normalizeBalloon(l.balloon);
+    l.balloon = b;
+    const ctx = l.ctx;
+    ctx.save();
+    ctx.clearRect(0, 0, l.canvas.width, l.canvas.height);
+    ctx.lineJoin = 'round';
+    // Rabinho primeiro; o preenchimento da forma cobre a base dele.
+    if (!b.tail.hidden && b.shape !== 'thought') {
+      const g = balloonTailGeometry(b);
+      ctx.beginPath();
+      ctx.moveTo(g.baseA[0], g.baseA[1]);
+      ctx.quadraticCurveTo(g.ctrlA[0], g.ctrlA[1], g.tip[0], g.tip[1]);
+      ctx.quadraticCurveTo(g.ctrlB[0], g.ctrlB[1], g.baseB[0], g.baseB[1]);
+      ctx.closePath();
+      ctx.fillStyle = b.fill; ctx.fill();
+      if (b.strokeWidth > 0) {
+        ctx.strokeStyle = b.stroke; ctx.lineWidth = b.strokeWidth; ctx.stroke();
+      }
+    }
+    balloonPath(ctx, b);
+    ctx.fillStyle = b.fill; ctx.fill();
+    if (b.strokeWidth > 0) {
+      ctx.strokeStyle = b.stroke; ctx.lineWidth = b.strokeWidth; ctx.stroke();
+    }
+    if (!b.tail.hidden && b.shape === 'thought') {
+      // Pensamento: bolhinhas diminuindo até a ponta.
+      const g = balloonTailGeometry(b);
+      [0.45, 0.72, 0.92].forEach((t, i) => {
+        const x = b.cx + (b.tail.x - b.cx) * t;
+        const y = b.cy + (b.tail.y - b.cy) * t;
+        const r = Math.max(2, b.tail.width * (0.42 - i * 0.12));
+        ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2);
+        ctx.fillStyle = b.fill; ctx.fill();
+        if (b.strokeWidth > 0) {
+          ctx.strokeStyle = b.stroke; ctx.lineWidth = b.strokeWidth; ctx.stroke();
+        }
+      });
+      void g;
+    }
+    // Texto medido/quebrado; overflow desenha tudo (nunca corta).
+    const td = b.textData;
+    const layout = balloonTextLayout(b, balloonMeasure(td));
+    l._balloonOverflow = layout.overflow;
+    l._balloonLayout = layout;
+    ctx.fillStyle = td.color;
+    ctx.font = (td.italic ? 'italic ' : '') + (td.bold ? 'bold ' : '') +
+      layout.size + 'px "' + td.font + '", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const lineH = layout.size * td.lineHeight;
+    const y0 = b.cy - layout.height / 2 + lineH / 2;
+    layout.lines.forEach((line, i) => {
+      if (line) ctx.fillText(line, b.cx, y0 + i * lineH);
+    });
+    ctx.restore();
+    l._comicCacheVer = l._comicVer || 0;
+    touchLayerPixels(l);
+    return layout;
+  }
+  function renderToneLayer(l) {
+    detachCowLayer(l); // idem: cache compartilhado com snapshot (4.1)
+    const t = normalizeTone(l.tone);
+    l.tone = t;
+    const geo = toneGeometry(t);
+    const ctx = l.ctx;
+    const W = l.canvas.width, H = l.canvas.height;
+    ctx.save();
+    ctx.clearRect(0, 0, W, H);
+    ctx.globalAlpha = (t.opacity == null ? 100 : t.opacity) / 100;
+    if (t.pattern === 'custom' && t.custom) {
+      const tile = toneTileCanvas(t.custom);
+      if (!tile) {
+        // Tile ainda não decodificado: mantém o raster atual (não
+        // apaga a arte) e re-renderiza quando decodificar (lazy).
+        ctx.restore();
+        ensureToneTile(t.custom, c => {
+          if (c && isToneLayer(l)) { touchComic(l); renderToneLayer(l);
+            state._thumbDirty = true; renderAll(); }
+        });
+        return;
+      }
+      const sc = (t.scale || 100) / 100;
+      const pat = ctx.createPattern(tile, 'repeat');
+      ctx.translate(W / 2 + t.offsetX, H / 2 + t.offsetY);
+      ctx.rotate(t.angle * Math.PI / 180);
+      ctx.scale(sc, sc);
+      const diag = Math.ceil(Math.hypot(W, H)) / sc + Math.max(tile.width, tile.height) * 2;
+      ctx.fillStyle = pat;
+      ctx.fillRect(-diag / 2, -diag / 2, diag, diag);
+      ctx.restore();
+      l._comicCacheVer = l._comicVer || 0;
+      touchLayerPixels(l);
+      return;
+    }
+    ctx.fillStyle = t.color;
+    ctx.strokeStyle = t.color;
+    // Padrão procedural em espaço girado cobrindo a diagonal da
+    // página; sem tile gigante nem asset (só laços limitados pelo
+    // espaçamento mínimo de 3px).
+    const diag = Math.ceil(Math.hypot(W, H)) + geo.spacing * 2;
+    ctx.translate(W / 2 + t.offsetX, H / 2 + t.offsetY);
+    ctx.rotate(t.angle * Math.PI / 180);
+    const sp = geo.spacing;
+    const start = -Math.ceil(diag / 2 / sp) * sp;
+    if (t.pattern === 'dots') {
+      let row = 0;
+      for (let y = start; y <= diag / 2; y += sp, row++) {
+        const off = (row % 2) * sp / 2;
+        for (let x = start + off; x <= diag / 2; x += sp) {
+          ctx.beginPath(); ctx.arc(x, y, geo.dotR, 0, Math.PI * 2); ctx.fill();
+        }
+      }
+    } else {
+      ctx.lineWidth = geo.lineW;
+      ctx.beginPath();
+      for (let x = start; x <= diag / 2; x += sp) {
+        if (t.pattern === 'lines') { ctx.moveTo(-diag / 2, x); ctx.lineTo(diag / 2, x); }
+        else { ctx.moveTo(x, -diag / 2); ctx.lineTo(x, diag / 2); }
+        if (t.pattern === 'grid' || t.pattern === 'cross') {
+          ctx.moveTo(-diag / 2, x); ctx.lineTo(diag / 2, x);
+        }
+      }
+      if (t.pattern === 'cross') {
+        // Cruz = grade girada 45° a mais (X), desenhada no mesmo passe.
+        ctx.save();
+        ctx.rotate(Math.PI / 4);
+        ctx.beginPath();
+        for (let x = start; x <= diag / 2; x += sp) {
+          ctx.moveTo(x, -diag / 2); ctx.lineTo(x, diag / 2);
+          ctx.moveTo(-diag / 2, x); ctx.lineTo(diag / 2, x);
+        }
+        ctx.stroke();
+        ctx.restore();
+      } else ctx.stroke();
+    }
+    ctx.restore();
+    l._comicCacheVer = l._comicVer || 0;
+    touchLayerPixels(l);
+  }
+  function ensureComicRaster(l) {
+    if (!comicCacheStale(l)) return false;
+    if (isBalloonLayer(l)) renderBalloonLayer(l);
+    else if (isToneLayer(l)) renderToneLayer(l);
+    return true;
+  }
+  function balloonSvg(l) {
+    const b = normalizeBalloon(l.balloon);
+    const pts = balloonShapePoints(b, 72);
+    const d = 'M' + pts.map(p => vecRound(p[0]) + ' ' + vecRound(p[1])).join(' L') + ' Z';
+    const parts = [];
+    if (!b.tail.hidden && b.shape !== 'thought') {
+      const g = balloonTailGeometry(b);
+      parts.push('<path d="M' + g.baseA.join(' ') + ' Q' + g.ctrlA.join(' ') +
+        ' ' + g.tip.join(' ') + ' Q' + g.ctrlB.join(' ') + ' ' + g.baseB.join(' ') +
+        ' Z" fill="' + b.fill + '" stroke="' + b.stroke +
+        '" stroke-width="' + b.strokeWidth + '" stroke-linejoin="round"/>');
+    }
+    parts.push('<path d="' + d + '" fill="' + b.fill + '" stroke="' + b.stroke +
+      '" stroke-width="' + b.strokeWidth + '" stroke-linejoin="round"/>');
+    if (!b.tail.hidden && b.shape === 'thought') {
+      [0.45, 0.72, 0.92].forEach((t, i) => {
+        parts.push('<circle cx="' + vecRound(b.cx + (b.tail.x - b.cx) * t) +
+          '" cy="' + vecRound(b.cy + (b.tail.y - b.cy) * t) + '" r="' +
+          vecRound(Math.max(2, b.tail.width * (0.42 - i * 0.12))) +
+          '" fill="' + b.fill + '" stroke="' + b.stroke +
+          '" stroke-width="' + b.strokeWidth + '"/>');
+      });
+    }
+    const td = b.textData;
+    const layout = balloonTextLayout(b, balloonMeasure(td));
+    const lineH = layout.size * td.lineHeight;
+    const y0 = b.cy - layout.height / 2 + lineH / 2;
+    layout.lines.forEach((line, i) => {
+      if (!line) return;
+      parts.push('<text x="' + vecRound(b.cx) + '" y="' +
+        vecRound(y0 + i * lineH) + '" text-anchor="middle" ' +
+        'dominant-baseline="central" font-family="' + escXml(td.font) +
+        '" font-size="' + vecRound(layout.size) + '"' +
+        (td.bold ? ' font-weight="bold"' : '') +
+        (td.italic ? ' font-style="italic"' : '') +
+        ' fill="' + td.color + '">' + escXml(line) + '</text>');
+    });
+    return parts.join('');
+  }
+  function toneSvg(l, idSuffix) {
+    const t = normalizeTone(l.tone);
+    if (t.pattern === 'custom' && t.custom) {
+      const cid = 'bt-tone-' + String(idSuffix || 'x').replace(/[^a-z0-9_-]/gi, '');
+      const sc = (t.scale || 100) / 100;
+      const tw = vecRound(t.custom.w * sc), th = vecRound(t.custom.h * sc);
+      return '<defs><pattern id="' + cid + '" width="' + tw + '" height="' + th +
+        '" patternUnits="userSpaceOnUse" patternTransform="translate(' +
+        vecRound(state.w / 2 + t.offsetX) + ' ' + vecRound(state.h / 2 + t.offsetY) +
+        ') rotate(' + vecRound(t.angle) + ')"><image href="' + t.custom.tile +
+        '" width="' + tw + '" height="' + th + '"/></pattern></defs>' +
+        '<rect width="' + state.w + '" height="' + state.h +
+        '" fill="url(#' + cid + ')" opacity="' +
+        vecRound((t.opacity == null ? 100 : t.opacity) / 100) + '"/>';
+    }
+    const geo = toneGeometry(t);
+    const id = 'bt-tone-' + String(idSuffix || 'x').replace(/[^a-z0-9_-]/gi, '');
+    const sp = geo.spacing;
+    let inner = '';
+    if (t.pattern === 'dots') {
+      inner = '<circle cx="' + sp / 4 + '" cy="' + sp / 4 + '" r="' + geo.dotR +
+        '" fill="' + t.color + '"/><circle cx="' + sp * 0.75 + '" cy="' +
+        sp * 0.75 + '" r="' + geo.dotR + '" fill="' + t.color + '"/>';
+    } else if (t.pattern === 'lines') {
+      inner = '<rect x="0" y="0" width="' + sp + '" height="' + geo.lineW +
+        '" fill="' + t.color + '"/>';
+    } else {
+      inner = '<rect x="0" y="0" width="' + geo.lineW + '" height="' + sp +
+        '" fill="' + t.color + '"/><rect x="0" y="0" width="' + sp +
+        '" height="' + geo.lineW + '" fill="' + t.color + '"/>';
+    }
+    const rot = t.angle + (t.pattern === 'cross' ? 45 : 0);
+    return '<defs><pattern id="' + id + '" width="' + sp + '" height="' + sp +
+      '" patternUnits="userSpaceOnUse" patternTransform="translate(' +
+      vecRound(state.w / 2 + t.offsetX) + ' ' + vecRound(state.h / 2 + t.offsetY) +
+      ') rotate(' + vecRound(rot) + ')">' + inner + '</pattern></defs>' +
+      '<rect width="' + state.w + '" height="' + state.h +
+      '" fill="url(#' + id + ')" opacity="' +
+      vecRound((t.opacity == null ? 100 : t.opacity) / 100) + '"/>';
+  }
+
+
+
+
+  // ---- Objeto inteligente / camada vinculada (Fase 4.3 do plano) ----
+  // Camada kind:'linked' + linkSource apontando para imagem da
+  // Galeria, arquivo de projeto/obra ou outra página do próprio
+  // .btpic. O canvas da camada é o cache raster (tamanho da página,
+  // como vetor/balão/retícula) e também o FALLBACK PORTÁTIL gravado
+  // no data_url: versão antiga abre o raster, fonte movida/apagada
+  // mantém o raster + caminho em estado quebrado (nunca some), e
+  // máscara/clipping/ajuste/compositor/achatado/PNG/PDF reusam o
+  // caminho raster. A fonte decodificada fica em cache LRU com teto
+  // (px + entradas) e só carrega sob demanda (lazy): abrir o
+  // documento mostra o fallback e verifica as fontes da página
+  // ativa em seguida; mudou a fonte, avisa (status + selo na lista)
+  // e atualiza sozinha se autoUpdate estiver ligado. Pintar pixels
+  // na vinculada é bloqueado (a fonte manda) — máscara continua
+  // pintável; "desvincular" vira raster preservando os pixels.
+  // NÃO confundir com l.linked (bool antigo de quadrinhos 🔗).
+  // Editor de imagens apenas; animação/vídeo fora (modelo próprio).
+  const LINK_SOURCE_TYPES = ['gallery', 'project', 'page'];
+  const LINK_CACHE_MAX_PX = 40000000;
+  const LINK_CACHE_MAX_ENTRIES = 8;
+  const LINK_SRC_MAX_SIDE = 8192;
+  const _linkSrcCache = new Map(); // chave -> {canvas, px, stamp}
+  const _linkSrcOrder = [];
+  function isLinkedLayer(l) {
+    return !!l && l.kind === 'linked' && !!l.linkSource &&
+      LINK_SOURCE_TYPES.includes(l.linkSource.sourceType) &&
+      !!String(l.linkSource.ref || '').trim();
+  }
+  function normalizeLinkSource(value) {
+    if (!value || typeof value !== 'object') return null;
+    if (value.version != null && value.version !== 1) return null;
+    if (!LINK_SOURCE_TYPES.includes(value.sourceType)) return null;
+    const ref = String(value.ref || '').trim();
+    if (!ref || ref.length > 1024 || ref.includes('\x00')) return null;
+    const pageIndex = Number.isFinite(Number(value.pageIndex))
+      ? Math.max(-1, Math.min(999, Math.round(Number(value.pageIndex)))) : -1;
+    return {
+      version: 1,
+      sourceType: value.sourceType,
+      ref,
+      name: String(value.name || ref).slice(0, 120),
+      pageId: String(value.pageId || '').slice(0, 80),
+      pageTitle: String(value.pageTitle || '').slice(0, 120),
+      pageIndex,
+      stamp: String(value.stamp || '').slice(0, 80),
+      srcW: Math.round(clampNum(value.srcW, 0, 32768, 0)),
+      srcH: Math.round(clampNum(value.srcH, 0, 32768, 0)),
+      x: comicRound(clampNum(value.x, -16384, 32768, 0)),
+      y: comicRound(clampNum(value.y, -16384, 32768, 0)),
+      w: comicRound(clampNum(value.w, 1, 32768, 100)),
+      h: comicRound(clampNum(value.h, 1, 32768, 100)),
+      rotation: comicRound(clampNum(value.rotation, -360, 360, 0)),
+      flipX: value.flipX === true,
+      flipY: value.flipY === true,
+      autoUpdate: value.autoUpdate !== false,
+    };
+  }
+  // Rótulo/caminho da fonte para lista/painel/estado quebrado: o
+  // caminho nunca some da tela enquanto o vínculo existir.
+  function linkSourceLabel(ls) {
+    if (!ls) return '';
+    const page = ls.pageTitle ? ' · página "' + ls.pageTitle + '"' : '';
+    if (ls.sourceType === 'gallery') return 'Galeria: ' + ls.ref + page;
+    if (ls.sourceType === 'project') return 'Projeto: ' + ls.ref + page;
+    return 'Página deste documento: ' + (ls.pageTitle || ls.ref);
+  }
+  // Posição inicial: tamanho natural se couber, senão encaixa em 90%
+  // da página preservando o aspecto, centrado.
+  function linkedFitPlacement(srcW, srcH, pageW, pageH) {
+    const sw = Math.max(1, Number(srcW) || 1), sh = Math.max(1, Number(srcH) || 1);
+    const k = Math.min(1, (pageW * 0.9) / sw, (pageH * 0.9) / sh);
+    const w = Math.max(1, Math.round(sw * k)), h = Math.max(1, Math.round(sh * k));
+    return { x: Math.round((pageW - w) / 2), y: Math.round((pageH - h) / 2), w, h };
+  }
+  // Transformações da página aplicadas à posição (puras, testáveis):
+  // virar espelha a caixa e alterna flip; girar 90° gira a caixa em
+  // torno do centro e soma a rotação; redimensionar escala ou desloca.
+  function linkedFlipPlacement(ls, axis, pageW, pageH) {
+    const out = { ...ls };
+    if (axis === 'h') { out.x = comicRound(pageW - ls.x - ls.w); out.flipX = !ls.flipX; }
+    else { out.y = comicRound(pageH - ls.y - ls.h); out.flipY = !ls.flipY; }
+    return out;
+  }
+  function linkedRotatePlacement(ls, dir, pageW, pageH) {
+    const cx = ls.x + ls.w / 2, cy = ls.y + ls.h / 2;
+    const ncx = dir >= 0 ? pageH - cy : cy;
+    const ncy = dir >= 0 ? cx : pageW - cx;
+    return { ...ls, x: comicRound(ncx - ls.w / 2), y: comicRound(ncy - ls.h / 2),
+             rotation: comicRound(((ls.rotation + (dir >= 0 ? 90 : -90) + 540) % 360) - 180) };
+  }
+  function linkedResizePlacement(ls, fx, fy, dx, dy, scaleContent) {
+    if (scaleContent) {
+      return { ...ls, x: comicRound(ls.x * fx + (dx || 0)),
+               y: comicRound(ls.y * fy + (dy || 0)),
+               w: Math.max(1, comicRound(ls.w * fx)),
+               h: Math.max(1, comicRound(ls.h * fy)) };
+    }
+    return { ...ls, x: comicRound(ls.x + (dx || 0)),
+             y: comicRound(ls.y + (dy || 0)) };
+  }
+  function linkStampChanged(ls, stamp) {
+    return !!ls && !!stamp && String(ls.stamp || '') !== String(stamp);
+  }
+  function linkedSourceKey(ls) {
+    return [ls.sourceType, ls.ref, ls.pageId || ls.pageIndex].join('|');
+  }
+  function linkedCacheGet(ls) {
+    const key = linkedSourceKey(ls);
+    const hit = _linkSrcCache.get(key);
+    if (hit) {
+      const at = _linkSrcOrder.findIndex(e => e.key === key);
+      if (at >= 0) _linkSrcOrder.splice(at, 1);
+      _linkSrcOrder.push({ key, px: hit.px });
+    }
+    return hit || null;
+  }
+  function linkedCacheStore(ls, canvas, stamp) {
+    const key = linkedSourceKey(ls);
+    const px = canvas.width * canvas.height;
+    if (px > LINK_CACHE_MAX_PX) return canvas; // fonte gigante: usa e solta
+    _linkSrcCache.set(key, { canvas, px, stamp: stamp || '' });
+    const at = _linkSrcOrder.findIndex(e => e.key === key);
+    if (at >= 0) _linkSrcOrder.splice(at, 1);
+    _linkSrcOrder.push({ key, px });
+    maskCacheEvictions(_linkSrcOrder, LINK_CACHE_MAX_PX,
+      LINK_CACHE_MAX_ENTRIES, key).forEach(k => {
+      const i = _linkSrcOrder.findIndex(e => e.key === k);
+      if (i >= 0) _linkSrcOrder.splice(i, 1);
+      const ev = _linkSrcCache.get(k);
+      if (ev && ev.canvas) { ev.canvas.width = 0; ev.canvas.height = 0; }
+      _linkSrcCache.delete(k);
+    });
+    return canvas;
+  }
+  function touchLinked(l) {
+    if (!l) return;
+    l._linkVer = (l._linkVer || 0) + 1;
+    touchLayerPixels(l);
+  }
+  // Desenha a fonte na posição/rotação/espelho. Sem canvas-fonte,
+  // NÃO apaga o fallback: devolve false e a arte continua na tela.
+  function renderLinkedLayer(l, sourceCanvas) {
+    if (!isLinkedLayer(l)) return false;
+    const src = sourceCanvas ||
+      (linkedCacheGet(l.linkSource) || {}).canvas || null;
+    if (!src || !src.width || !src.height) return false;
+    detachCowLayer(l); // cache compartilhado com snapshot (4.1)
+    const ls = normalizeLinkSource(l.linkSource);
+    l.linkSource = ls;
+    const ctx = l.ctx;
+    ctx.save();
+    ctx.clearRect(0, 0, l.canvas.width, l.canvas.height);
+    ctx.imageSmoothingEnabled = ls.rotation !== 0 ||
+      Math.round(ls.w) !== src.width || Math.round(ls.h) !== src.height;
+    ctx.translate(ls.x + ls.w / 2, ls.y + ls.h / 2);
+    if (ls.rotation) ctx.rotate(ls.rotation * Math.PI / 180);
+    ctx.scale(ls.flipX ? -1 : 1, ls.flipY ? -1 : 1);
+    ctx.drawImage(src, -ls.w / 2, -ls.h / 2, ls.w, ls.h);
+    ctx.restore();
+    l._linkCacheVer = l._linkVer || 0;
+    touchLayerPixels(l);
+    return true;
+  }
+  function ensureLinkedRaster(l) {
+    if (!isLinkedLayer(l)) return false;
+    if ((l._linkCacheVer || 0) === (l._linkVer || 0)) return false;
+    return renderLinkedLayer(l);
+  }
+  // Reduz a fonte decodificada aos tetos de cache (lado/px), com
+  // aviso guardado na camada — nunca corta calado.
+  function linkedCapCanvas(src) {
+    const k = Math.min(1, LINK_SRC_MAX_SIDE / Math.max(src.width, src.height),
+      Math.sqrt(LINK_CACHE_MAX_PX / Math.max(1, src.width * src.height)));
+    if (k >= 1) return { canvas: src, reduced: false };
+    const c = makeMaskCanvas(Math.max(1, Math.round(src.width * k)),
+                             Math.max(1, Math.round(src.height * k)));
+    const g = c.getContext('2d');
+    g.imageSmoothingEnabled = true;
+    g.drawImage(src, 0, 0, c.width, c.height);
+    return { canvas: c, reduced: true };
+  }
+  async function linkedDecodeDataUrl(dataUrl) {
+    const im = await new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => reject(new Error('imagem da fonte ilegível'));
+      img.src = dataUrl;
+    });
+    const c = makeMaskCanvas(Math.max(1, im.naturalWidth),
+                             Math.max(1, im.naturalHeight));
+    c.getContext('2d').drawImage(im, 0, 0);
+    return c;
+  }
+  async function fetchLinkedSource(ls, metaOnly) {
+    const q = '/api/linked-source?source=' + encodeURIComponent(ls.sourceType) +
+      '&ref=' + encodeURIComponent(ls.ref) +
+      '&page=' + encodeURIComponent(ls.pageId || String(ls.pageIndex)) +
+      (metaOnly ? '&meta=1' : '');
+    const r = await fetch(q, { cache: 'no-store' });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.ok) {
+      const err = new Error(d.message || ('HTTP ' + r.status));
+      err.broken = true;
+      throw err;
+    }
+    return d;
+  }
+  // Canvas da fonte (cacheado): página do próprio documento achata o
+  // payload dela (transparente); externa vem do servidor (raster ou
+  // payload de página .btpic achatado aqui, com o mesmo compositor).
+  async function linkedSourceCanvas(l, data) {
+    const ls = l.linkSource;
+    if (ls.sourceType === 'page') {
+      const entry = state.pages.find(e => e.meta && e.meta.id === ls.ref) ||
+        state.pages[ls.pageIndex] || null;
+      if (!entry) {
+        const err = new Error('Página-fonte não existe mais neste documento.');
+        err.broken = true;
+        throw err;
+      }
+      if (entry === curPageEntry()) {
+        const err = new Error('A fonte é a própria página (vínculo recursivo).');
+        err.broken = true;
+        throw err;
+      }
+      const dims = pageDims(entry, false);
+      const payload = entry.payload ||
+        { w: dims.w, h: dims.h, layers: [] };
+      // Assinatura barata da página-fonte p/ não anunciar mudança
+      // inexistente a cada verificação (hash do payload serializado).
+      let _h = 0;
+      const _sig = JSON.stringify(payload);
+      for (let i = 0; i < _sig.length; i++) {
+        _h = ((_h << 5) - _h + _sig.charCodeAt(i)) | 0;
+      }
+      const pageStamp = 'page:' + _sig.length + ':' + _h;
+      const flat = await flattenPayloadToCanvas(payload, { transparent: true });
+      const capped = linkedCapCanvas(flat);
+      l._linkNote = capped.reduced
+        ? 'fonte reduzida ao teto de cache (' + capped.canvas.width + '×' +
+          capped.canvas.height + ')' : '';
+      return { canvas: linkedCacheStore(ls, capped.canvas, ls.stamp),
+               srcW: payload.w || dims.w, srcH: payload.h || dims.h,
+               stamp: pageStamp, pageTitle: entry.meta.title || ls.pageTitle };
+    }
+    const d = data || await fetchLinkedSource(ls, false);
+    let raw = null;
+    if (d.payload) {
+      raw = await flattenPayloadToCanvas(d.payload, { transparent: true });
+    } else if (d.data_url) {
+      raw = await linkedDecodeDataUrl(d.data_url);
+    } else {
+      const err = new Error('Servidor não devolveu o conteúdo da fonte.');
+      err.broken = true;
+      throw err;
+    }
+    const capped = linkedCapCanvas(raw);
+    l._linkNote = capped.reduced
+      ? 'fonte reduzida ao teto de cache (' + capped.canvas.width + '×' +
+        capped.canvas.height + ' de ' + raw.width + '×' + raw.height + ')' : '';
+    return { canvas: linkedCacheStore(ls, capped.canvas, d.stamp),
+             srcW: d.srcW || raw.width, srcH: d.srcH || raw.height,
+             stamp: d.stamp || ls.stamp,
+             pageTitle: d.page ? d.page.title : ls.pageTitle,
+             pageId: d.page ? d.page.id : ls.pageId,
+             pageIndex: d.page ? d.page.index : ls.pageIndex };
+  }
+  // Verifica/atualiza uma camada vinculada. opts: {force (atualiza
+  // mesmo sem mudança/auto desligado), announce}. Devolve o estado:
+  // 'ok' | 'updated' | 'changed' | 'broken'. Quebrado mantém o
+  // raster de fallback e o caminho; nunca apaga a camada.
+  async function refreshLinkedLayer(l, opts) {
+    const o = opts || {};
+    if (!isLinkedLayer(l)) return 'ok';
+    const ls = l.linkSource;
+    try {
+      let data = null;
+      let changed = false;
+      if (ls.sourceType === 'page') {
+        changed = true; // confirma pela assinatura após achatar
+      } else {
+        const meta = await fetchLinkedSource(ls, true);
+        changed = linkStampChanged(ls, meta.stamp) || !ls.stamp;
+        if (!changed && !o.force) {
+          l._linkStatus = 'ok'; l._linkError = '';
+          return 'ok';
+        }
+        if (changed && !ls.autoUpdate && !o.force) {
+          l._linkStatus = 'changed';
+          l._linkError = 'A fonte mudou desde a última atualização.';
+          if (o.announce && window.setStatus) {
+            setStatus('🧩⚠ "' + l.name + '": a fonte mudou (' +
+              linkSourceLabel(ls) + ') — Atualizar no painel da camada ' +
+              'vinculada aplica a mudança (o raster atual continua).');
+          }
+          return 'changed';
+        }
+        data = o.force && !changed ? null : await fetchLinkedSource(ls, false);
+      }
+      const got = await linkedSourceCanvas(l, data);
+      if (ls.sourceType === 'page' && ls.stamp &&
+          got.stamp === ls.stamp && !o.force) {
+        l._linkStatus = 'ok'; l._linkError = '';
+        return 'ok';
+      }
+      const wasChanged = changed && !!ls.stamp &&
+        got.stamp !== ls.stamp;
+      if (ls.sourceType === 'page' && wasChanged &&
+          !ls.autoUpdate && !o.force) {
+        l._linkStatus = 'changed';
+        l._linkError = 'A página-fonte mudou desde a última atualização.';
+        if (o.announce && window.setStatus) {
+          setStatus('🧩⚠ "' + l.name + '": a página-fonte mudou (' +
+            linkSourceLabel(ls) + ') — Atualizar no painel da camada ' +
+            'vinculada aplica a mudança (o raster atual continua).');
+        }
+        return 'changed';
+      }
+      ls.srcW = got.srcW; ls.srcH = got.srcH;
+      if (got.stamp) ls.stamp = got.stamp;
+      if (got.pageTitle) ls.pageTitle = got.pageTitle;
+      if (got.pageId) ls.pageId = got.pageId;
+      if (got.pageIndex != null && got.pageIndex >= 0) ls.pageIndex = got.pageIndex;
+      touchLinked(l);
+      renderLinkedLayer(l, got.canvas);
+      l._linkStatus = wasChanged ? 'updated' : 'ok';
+      l._linkError = '';
+      state._thumbDirty = true;
+      if (o.announce && window.setStatus) {
+        setStatus(wasChanged
+          ? '🧩⚠ "' + l.name + '": a fonte mudou e a camada foi atualizada (' +
+            linkSourceLabel(ls) + ').'
+          : '🧩 "' + l.name + '" atualizada da fonte (' +
+            linkSourceLabel(ls) + ').');
+      }
+      return l._linkStatus;
+    } catch (e) {
+      l._linkStatus = 'broken';
+      l._linkError = e.message || String(e);
+      if (o.announce && window.setStatus) {
+        setStatus('🧩⛓‍💥 "' + l.name + '": fonte quebrada — ' + l._linkError +
+          ' Caminho guardado: ' + linkSourceLabel(ls) +
+          '. O raster de reserva continua na página; troque a fonte ' +
+          'ou desvincule para virar raster.');
+      }
+      return 'broken';
+    }
+  }
+  // Verifica as vinculadas da página ativa (sequencial e preguiçoso:
+  // fallback já está na tela; fonte grande não trava a abertura).
+  let _linkCheckTimer = null;
+  let _linkChecking = false;
+  function scheduleLinkedCheck(delay) {
+    if (_linkCheckTimer) clearTimeout(_linkCheckTimer);
+    _linkCheckTimer = setTimeout(() => {
+      _linkCheckTimer = null;
+      checkLinkedLayers({ announce: true }).catch(() => {});
+    }, delay == null ? 350 : delay);
+  }
+  async function checkLinkedLayers(opts) {
+    if (_linkChecking || state.joined) return [];
+    const layers = state.layers.filter(isLinkedLayer);
+    if (!layers.length) return [];
+    _linkChecking = true;
+    const results = [];
+    try {
+      for (const l of layers) {
+        results.push(await refreshLinkedLayer(l, opts || {}));
+      }
+    } finally {
+      _linkChecking = false;
+    }
+    renderLayersList();
+    renderAll();
+    syncLinkedPanel();
+    return results;
+  }
+
+
+  function copyLayerForSnapshot(l, w, h, cow) {
+
+        const copy = createLayer(l.name, w, h);
         copy.id = l.id;
         copy.visible = l.visible;
         copy.opacity = l.opacity;
@@ -1170,25 +4377,145 @@
         if (l.collapsed) copy.collapsed = true;
         if (l.linked) copy.linked = true;
         if (l.isRef) copy.isRef = true;
-        if (l.kind) copy.kind = l.kind; // ex.: 'bleed-marks' (camada paramétrica, sem raster)
+        if (l.exportable) copy.exportable = true;
+        if (l.kind) copy.kind = l.kind; // ex.: 'bleed-marks'/'adjustment' (paramétrica, sem raster)
+        if (l.adjustment) copy.adjustment = JSON.parse(JSON.stringify(l.adjustment));
+        if (isVectorLayer(l)) {
+          copy.kind = 'vector';
+          copy.vector = JSON.parse(JSON.stringify(l.vector));
+          copy._vecVer = l._vecVer || 0;
+          copy._vecCacheVer = copy._vecVer; // canvas copiado abaixo é o cache válido
+        }
         if (l.isGuide3D) copy.isGuide3D = true;
         if (l.guide3d) copy.guide3d = JSON.parse(JSON.stringify(l.guide3d));
         if (l.panelPoly) copy.panelPoly = l.panelPoly.map(p => [p[0], p[1]]);
         if (l.panelOverflow) copy.panelOverflow = true;
         if (l.panelHiddenFrame) copy.panelHiddenFrame = true;
+        if (isBalloonLayer(l)) { copy.kind = 'balloon'; copy.balloon = JSON.parse(JSON.stringify(l.balloon)); copy._comicVer = l._comicVer || 0; copy._comicCacheVer = copy._comicVer; copy._balloonOverflow = !!l._balloonOverflow; }
+        if (isToneLayer(l)) { copy.kind = 'tone'; copy.tone = JSON.parse(JSON.stringify(l.tone)); copy._comicVer = l._comicVer || 0; copy._comicCacheVer = copy._comicVer; }
+        if (isLinkedLayer(l)) { copy.kind = 'linked'; copy.linkSource = JSON.parse(JSON.stringify(l.linkSource)); copy._linkVer = l._linkVer || 0; copy._linkCacheVer = copy._linkVer; copy._linkStatus = l._linkStatus || ''; copy._linkError = l._linkError || ''; }
+        if (l.panelFrame) copy.panelFrame = JSON.parse(JSON.stringify(l.panelFrame));
         if (l.textData) { copy.textData = JSON.parse(JSON.stringify(l.textData)); if (l.textBox) copy.textBox = { ...l.textBox }; }
         if (l.psdText) copy.psdText = JSON.parse(JSON.stringify(l.psdText));
         if (l.btmask) copy.btmask = JSON.parse(JSON.stringify(l.btmask));
-        copy.ctx.drawImage(l.canvas, 0, 0);
+        ensureVectorRaster(l); ensureComicRaster(l); ensureLinkedRaster(l);
+        if (cow) {
+          copy.canvas = l.canvas;
+          copy.ctx = l.ctx;
+          copy._cowCanvas = true;
+          l._cowCanvas = true;
+          if (l.mask) {
+            copy.mask = { canvas: l.mask.canvas, ctx: l.mask.ctx,
+                          enabled: l.mask.enabled, ver: l.mask.ver };
+            copy._cowMask = true;
+            l._cowMask = true;
+          }
+          if (l.clipToBelow) copy.clipToBelow = true;
+        } else {
+          cloneMaskInto(l, copy);
+          copy.ctx.drawImage(l.canvas, 0, 0);
+        }
         return copy;
-      })
+        }
+  // Estado guardado -> estado vivo novo, compartilhando canvases com o
+  // guardado (COW): restaurar um snapshot não o consome nem o expõe à
+  // edição seguinte (paramétricos copiados por valor de novo).
+  function cloneSnapshotState(snap) {
+    return {
+      w: snap.w, h: snap.h, activeLayer: snap.activeLayer,
+      meta: snap.meta ? {
+        symmetry: normalizeSymmetryMeta(snap.meta.symmetry),
+        rulers: normalizeRulersMeta(snap.meta.rulers),
+      } : null,
+      sel: snap.sel ? {
+        selection: snap.sel.selection ? { ...snap.sel.selection } : null,
+        polySelection: snap.sel.polySelection
+          ? snap.sel.polySelection.map(q => ({ ...q })) : null,
+        selInverted: !!snap.sel.selInverted,
+        selMask: snap.sel.selMask || null,
+        quickMask: !!snap.sel.quickMask,
+      } : null,
+      layers: (snap.layers || []).map(l =>
+        copyLayerForSnapshot(l, snap.w, snap.h, true)),
     };
   }
 
+  // Snapshot do estado da página. Sem argumento = cópia profunda dos
+  // canvases (undo/redo de sempre). Com cow=true (Fase 4.1, snapshots
+  // nomeados do histórico): a cópia COMPARTILHA os canvases de camada e
+  // máscara com o estado vivo (copy-on-write) e marca os dois lados
+  // (_cowCanvas/_cowMask); a primeira mutação desanexa só o que mudar
+  // (detachCowLayer, chamado no pushUndo e nos renders paramétricos).
+  // Paramétricos (ajuste/vetor/balão/retícula/texto/Guia 3D/quadro) e
+  // metadados da página (simetria/réguas) são copiados por valor nos
+  // dois modos: são leves perto de um canvas A4/300dpi (~140 MB).
+  function cloneLayersSnapshot(cow) {
+    if (state.selMask) state.selMaskShared = true; // COW: snapshot guarda a referência
+    return {
+      w: state.w,
+      h: state.h,
+      activeLayer: state.activeLayer,
+      meta: (() => { const m = curPageMeta(); return m ? {
+        symmetry: normalizeSymmetryMeta(m.symmetry),
+        rulers: normalizeRulersMeta(m.rulers),
+      } : null; })(),
+      sel: {
+        selection: state.selection ? { ...state.selection } : null,
+        polySelection: state.polySelection ? state.polySelection.map(q => ({ ...q })) : null,
+        selInverted: !!state.selInverted,
+        selMask: state.selMask || null,
+        quickMask: quickMaskOn(),
+      },
+      layers: state.layers.map(l =>
+        copyLayerForSnapshot(l, state.w, state.h, cow))
+    };
+  }
+
+  // Copy-on-write dos snapshots (Fase 4.1): antes de mutar pixels de
+  // uma camada compartilhada com snapshot/ramo, a camada viva ganha
+  // canvas (e/ou máscara) próprios; o snapshot fica com o original.
+  // Só copia o que está compartilhado — camada não tocada continua
+  // dividindo o canvas, sem duplicar página gigante à toa.
+  function detachCowLayer(l) {
+    if (!l) return;
+    if (l._cowCanvas && l.canvas) {
+      const c = cloneCanvasOf(l.canvas);
+      l.canvas = c;
+      l.ctx = c.getContext('2d', { willReadFrequently: true });
+      l._cowCanvas = false;
+      l._maskedCache = null; l._clippedCache = null; l._dirtyRect = null;
+    }
+    if (l._cowMask && l.mask) {
+      const mc = cloneCanvasOf(l.mask.canvas);
+      l.mask = { canvas: mc,
+                 ctx: mc.getContext('2d', { willReadFrequently: true }),
+                 enabled: l.mask.enabled, ver: (l.mask.ver || 0) + 1 };
+      l._cowMask = false;
+      l._maskedCache = null; l._clippedCache = null; l._dirtyRect = null;
+    }
+  }
+  function detachCowLayers() { state.layers.forEach(detachCowLayer); }
+
   function pushUndo() {
+    // Toda mutação discreta passa por aqui antes de mexer nos pixels:
+    // invalida os caches mascarado/recortado uma vez (o traço contínuo
+    // usa o retângulo sujo, sem recalcular a página inteira).
+    // Snapshot nomeado nunca recebe a mutação (4.1): desanexa só a
+    // camada ativa (alvo de quase toda mutação discreta); operações
+    // que mexem em outra camada chamam detachCowLayer nela (mesclar
+    // para baixo) e renders paramétricos desanexam a própria camada.
+    // Desanexar tudo aqui duplicaria a página inteira no 1º traço.
+    detachCowLayer(curLayer());
+    state.layers.forEach(touchLayerPixels);
+    // Ação/macros (4.2): durante a reprodução, o passo de undo é um
+    // só para a ação inteira (empurrado pelo executor); os comandos
+    // internos não empilham undo por passo.
+    if (state._actSuppressUndo) { state._thumbDirty = true; return; }
     state.undoStack.push(cloneLayersSnapshot());
     if (state.undoStack.length > 30) state.undoStack.shift();
     state.redoStack.length = 0;
+    const _he = curPageEntry();
+    if (_he) _he.currentSnapshotId = null; // editou: não é mais o snapshot
     state._thumbDirty = true; // miniatura da página ativa precisa ser refeita
   }
 
@@ -1197,8 +4524,28 @@
     state.h = snap.h;
     state.layers = snap.layers;
     state.activeLayer = Math.min(snap.activeLayer, state.layers.length - 1);
+    if (snap.sel) {
+      state.selection = snap.sel.selection;
+      state.polySelection = snap.sel.polySelection;
+      state.selInverted = !!snap.sel.selInverted;
+      state.selMask = snap.sel.selMask;
+      state.selMaskShared = !!snap.sel.selMask;
+      touchSelMask();
+      state.editTarget = snap.sel.quickMask && state.selMask ? 'quickmask'
+        : (state.editTarget === 'quickmask' ? 'layer' : state.editTarget);
+    }
+    if (state.editTarget === 'mask' && !editingMask(curLayer())) state.editTarget = 'layer';
+    if (state.maskViewLayerId && !state.layers.some(x => x.id === state.maskViewLayerId && x.mask)) state.maskViewLayerId = null;
     $('ed-w').value = state.w;
     $('ed-h').value = state.h;
+    if (snap.meta) { // simetria/réguas do estado (snapshot 4.1; undo também)
+      const m = curPageMeta();
+      if (m) {
+        m.symmetry = normalizeSymmetryMeta(snap.meta.symmetry);
+        m.rulers = normalizeRulersMeta(snap.meta.rulers);
+        syncSymmetryFromPage();
+      }
+    }
     syncMarksLayer(); // a camada de marcações é paramétrica: volta conforme os metadados da página
     renderLayersList();
     renderAll();
@@ -1217,6 +4564,7 @@
       // Simetria por página: mode 'off'|'vertical'|'horizontal'|'angle'|'2'|'radial';
       // center null = centro do canvas (acompanha resize); guides mostra as linhas.
       symmetry: { mode: 'off', center: null, guides: true, angle: 45 },
+      rulers: null, // réguas de desenho da página (Fase 2.3; null = nenhuma)
       layout_id: null,
       is_cover_front: false, // capa: primeira página do livro, fora da numeração do miolo
       is_cover_back: false, // contracapa: última página do livro, fora da numeração do miolo
@@ -1229,7 +4577,7 @@
     }, over || {});
   }
   function newPageEntry(meta, payload) {
-    return { meta: meta || defaultPageMeta(), payload: payload || null, undoStack: [], redoStack: [], thumb: '' };
+    return { meta: meta || defaultPageMeta(), payload: payload || null, undoStack: [], redoStack: [], thumb: '', snapshots: [] }; // snapshots: histórico nomeado da página (Fase 4.1, só sessão)
   }
   function curPageEntry() { return state.pages[state.activePage] || null; }
   function curPageMeta() { const e = curPageEntry(); return e ? e.meta : null; }
@@ -1337,6 +4685,42 @@
       jl._join = { leftId: L ? L.id : null, rightId: R ? R.id : null };
       if (L) jl.ctx.drawImage(L.canvas, geom.left.x, geom.left.y);
       if (R) jl.ctx.drawImage(R.canvas, geom.right.x, geom.right.y);
+      if (base.clipToBelow) jl.clipToBelow = true;
+      // Ajuste na Junta: parâmetros valem para a tela junta inteira;
+      // ao desunir, cada lado volta com o ajuste (splitJoinedLayer).
+      if (isAdjustmentLayer(base)) {
+        jl.kind = 'adjustment';
+        jl.adjustment = JSON.parse(JSON.stringify(base.adjustment));
+      }
+      // Vetor na Junta: traços dos dois lados com o deslocamento de
+      // cada página; ao desunir, vectorClipStrokes corta na dobra
+      // (traço que atravessa fica partido nos dois lados, sem perda).
+      // Lado raster com pixels + lado vetor é bloqueado antes
+      // (edToggleJoinedSpread), para não perder um dos dois.
+      const vecSides = [];
+      if (isVectorLayer(L)) {
+        vecSides.push(vectorTransformStrokes(L.vector.strokes,
+          (x, y) => [x + geom.left.x, y + geom.left.y], 1));
+      }
+      if (isVectorLayer(R)) {
+        vecSides.push(vectorTransformStrokes(R.vector.strokes,
+          (x, y) => [x + geom.right.x, y + geom.right.y], 1));
+      }
+      if (vecSides.length) {
+        jl.kind = 'vector';
+        jl.vector = { version: 1, strokes: vecSides.flat() };
+        jl._vecVer = 1;
+        jl._vecCacheVer = 1; // canvas junto já desenhado dos dois lados
+      }
+      jl._joinMask = { left: !!(L && L.mask), right: !!(R && R.mask) };
+      if ((L && L.mask) || (R && R.mask)) {
+        // Lado sem máscara entra branco (revela tudo) na máscara junta.
+        const mc = makeMaskCanvas(geom.w, geom.h, '#ffffff');
+        const mg = mc.getContext('2d');
+        if (L && L.mask) mg.drawImage(L.mask.canvas, geom.left.x, geom.left.y);
+        if (R && R.mask) mg.drawImage(R.mask.canvas, geom.right.x, geom.right.y);
+        attachMask(jl, mc, (L && L.mask ? L.mask.enabled : R.mask.enabled));
+      }
       // Texto: o da esquerda fica editável (coords juntas); o da direita
       // também, se for o único texto da camada — com o deslocamento.
       const lt = L && L.textData ? JSON.parse(JSON.stringify(L.textData)) : null;
@@ -1351,6 +4735,27 @@
       else if (rp) jl.panelPoly = rp;
       if ((L && L.panelOverflow) || (R && R.panelOverflow)) jl.panelOverflow = true;
       if ((L && L.panelHiddenFrame) || (R && R.panelHiddenFrame)) jl.panelHiddenFrame = true;
+      const frameSrc = (L && L.panelFrame) || (R && R.panelFrame);
+      if (frameSrc) jl.panelFrame = JSON.parse(JSON.stringify(frameSrc));
+      // Balão/retícula na Junta: um lado só fica editável com o
+      // deslocamento da página; os dois lados na mesma camada são
+      // bloqueados antes (edToggleJoinedSpread), como vetor x raster.
+      const comicSrc = isComicLayer(L) ? L : (isComicLayer(R) ? R : null);
+      if (comicSrc) {
+        const off = comicSrc === L ? geom.left : geom.right;
+        if (isBalloonLayer(comicSrc)) {
+          jl.kind = 'balloon';
+          jl.balloon = JSON.parse(JSON.stringify(comicSrc.balloon));
+        } else {
+          jl.kind = 'tone';
+          jl.tone = JSON.parse(JSON.stringify(comicSrc.tone));
+        }
+        jl._comicVer = 1; jl._comicCacheVer = 1; // canvas junto já desenhado
+        const savedPoly = jl.panelPoly; delete jl.panelPoly;
+        comicTransformParams(jl, (x, y) => [x + off.x, y + off.y], 1);
+        if (savedPoly) jl.panelPoly = savedPoly;
+        jl._comicCacheVer = jl._comicVer;
+      }
       out.push(jl);
     }
     return out.length ? out : [createLayer('Camada 1', geom.w, geom.h)];
@@ -1373,6 +4778,33 @@
     if (jl.isRef) nl.isRef = true;
     if (jl.exportable) nl.exportable = true;
     nl.ctx.drawImage(jl.canvas, box.x, box.y, box.w, box.h, 0, 0, box.w, box.h);
+    if (jl.clipToBelow) nl.clipToBelow = true;
+    if (isAdjustmentLayer(jl)) {
+      nl.kind = 'adjustment';
+      nl.adjustment = JSON.parse(JSON.stringify(jl.adjustment));
+    }
+    if (isVectorLayer(jl)) {
+      nl.kind = 'vector';
+      nl.vector = { version: 1, strokes: vectorClipStrokes(jl.vector.strokes, box) };
+      nl._vecVer = 1;
+      nl._vecCacheVer = 1; // canvas recortado é o cache deste lado
+    }
+    if (jl.mask) {
+      const mc = makeMaskCanvas(Math.max(1, box.w), Math.max(1, box.h), '#ffffff');
+      mc.getContext('2d').drawImage(jl.mask.canvas, box.x, box.y, box.w, box.h, 0, 0, box.w, box.h);
+      // Lado que não tinha máscara e continua todo branco: não ganha uma.
+      const hadMask = jl._joinMask ? !!jl._joinMask[side] : true;
+      let keep = hadMask;
+      if (!keep) {
+        try {
+          const d = mc.getContext('2d').getImageData(0, 0, mc.width, mc.height).data;
+          for (let i = 0; i < d.length; i += 4) {
+            if (maskValue(d[i], d[i + 1], d[i + 2], d[i + 3]) < 255) { keep = true; break; }
+          }
+        } catch (e) { keep = true; }
+      }
+      if (keep) attachMask(nl, mc, jl.mask.enabled);
+    }
     if (jl.textData) {
       const td = JSON.parse(JSON.stringify(jl.textData));
       td.cx = Math.round(td.cx - offX);
@@ -1383,6 +4815,16 @@
     if (jl.panelPoly) nl.panelPoly = jl.panelPoly.map(pt => [pt[0] - offX, pt[1] - offY]);
     if (jl.panelOverflow) nl.panelOverflow = true;
     if (jl.panelHiddenFrame) nl.panelHiddenFrame = true;
+    if (jl.panelFrame) nl.panelFrame = JSON.parse(JSON.stringify(jl.panelFrame));
+    if (isComicLayer(jl)) {
+      if (isBalloonLayer(jl)) { nl.kind = 'balloon'; nl.balloon = JSON.parse(JSON.stringify(jl.balloon)); }
+      else { nl.kind = 'tone'; nl.tone = JSON.parse(JSON.stringify(jl.tone)); }
+      nl._comicVer = 1; nl._comicCacheVer = 1;
+      const savedPoly = nl.panelPoly; delete nl.panelPoly;
+      comicTransformParams(nl, (x, y) => [x - offX, y - offY], 1);
+      if (savedPoly) nl.panelPoly = savedPoly;
+      nl._comicCacheVer = nl._comicVer;
+    }
     return nl;
   }
   // Tem algum pixel opaco neste canvas? (para não devolver cópias vazias
@@ -1404,6 +4846,8 @@
       bleed: { enabled: !!meta.bleed.enabled, mm: meta.bleed.mm },
       marks: { enabled: !!meta.marks.enabled, include_in_proof: !!meta.marks.include_in_proof },
       symmetry: normalizeSymmetryMeta(meta.symmetry),
+      ...(normalizeRulersMeta(meta.rulers).items.length
+        ? { rulers: normalizeRulersMeta(meta.rulers) } : {}),
       layout_id: meta.layout_id || null,
       is_cover_front: !!meta.is_cover_front, is_cover_back: !!meta.is_cover_back,
       is_alert: !!meta.is_alert, is_spine: !!meta.is_spine, spread_id: meta.spread_id || null,
@@ -1432,6 +4876,10 @@
         const lay = side === 'left' ? L : R;
         const origId = side === 'left' ? (jl._join && jl._join.leftId) : (jl._join && jl._join.rightId);
         if (origId && idSet.has(origId)) { sideLayers.push(lay); return; }
+        if (isAdjustmentLayer(lay)) { sideLayers.push(lay); return; }
+        if (isVectorLayer(lay) && lay.vector.strokes.length) { sideLayers.push(lay); return; }
+        if (isToneLayer(lay)) { sideLayers.push(lay); return; }
+        if (isBalloonLayer(lay)) { const bb = balloonBounds(lay.balloon); if (bb.x < (side === 'left' ? geom.left.w : geom.right.w) && bb.x + bb.w > 0) sideLayers.push(lay); return; }
         if (canvasHasPixels(lay.canvas)) { sideLayers.push(lay); return; }
         if (lay.textData && lay.textBox && lay.textBox.x < (side === 'left' ? geom.left.w : geom.right.w) && lay.textBox.x + lay.textBox.w > 0) sideLayers.push(lay);
       };
@@ -1485,6 +4933,57 @@
       return;
     }
     const leftIdx = items.visualLeft.index, rightIdx = items.visualRight.index;
+    // Junta ainda não atravessa camada de ajuste: juntar pares de
+    // camadas por índice perderia o ajuste de um lado. Bloqueia sem
+    // tocar nos dados; por página o ajuste funciona normal.
+    const _hasAdj = entry => !!(entry && entry.payload &&
+      (entry.payload.layers || []).some(ld => normalizeAdjustment(ld.adjustment))) ||
+      state.layers.some(l => isAdjustmentLayer(l));
+    // Vetor + raster com pixels na MESMA posição de camada: a camada
+    // junta não guarda os dois sem perder um lado ao desunir.
+    const _vecMix = (a, b) => {
+      const la = (a && a.payload && a.payload.layers) || [];
+      const lb = (b && b.payload && b.payload.layers) || [];
+      const n = Math.max(la.length, lb.length);
+      for (let i = 0; i < n; i++) {
+        const va = !!(la[i] && normalizeVector(la[i].vector));
+        const vb = !!(lb[i] && normalizeVector(lb[i].vector));
+        const ra = !!(la[i] && !va && la[i].data_url && !la[i].isGroup);
+        const rb = !!(lb[i] && !vb && lb[i].data_url && !lb[i].isGroup);
+        if ((va && rb) || (vb && ra)) return true;
+      }
+      return false;
+    };
+    if (_vecMix(state.pages[leftIdx], state.pages[rightIdx])) {
+      if (window.setStatus) setStatus('⧉ Junta: uma camada vetorial (✒) cairia sobre uma camada raster com desenho na outra página e um dos lados se perderia ao desunir — alinhe as camadas (vetor com vetor) ou mescle antes de juntar.');
+      return;
+    }
+    const _comicMix = (a, b) => {
+      const la = (a && a.payload && a.payload.layers) || [];
+      const lb = (b && b.payload && b.payload.layers) || [];
+      const n = Math.max(la.length, lb.length);
+      for (let i = 0; i < n; i++) {
+        const ca = !!(la[i] && (normalizeBalloon(la[i].balloon) || normalizeTone(la[i].tone)));
+        const cb = !!(lb[i] && (normalizeBalloon(lb[i].balloon) || normalizeTone(lb[i].tone)));
+        if (ca && cb) return true;
+      }
+      return false;
+    };
+    if (_comicMix(state.pages[leftIdx], state.pages[rightIdx])) {
+      if (window.setStatus) setStatus('⧉ Junta: balão/retícula cairia sobre balão/retícula na mesma camada da outra página e um dos lados se perderia ao desunir — alinhe as camadas ou rasterize um dos lados antes de juntar.');
+      return;
+    }
+    const _hasLinked = entry => !!(entry && entry.payload &&
+      (entry.payload.layers || []).some(ld => normalizeLinkSource(ld.linkSource))) ||
+      state.layers.some(l => isLinkedLayer(l));
+    if (_hasLinked(state.pages[leftIdx]) || _hasLinked(state.pages[rightIdx])) {
+      if (window.setStatus) setStatus('⧉🧩 Junta: uma das páginas tem camada vinculada (objeto inteligente) e a Junta ainda não atravessa o vínculo sem perder um lado — trabalhe por página, desvincule ou mescle antes de juntar.');
+      return;
+    }
+    if (_hasAdj(state.pages[leftIdx]) || _hasAdj(state.pages[rightIdx])) {
+      if (window.setStatus) setStatus('⧉ Junta: uma das páginas tem camada de ajuste (◐) e a Junta ainda não atravessa ajuste sem perder dados — trabalhe por página ou mescle as visíveis antes de juntar.');
+      return;
+    }
     stashActivePage(); // guarda a ativa (payload + undo) antes de juntar
     const leftEntry = state.pages[leftIdx], rightEntry = state.pages[rightIdx];
     const leftDims = pageDims(leftEntry, leftIdx === state.activePage);
@@ -1649,6 +5148,7 @@
       if (!confirm('Remover a página de alerta? A arte dela será apagada junto.')) return;
       stashActivePage();
       const wasActive = existing === state.activePage;
+      histReleaseEntry(state.pages[existing]); // idem (4.1)
       state.pages.splice(existing, 1);
       if (state.activePage > existing) state.activePage -= 1;
       if (state.activePage >= state.pages.length) state.activePage = state.pages.length - 1;
@@ -1693,6 +5193,7 @@
     if (!confirm('Remover ' + label + '? A arte dela será apagada junto.')) return false;
     if (state.joined) await edUnjoinSpread({ silent: true });
     stashActivePage();
+    histReleaseEntry(state.pages[idx]); // libera snapshots dela (4.1)
     state.pages.splice(idx, 1);
     if (state.activePage > idx) state.activePage -= 1;
     if (state.activePage >= state.pages.length) state.activePage = state.pages.length - 1;
@@ -2031,13 +5532,37 @@
         isGuide3D: !!l.isGuide3D,
         exportable: !!l.exportable,
         guide3d: l.guide3d || null,
-        panelPoly: l.panelPoly || null,
+        panelPoly: l.panelPoly ? normalizePanelPoly(l.panelPoly) : null,
         panelOverflow: !!l.panelOverflow,
         panelHiddenFrame: !!l.panelHiddenFrame,
+        panelFrame: l.panelFrame ? normalizePanelFrame(l.panelFrame) : null,
         textData: l.textData || null,
         psdText: l.psdText || null,
         btmask: l.btmask || null,
-        data_url: l.isGroup ? '' : l.canvas.toDataURL('image/png'),
+        clipToBelow: !!l.clipToBelow,
+        maskEnabled: l.mask ? l.mask.enabled !== false : true,
+        mask_data_url: l.mask ? l.mask.canvas.toDataURL('image/png') : null,
+        // Ajuste (Fase 1.2): parâmetros, não pixels. Versão antiga ignora
+        // kind/adjustment e abre uma camada vazia com o nome (declarado).
+        kind: isAdjustmentLayer(l) ? 'adjustment'
+          : (isVectorLayer(l) ? 'vector'
+            : (isBalloonLayer(l) ? 'balloon'
+              : (isToneLayer(l) ? 'tone'
+                : (isLinkedLayer(l) ? 'linked' : (l.kind || null))))),
+        adjustment: isAdjustmentLayer(l) ? normalizeAdjustment(l.adjustment) : null,
+        // Vetor (Fase 2.2): traços editáveis + data_url raster de
+        // fallback (versão antiga ignora vector e abre o raster).
+        vector: isVectorLayer(l) ? normalizeVector(l.vector) : null,
+        // Balão/retícula (Fase 3.1): parâmetros + data_url raster de
+        // fallback (versão antiga ignora e abre o raster).
+        balloon: isBalloonLayer(l) ? normalizeBalloon(l.balloon) : null,
+        tone: isToneLayer(l) ? normalizeTone(l.tone) : null,
+        // Vinculada (Fase 4.3): fonte + posição + data_url raster de
+        // fallback portátil (antiga abre o raster; fonte ausente
+        // mantém raster e caminho em estado quebrado).
+        linkSource: isLinkedLayer(l) ? normalizeLinkSource(l.linkSource) : null,
+        data_url: (l.isGroup || isAdjustmentLayer(l)) ? ''
+          : (ensureComicRaster(l), ensureVectorRaster(l), ensureLinkedRaster(l), l.canvas.toDataURL('image/png')),
       })),
     };
   }
@@ -2057,6 +5582,10 @@
       bleed: { enabled: !!meta.bleed.enabled, mm: meta.bleed.mm },
       marks: { enabled: !!meta.marks.enabled, include_in_proof: !!meta.marks.include_in_proof },
       symmetry: normalizeSymmetryMeta(meta.symmetry),
+      // Réguas (2.3): objeto da página, omitido quando vazio (arquivo
+      // antigo abre igual; versão antiga ignora a chave e abre a arte).
+      ...(normalizeRulersMeta(meta.rulers).items.length
+        ? { rulers: normalizeRulersMeta(meta.rulers) } : {}),
       layout_id: meta.layout_id || null,
       is_cover_front: !!meta.is_cover_front,
       is_cover_back: !!meta.is_cover_back,
@@ -2111,7 +5640,40 @@
     ensureDefaultPage();
     if (state.joined) splitJoinedNow(); // salvar é por página: desune primeiro, cada lado volta para a sua
     stashActivePage();
-    const pages = state.pages.map(e => e.payload);
+    // Página nunca ativada vive só como payload enxuto do load (w/h/
+    // layers): os metadados moram em e.meta. Mescla na hora de salvar
+    // para papel/simetria/réguas/alt não se perderem sem visitar a página.
+    const pages = state.pages.map(e => {
+      const meta = e.meta || {};
+      const base = e.payload || (() => {
+        const dims = paperCanvasPx(meta);
+        const w = dims ? dims.w : state.w, h = dims ? dims.h : state.h;
+        return payloadFromLayers(meta, blankPageLayers(w, h), w, h, 0);
+      })();
+      const merged = {
+        ...base,
+        id: meta.id, title: meta.title,
+        paper: meta.paper, orientation: meta.orientation, dpi: meta.dpi,
+        bleed: { enabled: !!(meta.bleed && meta.bleed.enabled),
+                 mm: meta.bleed ? meta.bleed.mm : DEFAULT_BLEED_MM },
+        marks: { enabled: !!(meta.marks && meta.marks.enabled),
+                 include_in_proof: !!(meta.marks && meta.marks.include_in_proof) },
+        symmetry: normalizeSymmetryMeta(meta.symmetry),
+        layout_id: meta.layout_id || null,
+        is_cover_front: !!meta.is_cover_front,
+        is_cover_back: !!meta.is_cover_back,
+        is_alert: !!meta.is_alert, is_spine: !!meta.is_spine,
+        spread_id: meta.spread_id || null,
+      };
+      const rulers = normalizeRulersMeta(meta.rulers);
+      if (rulers.items.length) merged.rulers = rulers;
+      else delete merged.rulers;
+      if (pageAltText(meta)) merged.alt_text = pageAltText(meta);
+      if (pageAltPanels(meta).length) merged.alt_panels = pageAltPanels(meta);
+      if (meta.btmask) merged.btmask = meta.btmask;
+      e.payload = merged;
+      return merged;
+    });
     return {
       format: 'biazzitech-pic-v2',
       version: 2,
@@ -2144,12 +5706,18 @@
     if (!state.undoStack.length) return;
     state.redoStack.push(cloneLayersSnapshot());
     restoreSnapshot(state.undoStack.pop());
+    const e = curPageEntry();
+    if (e) e.currentSnapshotId = null;
+    if (histPanel.open) histRenderPanel();
   };
 
   window.edRedo = function () {
     if (!state.redoStack.length) return;
     state.undoStack.push(cloneLayersSnapshot());
     restoreSnapshot(state.redoStack.pop());
+    const e = curPageEntry();
+    if (e) e.currentSnapshotId = null;
+    if (histPanel.open) histRenderPanel();
   };
 
   function curLayer() {
@@ -2162,7 +5730,23 @@
       if (window.setStatus) setStatus('🔒 Camada oculta — ative o olho (👁) para editar ou apagar.');
       return null;
     }
-    if (l.textData && !textLayerGuard(l)) return null;
+    // Ajuste não tem pixels: só a máscara dele aceita pintura.
+    if (isAdjustmentLayer(l) && !editingMask(l)) {
+      if (window.setStatus) setStatus('◐ Camada de ajuste não tem pixels — edite os parâmetros (duplo clique na camada) ou pinte a máscara dela (🎭).');
+      return null;
+    }
+    if (isLinkedLayer(l) && !editingMask(l)) {
+      if (window.setStatus) setStatus('🧩 Camada vinculada: os pixels vêm da fonte (' + linkSourceLabel(l.linkSource) + ') — edite a fonte, pinte a máscara 🎭, ou desvincule para virar raster e pintar.');
+      return null;
+    }
+    if (isComicLayer(l) && !editingMask(l)) {
+      if (window.setStatus) setStatus(isBalloonLayer(l)
+        ? '💬 Balão é editável (forma/rabinho/texto) — edite pelo duplo clique ou arraste no palco; pinte a máscara 🎭 ou rasterize para pintar pixels.'
+        : '▒ Retícula é procedural — edite padrão/ângulo/densidade (duplo clique), pinte a máscara 🎭 para limitar a região, ou rasterize para pintar pixels.');
+      return null;
+    }
+    // Editando a máscara, o texto continua editável (não rasteriza).
+    if (l.textData && !editingMask(l) && !textLayerGuard(l)) return null;
     return l;
   }
 
@@ -2397,6 +5981,7 @@
     state.sym.guides = s.guides;
     state.sym.dragging = false;
     syncSymmetryControls();
+    syncRulersFromPage(); // réguas (2.3) acompanham a mesma troca de página
   }
   // Devolve a simetria atual do editor para os metadados da página ativa
   // (é o que buildBtpicPage serializa; v1 não tem o campo).
@@ -2448,6 +6033,3172 @@
     renderAll();
   };
 
+
+  // ---- Réguas de desenho / perspectiva (Fase 2.3) ----
+  // Objetos da PÁGINA (page.rulers no .btpic v2), nunca camada: o overlay
+  // é desenhado só no palco (renderAll), então não entra em achatado,
+  // PNG/PDF/PSD/SVG nem na miniatura. Tipos: 'perspective' (1/2/3 pontos
+  // de fuga), 'parallel' (direção fixa) e 'concentric' (círculos em torno
+  // de um centro). A régua simétrica avançada do CSP é a simetria que já
+  // existe (eixo/centro arrastável, por página) — o painel aponta para ela
+  // em vez de duplicar o espelho. Núcleo puro (normalização, candidatos,
+  // projeção do traço, sugestão da Guia 3D) sem state/DOM: é o que
+  // tests/test_perspective_rulers.py exercita no node.
+  // Semântica do snap (como no CSP): ao começar o traço, a direção inicial
+  // escolhe a guia mais próxima dentro da tolerância (graus) e o traço
+  // trava nela (reta até a fuga / círculo concêntrico); direção fora da
+  // tolerância = traço livre inteiro. Força 0–100 mistura o ponto cru com
+  // o projetado (100 = sobre a guia, 0 = desligado). Shift reto continua
+  // mandando (vetor/arte), e na Junta o snap fica suspenso, como a simetria.
+  function rulerNum(v, lo, hi, def) {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : def;
+  }
+  function rulerPt(p) {
+    if (!p || typeof p !== 'object') return null;
+    const x = Number(p.x), y = Number(p.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+    return { x: Math.round(rulerNum(x, -20000, 20000, 0) * 100) / 100,
+             y: Math.round(rulerNum(y, -20000, 20000, 0) * 100) / 100 };
+  }
+  function normalizeRulersMeta(s) {
+    const empty = { version: 1, enabled: true, show: true, strength: 100,
+                    tolerance: 30, activeId: null, items: [] };
+    if (!s || typeof s !== 'object') return empty;
+    // Versão futura: ignora as réguas e abre a arte igual (nunca quebra).
+    if (s.version != null && s.version !== 1) return empty;
+    const items = [];
+    (Array.isArray(s.items) ? s.items : []).slice(0, 12).forEach((raw, i) => {
+      if (!raw || typeof raw !== 'object') return;
+      const kind = ['perspective', 'parallel', 'concentric'].includes(raw.kind)
+        ? raw.kind : null;
+      if (!kind) return;
+      const item = {
+        id: String(raw.id || ('r' + (i + 1))).slice(0, 40),
+        kind,
+        name: String(raw.name || '').slice(0, 40),
+        enabled: raw.enabled !== false,
+        visible: raw.visible !== false,
+        points: [],
+        center: rulerPt(raw.center),
+        angle: Math.round(rulerNum(raw.angle, -180, 180, -30) * 100) / 100,
+      };
+      if (kind === 'perspective') {
+        item.points = (Array.isArray(raw.points) ? raw.points : [])
+          .map(rulerPt).filter(Boolean).slice(0, 3);
+        if (!item.points.length) return;
+        if (!item.name) item.name = 'Perspectiva ' + item.points.length +
+          (item.points.length === 1 ? ' ponto' : ' pontos');
+      } else if (!item.name) {
+        item.name = kind === 'parallel' ? 'Paralela' : 'Concêntrica';
+      }
+      if (items.some(x => x.id === item.id)) item.id = item.id + '-' + (i + 1);
+      items.push(item);
+    });
+    const activeId = items.some(x => x.id === s.activeId)
+      ? s.activeId : (items.length ? items[0].id : null);
+    return {
+      version: 1,
+      enabled: s.enabled !== false,
+      show: s.show !== false,
+      strength: Math.round(rulerNum(s.strength, 0, 100, 100)),
+      tolerance: Math.round(rulerNum(s.tolerance, 2, 60, 30)),
+      activeId,
+      items,
+    };
+  }
+  // Régua nova com geometria inicial sensível ao tamanho da página:
+  // horizonte a 42% da altura, fugas laterais fora da página (2/3 pontos).
+  function defaultRuler(kind, variant, w, h) {
+    const W = Math.max(1, Number(w) || 100), H = Math.max(1, Number(h) || 100);
+    const hy = Math.round(H * 0.42 * 100) / 100;
+    const id = 'r' + Math.random().toString(36).slice(2, 9);
+    if (kind === 'parallel') {
+      return { id, kind, name: 'Paralela', enabled: true, visible: true,
+               points: [], center: { x: W / 2, y: H / 2 }, angle: -30 };
+    }
+    if (kind === 'concentric') {
+      return { id, kind, name: 'Concêntrica', enabled: true, visible: true,
+               points: [], center: { x: W / 2, y: H / 2 }, angle: -30 };
+    }
+    const n = [1, 2, 3].includes(Number(variant)) ? Number(variant) : 2;
+    const points = n === 1
+      ? [{ x: W / 2, y: hy }]
+      : [{ x: -0.35 * W, y: hy }, { x: 1.35 * W, y: hy }];
+    if (n === 3) points.push({ x: W / 2, y: -0.9 * H });
+    return { id, kind: 'perspective',
+             name: 'Perspectiva ' + n + (n === 1 ? ' ponto' : ' pontos'),
+             enabled: true, visible: true, points, center: null, angle: -30 };
+  }
+  // Direções candidatas a partir da âncora (início do traço). Perspectiva:
+  // reta âncora→cada fuga; 1 ponto soma horizontal/vertical, 2 pontos soma
+  // vertical (parede), 3 pontos usa a 3ª fuga no lugar da vertical.
+  function rulerCandidates(meta, anchor, fallbackCenter) {
+    const out = [];
+    const m = normalizeRulersMeta(meta);
+    if (!m.enabled || m.strength <= 0) return out;
+    const fb = rulerPt(fallbackCenter) || { x: 0, y: 0 };
+    m.items.forEach(item => {
+      if (!item.enabled) return;
+      if (item.kind === 'perspective') {
+        item.points.forEach((vp, i) => {
+          const dx = vp.x - anchor.x, dy = vp.y - anchor.y;
+          const len = Math.hypot(dx, dy);
+          if (len < 1) return;
+          out.push({ kind: 'line', rulerId: item.id, label: 'fuga ' + (i + 1),
+                     dx: dx / len, dy: dy / len });
+        });
+        if (item.points.length === 1) {
+          out.push({ kind: 'line', rulerId: item.id, label: 'horizontal', dx: 1, dy: 0 });
+          out.push({ kind: 'line', rulerId: item.id, label: 'vertical', dx: 0, dy: 1 });
+        } else if (item.points.length === 2) {
+          out.push({ kind: 'line', rulerId: item.id, label: 'vertical', dx: 0, dy: 1 });
+        }
+      } else if (item.kind === 'parallel') {
+        const th = (item.angle * Math.PI) / 180;
+        out.push({ kind: 'line', rulerId: item.id, label: 'paralela',
+                   dx: Math.cos(th), dy: Math.sin(th) });
+      } else if (item.kind === 'concentric') {
+        const c = item.center || fb;
+        const rx = anchor.x - c.x, ry = anchor.y - c.y;
+        const r = Math.hypot(rx, ry);
+        if (r < 2) return;
+        // Tangente ao círculo na âncora: é a direção comparada ao gesto.
+        out.push({ kind: 'circle', rulerId: item.id, label: 'concêntrica',
+                   cx: c.x, cy: c.y, r, dx: -ry / r, dy: rx / r });
+      }
+    });
+    return out;
+  }
+  // Diferença angular aguda (0–90°) entre direção da guia e do gesto:
+  // direção é sem sinal (ir para a fuga ou fugir dela é a mesma reta).
+  function rulerAngleDiffDeg(dx, dy, mx, my) {
+    const a = Math.hypot(dx, dy), b = Math.hypot(mx, my);
+    if (a < 1e-9 || b < 1e-9) return 90;
+    const cos = Math.min(1, Math.abs((dx * mx + dy * my) / (a * b)));
+    return (Math.acos(cos) * 180) / Math.PI;
+  }
+  function rulerStrokeBegin(meta, start, opts) {
+    const o = opts || {};
+    return {
+      meta: normalizeRulersMeta(meta),
+      start: { x: Number(start.x) || 0, y: Number(start.y) || 0 },
+      threshold: Math.max(0, Number(o.threshold) || 0),
+      fallbackCenter: o.fallbackCenter || null,
+      locked: null, free: false,
+    };
+  }
+  function rulerStrokePoint(session, raw) {
+    const pt = { x: Number(raw.x) || 0, y: Number(raw.y) || 0 };
+    if (!session || session.free) return pt;
+    const m = session.meta;
+    if (!m.enabled || m.strength <= 0 || !m.items.some(x => x.enabled)) return pt;
+    if (!session.locked) {
+      const mx = pt.x - session.start.x, my = pt.y - session.start.y;
+      if (Math.hypot(mx, my) < session.threshold) return pt;
+      let best = null, bestDiff = Infinity;
+      rulerCandidates(m, session.start, session.fallbackCenter).forEach(c => {
+        const d = rulerAngleDiffDeg(c.dx, c.dy, mx, my);
+        if (d < bestDiff) { bestDiff = d; best = c; }
+      });
+      if (!best || bestDiff > m.tolerance) { session.free = true; return pt; }
+      session.locked = best;
+    }
+    const g = session.locked;
+    let proj;
+    if (g.kind === 'circle') {
+      const vx = pt.x - g.cx, vy = pt.y - g.cy;
+      const len = Math.hypot(vx, vy);
+      proj = len < 1e-9 ? pt : { x: g.cx + (vx / len) * g.r, y: g.cy + (vy / len) * g.r };
+    } else {
+      const t = (pt.x - session.start.x) * g.dx + (pt.y - session.start.y) * g.dy;
+      proj = { x: session.start.x + g.dx * t, y: session.start.y + g.dy * t };
+    }
+    const s = m.strength / 100;
+    return { x: pt.x * (1 - s) + proj.x * s, y: pt.y * (1 - s) + proj.y * s };
+  }
+  // Ponta da ferramenta Linha: projeção de uma vez (sem sessão).
+  function rulerLineEnd(meta, start, raw, fallbackCenter) {
+    const session = rulerStrokeBegin(meta, start,
+      { threshold: 0, fallbackCenter });
+    return rulerStrokePoint(session, raw);
+  }
+  // Sugestão a partir da câmera da Guia 3D: pontos de fuga dos eixos do
+  // mundo (X/Z no horizonte, Y se a câmera inclina) com a mesma focal do
+  // projectPt da Guia 3D. Ortográfica não converge: devolve null.
+  function rulerSuggestFromGuide3D(camera, w, h) {
+    const cam = camera || {};
+    if (cam.projection === 'orthographic') return null;
+    const W = Math.max(1, Number(w) || 100), H = Math.max(1, Number(h) || 100);
+    const yaw = (rulerNum(cam.yaw, -180, 180, 0) * Math.PI) / 180;
+    const pitch = (rulerNum(cam.pitch, -45, 85, 0) * Math.PI) / 180;
+    const fov = rulerNum(cam.fov, 12, 110, 45);
+    const focal = (Math.min(W, H) * 0.52) / Math.tan((fov * 0.5 * Math.PI) / 180);
+    const panX = rulerNum(cam.panX, -10000, 10000, 0);
+    const panY = rulerNum(cam.panY, -10000, 10000, 0);
+    const dir = [Math.cos(pitch) * Math.sin(yaw), Math.sin(pitch),
+                 Math.cos(pitch) * Math.cos(yaw)];
+    const fwd = [-dir[0], -dir[1], -dir[2]];
+    // right = cross(fwd, [0,1,0]) normalizado (mesma base da Guia 3D).
+    let right = [-fwd[2], 0, fwd[0]];
+    const rl = Math.hypot(right[0], right[1], right[2]) || 1;
+    right = right.map(v => v / rl);
+    const up = [right[1] * fwd[2] - right[2] * fwd[1],
+                right[2] * fwd[0] - right[0] * fwd[2],
+                right[0] * fwd[1] - right[1] * fwd[0]];
+    const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    const vp = d => {
+      const denom = dot(d, fwd);
+      if (Math.abs(denom) < 0.08) return null; // eixo paralelo ao plano: fuga no infinito
+      return { x: Math.round(rulerNum(W / 2 + panX + focal * dot(d, right) / denom,
+                                      -3 * W, 4 * W, W / 2) * 100) / 100,
+               y: Math.round(rulerNum(H / 2 + panY - focal * dot(d, up) / denom,
+                                      -3 * H, 4 * H, H / 2) * 100) / 100 };
+    };
+    const horiz = [vp([1, 0, 0]), vp([0, 0, 1])].filter(Boolean)
+      .sort((a, b) => a.x - b.x);
+    if (!horiz.length) return null;
+    const points = horiz.slice(0, 2);
+    if (points.length === 2 && Math.abs(cam.pitch || 0) >= 10) {
+      const vy = vp([0, 1, 0]);
+      if (vy) points.push(vy);
+    }
+    return { id: 'r' + Math.random().toString(36).slice(2, 9),
+             kind: 'perspective', name: 'Perspectiva (Guia 3D)',
+             enabled: true, visible: true, points, center: null, angle: -30 };
+  }
+  // Transforma as réguas junto com a página (resize/crop/girar 90°):
+  // pontos e centro pela função; ângulo da paralela pela direção transformada.
+  function rulerTransformMeta(meta, fn) {
+    const m = normalizeRulersMeta(meta);
+    m.items = m.items.map(item => {
+      const out = { ...item, points: item.points.map(p => {
+        const q = fn(p.x, p.y); return { x: q[0], y: q[1] };
+      }) };
+      const c = item.center || { x: 0, y: 0 };
+      const qc = fn(c.x, c.y);
+      if (item.center) out.center = { x: qc[0], y: qc[1] };
+      if (item.kind === 'parallel') {
+        const th = (item.angle * Math.PI) / 180;
+        const qd = fn(c.x + Math.cos(th) * 100, c.y + Math.sin(th) * 100);
+        out.angle = (Math.atan2(qd[1] - qc[1], qd[0] - qc[0]) * 180) / Math.PI;
+      }
+      return out;
+    });
+    return normalizeRulersMeta(m);
+  }
+  // Alças da régua ativa: fugas/centro (círculos) e horizonte (segmento
+  // entre as fugas, ou trecho horizontal na de 1 ponto). Só com o painel
+  // aberto o clique pega alça — fechado, desenhar por cima não é roubado.
+  function rulerActiveItem(meta) {
+    const m = normalizeRulersMeta(meta);
+    return m.items.find(x => x.id === m.activeId) || null;
+  }
+  function rulerHorizonSegment(item, fallbackCenter) {
+    if (!item || item.kind !== 'perspective' || !item.points.length) return null;
+    if (item.points.length >= 2) return [item.points[0], item.points[1]];
+    const fb = rulerPt(fallbackCenter) || item.points[0];
+    const half = Math.max(40, Math.abs(fb.x - item.points[0].x));
+    return [{ x: item.points[0].x - half, y: item.points[0].y },
+            { x: item.points[0].x + half, y: item.points[0].y }];
+  }
+  function rulerHitHandle(meta, pt, tol, fallbackCenter) {
+    const item = rulerActiveItem(meta);
+    if (!item || !item.visible) return null;
+    const t = Math.max(1, Number(tol) || 8);
+    if (item.kind === 'perspective') {
+      for (let i = 0; i < item.points.length; i++) {
+        if (Math.hypot(pt.x - item.points[i].x, pt.y - item.points[i].y) <= t) {
+          return { rulerId: item.id, handle: 'point', index: i };
+        }
+      }
+      const seg = rulerHorizonSegment(item, fallbackCenter);
+      if (seg) {
+        const [a, b] = seg;
+        const vx = b.x - a.x, vy = b.y - a.y;
+        const len2 = vx * vx + vy * vy;
+        const u = len2 ? Math.max(0, Math.min(1,
+          ((pt.x - a.x) * vx + (pt.y - a.y) * vy) / len2)) : 0;
+        const qx = a.x + vx * u, qy = a.y + vy * u;
+        if (Math.hypot(pt.x - qx, pt.y - qy) <= t) {
+          return { rulerId: item.id, handle: 'horizon', index: -1,
+                   grabY: pt.y, orig: item.points.map(p => ({ ...p })) };
+        }
+      }
+      return null;
+    }
+    const c = item.center || rulerPt(fallbackCenter);
+    if (c && Math.hypot(pt.x - c.x, pt.y - c.y) <= t) {
+      return { rulerId: item.id, handle: 'center', index: -1 };
+    }
+    return null;
+  }
+  function rulerMoveHandle(meta, hit, pt) {
+    const m = normalizeRulersMeta(meta);
+    const item = m.items.find(x => x.id === (hit && hit.rulerId));
+    if (!item || !hit) return m;
+    const q = rulerPt(pt);
+    if (!q) return m;
+    if (hit.handle === 'point' && item.points[hit.index]) {
+      item.points[hit.index] = q;
+    } else if (hit.handle === 'center') {
+      item.center = q;
+    } else if (hit.handle === 'horizon' && item.kind === 'perspective') {
+      // Horizonte sobe/desce inteiro: as fugas do horizonte mantêm o
+      // desnível entre si; a 3ª fuga (vertical) não se mexe.
+      const dy = q.y - (Number(hit.grabY) || q.y);
+      const orig = Array.isArray(hit.orig) ? hit.orig : item.points;
+      const nH = Math.min(2, item.points.length);
+      for (let i = 0; i < nH; i++) {
+        if (orig[i]) item.points[i] = { x: orig[i].x, y: orig[i].y + dy };
+      }
+    }
+    return normalizeRulersMeta(m);
+  }
+  function syncRulersFromPage() {
+    const m = curPageMeta();
+    state.rulers = normalizeRulersMeta(m && m.rulers);
+    state.rulerStroke = null;
+    state.rulerDrag = null;
+    syncRulerPanel();
+  }
+  function saveRulersToPage() {
+    const m = curPageMeta();
+    if (m) m.rulers = normalizeRulersMeta(state.rulers);
+  }
+  function rulerBeginStroke(pt) {
+    state.rulerStroke = null;
+    if (state.joined || !state.rulers) return;
+    if (!state.rulers.enabled || state.rulers.strength <= 0) return;
+    if (!state.rulers.items.some(x => x.enabled)) return;
+    state.rulerStroke = rulerStrokeBegin(state.rulers, pt, {
+      threshold: Math.max(1.5, 6 / Math.max(0.05, state.zoom || 1)),
+      fallbackCenter: { x: state.w / 2, y: state.h / 2 },
+    });
+  }
+  function rulerGuidePoint(pt) {
+    if (!state.rulerStroke) return pt;
+    const q = rulerStrokePoint(state.rulerStroke, pt);
+    return { x: Math.round(q.x), y: Math.round(q.y) };
+  }
+  function syncRulerPanel() {
+    const bar = $('ed-ruler-bar');
+    if (!bar) return;
+    bar.style.display = state.rulerPanelOpen ? 'flex' : 'none';
+    const btn = $('ed-btn-rulers');
+    if (btn) btn.classList.toggle('on', !!state.rulerPanelOpen);
+    const m = state.rulers || normalizeRulersMeta(null);
+    const sel = $('ed-ruler-sel');
+    if (sel) {
+      sel.innerHTML = m.items.length
+        ? m.items.map(x => '<option value="' + x.id + '">' +
+            x.name.replace(/[<>&"]/g, '') + (x.enabled ? '' : ' (snap off)') +
+            '</option>').join('')
+        : '<option value="">— nenhuma régua —</option>';
+      sel.value = m.activeId || '';
+    }
+    const item = rulerActiveItem(m);
+    const set = (id, v) => { const el = $(id); if (el) el.checked = !!v; };
+    set('ed-ruler-snap', m.enabled);
+    set('ed-ruler-show', m.show);
+    set('ed-ruler-on', item && item.enabled);
+    set('ed-ruler-vis', item && item.visible);
+    const str = $('ed-ruler-strength');
+    if (str) str.value = m.strength;
+    if ($('ed-ruler-strength-lbl')) $('ed-ruler-strength-lbl').textContent = m.strength + '%';
+    const tol = $('ed-ruler-tolerance');
+    if (tol) tol.value = m.tolerance;
+    if ($('ed-ruler-tolerance-lbl')) $('ed-ruler-tolerance-lbl').textContent = m.tolerance + '°';
+    const angWrap = $('ed-ruler-angle-wrap');
+    if (angWrap) angWrap.style.display =
+      item && item.kind === 'parallel' ? 'inline-flex' : 'none';
+    if (item && $('ed-ruler-angle')) $('ed-ruler-angle').value = Math.round(item.angle);
+    if ($('ed-ruler-angle-lbl')) {
+      $('ed-ruler-angle-lbl').textContent = item ? Math.round(item.angle) + '°' : '';
+    }
+    const info = $('ed-ruler-info');
+    if (info) {
+      info.textContent = !item
+        ? 'Crie uma régua: o traço do pincel/lápis/borracha/vetor/arte segue a fuga.'
+        : item.kind === 'perspective'
+          ? 'Arraste as fugas (1/2/3) e o horizonte no palco. Guias nunca exportam.'
+          : item.kind === 'parallel'
+            ? 'Arraste o centro; o ângulo manda a direção do traço.'
+            : 'Arraste o centro; o traço segue o círculo em volta dele.';
+    }
+  }
+  window.edToggleRulerPanel = function (force) {
+    state.rulerPanelOpen = force != null ? !!force : !state.rulerPanelOpen;
+    syncRulerPanel();
+    renderAll();
+  };
+  window.edAddRuler = function (spec) {
+    const [kind, variant] = String(spec || 'perspective:2').split(':');
+    const item = defaultRuler(kind, variant, state.w, state.h);
+    state.rulers.items.push(item);
+    state.rulers.activeId = item.id;
+    state.rulers.enabled = true;
+    state.rulers.show = true;
+    state.rulerPanelOpen = true;
+    saveRulersToPage();
+    syncRulerPanel();
+    renderAll();
+    if (window.setStatus) setStatus('📐 Régua "' + item.name + '" criada na página — arraste as alças no palco; o traço segue a guia (força/tolerância no painel). Não exporta.');
+  };
+  window.edSelectRuler = function (id) {
+    if (state.rulers.items.some(x => x.id === id)) state.rulers.activeId = id;
+    saveRulersToPage();
+    syncRulerPanel();
+    renderAll();
+  };
+  window.edDeleteRuler = function () {
+    const item = rulerActiveItem(state.rulers);
+    if (!item) return;
+    state.rulers.items = state.rulers.items.filter(x => x.id !== item.id);
+    state.rulers.activeId = state.rulers.items.length
+      ? state.rulers.items[0].id : null;
+    saveRulersToPage();
+    syncRulerPanel();
+    renderAll();
+    if (window.setStatus) setStatus('📐 Régua "' + item.name + '" apagada da página.');
+  };
+  window.edSetRulerSnap = function (on) {
+    state.rulers.enabled = !!on;
+    saveRulersToPage(); syncRulerPanel(); renderAll();
+  };
+  window.edSetRulerShow = function (on) {
+    state.rulers.show = !!on;
+    saveRulersToPage(); syncRulerPanel(); renderAll();
+  };
+  window.edSetRulerStrength = function (v) {
+    state.rulers.strength = Math.round(rulerNum(v, 0, 100, 100));
+    saveRulersToPage(); syncRulerPanel(); renderAll();
+  };
+  window.edSetRulerTolerance = function (v) {
+    state.rulers.tolerance = Math.round(rulerNum(v, 2, 60, 30));
+    saveRulersToPage(); syncRulerPanel(); renderAll();
+  };
+  window.edSetRulerOn = function (on) {
+    const item = rulerActiveItem(state.rulers);
+    if (item) item.enabled = !!on;
+    saveRulersToPage(); syncRulerPanel(); renderAll();
+  };
+  window.edSetRulerVisible = function (on) {
+    const item = rulerActiveItem(state.rulers);
+    if (item) item.visible = !!on;
+    saveRulersToPage(); syncRulerPanel(); renderAll();
+  };
+  window.edSetRulerAngle = function (v) {
+    const item = rulerActiveItem(state.rulers);
+    if (item && item.kind === 'parallel') item.angle = rulerNum(v, -180, 180, -30);
+    saveRulersToPage(); syncRulerPanel(); renderAll();
+  };
+  window.edRulerFromGuide3D = function () {
+    const gl = getGuide3DLayer();
+    if (!gl || !gl.guide3d) {
+      if (window.setStatus) setStatus('📐 Sem Guia 3D nesta página — adicione um modelo em Referência 3D, ajuste a câmera e peça a sugestão de novo.');
+      return;
+    }
+    const item = rulerSuggestFromGuide3D(gl.guide3d.camera, state.w, state.h);
+    if (!item) {
+      if (window.setStatus) setStatus('📐 A câmera da Guia 3D não sugere fuga (ortográfica ou eixos paralelos ao plano) — troque a lente para Perspectiva.');
+      return;
+    }
+    state.rulers.items.push(item);
+    state.rulers.activeId = item.id;
+    state.rulers.enabled = true;
+    state.rulers.show = true;
+    state.rulerPanelOpen = true;
+    saveRulersToPage();
+    syncRulerPanel();
+    renderAll();
+    if (window.setStatus) setStatus('📐 Perspectiva sugerida da câmera da Guia 3D (' + item.points.length + (item.points.length === 1 ? ' fuga' : ' fugas') + ') — arraste as alças para refinar. A Guia 3D não foi alterada.');
+  };
+
+  // ---- Sub View de referência + Navigator (Fase 3.2) ----
+  // Painel recolhível SOB DEMANDA sobre o palco (botão na ribbon de Vista
+  // existente + menu de contexto; sem toolbar nova, sanduíches intactos).
+  // Sub View: imagem de referência da Galeria, dos projetos/obras ou de
+  // arquivo, com zoom/pan próprios e conta-gotas direto nela (clique =
+  // Cor 1, Alt+clique = Cor 2). A referência vive num canvas com teto
+  // (1280 px / ~1,6 MP) criado só ao abrir/escolher — nada gigante
+  // permanente; fonte maior é reduzida e o conta-gotas lê a reduzida
+  // (declarado no status). Navigator: miniatura da página ativa (teto
+  // 320 px, refeita com debounce só com o painel aberto, reusando o
+  // mesmo achatado da miniatura da faixa de páginas) com o retângulo da
+  // vista arrastável — arrastar move o pan do palco. Em página dupla a
+  // miniatura é só da página ativa; com a vista girada (multi-touch) o
+  // retângulo é aproximação alinhada aos eixos. Preferências (aberto/
+  // recolhido, zoom da referência, fonte galeria/projeto) ficam em
+  // localStorage; arquivo do disco e retrato da página não persistem
+  // (sem guardar imagem no navegador). Recolhido por padrão, e no
+  // mobile/tela pequena (<=820 px) sempre começa recolhido mesmo com a
+  // preferência salva aberta — abrir é gesto explícito. Animação/vídeo
+  // fora deste lote (modelo de keyframes próprio, como nas fases
+  // 1.1–3.1). Núcleo puro (tetos, geometria, conta-gotas, preferências)
+  // sem state/DOM: é o que tests/test_subview_navigator.py exercita.
+  const REFNAV_MAX_DIM = 1280;
+  const REFNAV_MAX_PX = 1600000;
+  const REFNAV_NAV_MAX_DIM = 320;
+  const REFNAV_LIST_CAP = 200;
+  function refNavClamp(v, lo, hi, def) {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : def;
+  }
+  function normalizeRefNavPrefs(raw) {
+    const p = (raw && typeof raw === 'object') ? raw : {};
+    let source = null;
+    if (p.source && typeof p.source === 'object' &&
+        (p.source.kind === 'gallery' || p.source.kind === 'project') &&
+        p.source.id) {
+      source = { kind: p.source.kind,
+                 id: String(p.source.id).slice(0, 500),
+                 name: String(p.source.name || '').slice(0, 200) };
+    }
+    return {
+      open: p.open === true,
+      subOpen: p.subOpen !== false,
+      navOpen: p.navOpen !== false,
+      // 0 = ajustar à caixa (fit); senão px de tela por px da imagem.
+      subScale: Math.round(refNavClamp(p.subScale, 0, 16, 0) * 1000) / 1000,
+      source,
+    };
+  }
+  // Tela pequena nasce recolhida mesmo com preferência aberta salva.
+  function refNavInitialOpen(prefs, viewportW) {
+    return !!(prefs && prefs.open) && Number(viewportW) > 820;
+  }
+  // Teto da referência/miniatura: reduz mantendo proporção, nunca amplia.
+  function refCapSize(w, h, maxDim, maxPx) {
+    const W = Math.max(1, Math.round(Number(w) || 1));
+    const H = Math.max(1, Math.round(Number(h) || 1));
+    let k = Math.min(1, (Number(maxDim) || REFNAV_MAX_DIM) / Math.max(W, H));
+    const px = W * H * k * k;
+    const capPx = Number(maxPx) || REFNAV_MAX_PX;
+    if (px > capPx) k *= Math.sqrt(capPx / px);
+    return { w: Math.max(1, Math.round(W * k)),
+             h: Math.max(1, Math.round(H * k)), scale: k };
+  }
+  function refFitScale(imgW, imgH, boxW, boxH) {
+    const bw = Math.max(1, Number(boxW) || 1), bh = Math.max(1, Number(boxH) || 1);
+    return Math.min(bw / Math.max(1, imgW || 1), bh / Math.max(1, imgH || 1));
+  }
+  // Ponto da caixa da Sub View -> pixel da referência (null fora dela).
+  function refSamplePoint(view, sx, sy, imgW, imgH) {
+    const scale = Number(view && view.scale) || 0;
+    if (!(scale > 0)) return null;
+    const x = Math.floor((Number(sx) - (Number(view.panX) || 0)) / scale);
+    const y = Math.floor((Number(sy) - (Number(view.panY) || 0)) / scale);
+    if (x < 0 || y < 0 || x >= imgW || y >= imgH) return null;
+    return { x, y };
+  }
+  // Conta-gotas: transparente não pega cor (mesma regra do palco).
+  function refPickHex(r, g, b, a) {
+    if (!(Number(a) > 0)) return null;
+    return '#' + [r, g, b].map(v =>
+      Math.max(0, Math.min(255, Math.round(Number(v) || 0)))
+        .toString(16).padStart(2, '0')).join('');
+  }
+  // Geometria da miniatura do Navigator dentro da caixa (letterbox).
+  function navMiniGeom(pageW, pageH, boxW, boxH) {
+    const scale = refFitScale(pageW, pageH, boxW, boxH);
+    const w = Math.max(1, Math.round(pageW * scale));
+    const h = Math.max(1, Math.round(pageH * scale));
+    return { scale, w, h,
+             ox: Math.round((Math.max(1, boxW) - w) / 2),
+             oy: Math.round((Math.max(1, boxH) - h) / 2) };
+  }
+  function navMiniToPage(geom, mx, my, pageW, pageH) {
+    if (!geom || !(geom.scale > 0)) return null;
+    return {
+      x: refNavClamp((Number(mx) - geom.ox) / geom.scale, 0, pageW, 0),
+      y: refNavClamp((Number(my) - geom.oy) / geom.scale, 0, pageH, 0),
+    };
+  }
+  // Retângulo visível do palco em coordenadas da página ativa (pode
+  // passar das bordas quando a página inteira cabe: desenha clampado).
+  function navViewRect(o) {
+    const zoom = Math.max(0.01, Number(o.zoom) || 1);
+    return {
+      x: -(Number(o.originX) || 0) / zoom,
+      y: -(Number(o.originY) || 0) / zoom,
+      w: Math.max(1, Number(o.vpW) || 1) / zoom,
+      h: Math.max(1, Number(o.vpH) || 1) / zoom,
+    };
+  }
+  // Pan do palco para centrar a vista num ponto da página ativa.
+  // offsetX/Y = deslocamento da ativa dentro do conjunto (spread) em px
+  // de tela (origem da ativa menos pan); na Junta/página única é 0.
+  function navPanForCenter(o) {
+    const zoom = Math.max(0.01, Number(o.zoom) || 1);
+    return {
+      panX: Math.round((Number(o.vpW) || 0) / 2 -
+        (Number(o.centerX) || 0) * zoom - (Number(o.offsetX) || 0)),
+      panY: Math.round((Number(o.vpH) || 0) / 2 -
+        (Number(o.centerY) || 0) * zoom - (Number(o.offsetY) || 0)),
+    };
+  }
+  // Busca da lista de fontes: sem acento/caixa, com teto de itens.
+  function refFilterList(items, query, cap) {
+    const norm = s => String(s || '').toLowerCase()
+      .normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    const q = norm(query).trim();
+    const list = Array.isArray(items) ? items : [];
+    const hit = q ? list.filter(it => norm(it && it.label).includes(q)) : list;
+    return hit.slice(0, Math.max(1, Number(cap) || REFNAV_LIST_CAP));
+  }
+
+  const refNav = {
+    prefs: normalizeRefNavPrefs(null), open: false, bound: false,
+    img: null, imgName: '', scale: 0, panX: 0, panY: 0,
+    cursor: null, drag: null, objectUrl: null,
+    lists: { gallery: null, project: null }, pickerKind: null,
+    navGeom: null, navTimer: null, navKey: '',
+  };
+  function refNavLoadPrefs() {
+    try {
+      refNav.prefs = normalizeRefNavPrefs(
+        JSON.parse(localStorage.getItem('bt_ed_refnav') || 'null'));
+    } catch (e) { refNav.prefs = normalizeRefNavPrefs(null); }
+    return refNav.prefs;
+  }
+  function refNavSavePrefs() {
+    try {
+      localStorage.setItem('bt_ed_refnav', JSON.stringify(refNav.prefs));
+    } catch (e) { /* sem localStorage: preferência só da sessão */ }
+  }
+  function refNavStatus(msg) {
+    const el = $('ed-refnav-status');
+    if (el) el.textContent = msg || '';
+  }
+  function refNavSyncPanel() {
+    const panel = $('ed-refnav');
+    if (panel) panel.hidden = !refNav.open;
+    const btn = $('ed-btn-refnav');
+    if (btn) {
+      btn.classList.toggle('on', refNav.open);
+      btn.setAttribute('aria-expanded', String(refNav.open));
+    }
+    const sub = $('ed-refnav-sub');
+    if (sub) sub.open = refNav.prefs.subOpen;
+    const nav = $('ed-refnav-nav');
+    if (nav) nav.open = refNav.prefs.navOpen;
+    const name = $('ed-refnav-name');
+    if (name) {
+      name.textContent = refNav.img
+        ? refNav.imgName + ' · ' + refNav.img.width + '×' + refNav.img.height
+        : 'Nenhuma referência — escolha da Galeria, do projeto ou de um arquivo.';
+    }
+    const zl = $('ed-refnav-zoom-lbl');
+    if (zl) zl.textContent = refNav.img && refNav.scale > 0
+      ? Math.round(refNav.scale * 100) + '%' : '—';
+  }
+  // Caixa útil de um canvas do painel em px CSS (0 se recolhido/oculto).
+  function refNavBox(cv) {
+    if (!cv) return { w: 0, h: 0 };
+    const r = cv.getBoundingClientRect();
+    return { w: Math.floor(r.width), h: Math.floor(r.height) };
+  }
+  function refNavFitSub(keepScale) {
+    const cv = $('ed-refnav-canvas');
+    const box = refNavBox(cv);
+    if (!refNav.img || !box.w || !box.h) return;
+    if (!keepScale || !(refNav.scale > 0)) {
+      refNav.scale = refNav.prefs.subScale > 0
+        ? refNav.prefs.subScale
+        : refFitScale(refNav.img.width, refNav.img.height, box.w, box.h);
+    }
+    refNav.panX = Math.round((box.w - refNav.img.width * refNav.scale) / 2);
+    refNav.panY = Math.round((box.h - refNav.img.height * refNav.scale) / 2);
+    if (!refNav.cursor) {
+      refNav.cursor = { x: Math.floor(refNav.img.width / 2),
+                        y: Math.floor(refNav.img.height / 2) };
+    }
+  }
+  function refNavDrawSub() {
+    const cv = $('ed-refnav-canvas');
+    if (!cv) return;
+    const box = refNavBox(cv);
+    if (!box.w || !box.h) return;
+    if (cv.width !== box.w || cv.height !== box.h) {
+      cv.width = box.w; cv.height = box.h;
+    }
+    const ctx = cv.getContext('2d');
+    ctx.clearRect(0, 0, box.w, box.h);
+    // Xadrez de transparência (mesmas cores do palco).
+    ctx.fillStyle = '#222733'; ctx.fillRect(0, 0, box.w, box.h);
+    ctx.fillStyle = '#2d3343';
+    for (let y = 0; y < box.h; y += 12) {
+      for (let x = ((Math.floor(y / 12) % 2) * 12); x < box.w; x += 24) {
+        ctx.fillRect(x, y, 12, 12);
+      }
+    }
+    if (!refNav.img) {
+      ctx.fillStyle = '#9aa4b2';
+      ctx.font = '12px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('Sem referência', box.w / 2, box.h / 2);
+      refNavSyncPanel();
+      return;
+    }
+    if (!(refNav.scale > 0)) refNavFitSub(false);
+    ctx.imageSmoothingEnabled = refNav.scale < 2;
+    ctx.drawImage(refNav.img, refNav.panX, refNav.panY,
+      refNav.img.width * refNav.scale, refNav.img.height * refNav.scale);
+    if (refNav.cursor) {
+      const cx = refNav.panX + (refNav.cursor.x + 0.5) * refNav.scale;
+      const cy = refNav.panY + (refNav.cursor.y + 0.5) * refNav.scale;
+      ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(cx - 7, cy + 0.5); ctx.lineTo(cx + 7, cy + 0.5);
+      ctx.moveTo(cx + 0.5, cy - 7); ctx.lineTo(cx + 0.5, cy + 7);
+      ctx.stroke();
+      ctx.strokeRect(cx - 3.5, cy - 3.5, 7, 7);
+    }
+    refNavSyncPanel();
+  }
+  function refNavPickAt(pt, toSecond) {
+    if (!refNav.img || !pt) return;
+    const d = refNav.img.getContext('2d', { willReadFrequently: true })
+      .getImageData(pt.x, pt.y, 1, 1).data;
+    const hex = refPickHex(d[0], d[1], d[2], d[3]);
+    refNav.cursor = { x: pt.x, y: pt.y };
+    if (!hex) {
+      refNavStatus('Pixel transparente na referência — cor não pegada.');
+      refNavDrawSub();
+      return;
+    }
+    const input = $(toSecond ? 'ed-color2' : 'ed-color');
+    if (input) input.value = hex;
+    if (!toSecond && window.edSyncHexFromColor) edSyncHexFromColor();
+    if (window.edUpdatePendingStyle) edUpdatePendingStyle();
+    const sw = $('ed-refnav-swatch');
+    if (sw) sw.style.background = hex;
+    refNavStatus('Conta-gotas da referência: ' + hex + ' → Cor ' +
+      (toSecond ? '2' : '1') + (d[3] < 255 ? ' (alfa ' + d[3] + '/255)' : '') + '.');
+    refNavDrawSub();
+  }
+  function refNavSetImage(canvas, name, source, note) {
+    if (refNav.objectUrl) {
+      URL.revokeObjectURL(refNav.objectUrl);
+      refNav.objectUrl = null;
+    }
+    refNav.img = canvas;
+    refNav.imgName = name || 'referência';
+    refNav.cursor = null;
+    refNav.scale = 0;
+    refNav.prefs.source = source || null;
+    if (!source) refNav.prefs.subScale = 0;
+    refNavSavePrefs();
+    refNavFitSub(!!source);
+    refNavDrawSub();
+    refNavStatus('Referência: ' + refNav.imgName + (note ? ' — ' + note : '') +
+      '. Clique pega a Cor 1, Alt+clique a Cor 2; arraste move, roda dá zoom.');
+  }
+  function refNavLoadSrc(src, name, source) {
+    refNavStatus('Carregando referência…');
+    const im = new Image();
+    im.onload = () => {
+      const cap = refCapSize(im.naturalWidth, im.naturalHeight,
+        REFNAV_MAX_DIM, REFNAV_MAX_PX);
+      const cv = document.createElement('canvas');
+      cv.width = cap.w; cv.height = cap.h;
+      cv.getContext('2d', { willReadFrequently: true })
+        .drawImage(im, 0, 0, cap.w, cap.h);
+      refNavSetImage(cv, name, source, cap.scale < 1
+        ? 'reduzida de ' + im.naturalWidth + '×' + im.naturalHeight +
+          ' para o teto da Sub View (conta-gotas lê a reduzida)'
+        : '');
+    };
+    im.onerror = () => refNavStatus(
+      'Não deu para carregar essa referência (arquivo removido ou formato não suportado).');
+    im.src = src;
+  }
+  async function refNavFetchList(kind) {
+    if (refNav.lists[kind]) return refNav.lists[kind];
+    let items = [];
+    if (kind === 'gallery') {
+      const r = await fetch('/api/images', { cache: 'no-store' });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const d = await r.json();
+      items = (d.images || []).filter(im => im && im.url).map(im => ({
+        id: im.file_name || im.url, label: im.file_name || im.label || 'imagem',
+        url: im.url,
+      }));
+    } else {
+      const r = await fetch('/api/project/gallery-images', { cache: 'no-store' });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const d = await r.json().catch(() => ({}));
+      if (!d.ok) throw new Error(d.message || ('HTTP ' + r.status));
+      items = (d.images || []).filter(im => im && im.path).map(im => ({
+        id: im.path,
+        label: (im.name || 'imagem') +
+          ([im.universe_name, im.work_title, im.folder].filter(Boolean).length
+            ? ' · ' + [im.universe_name, im.work_title, im.folder]
+                .filter(Boolean).join(' / ') : ''),
+        path: im.path, name: im.name || 'imagem do projeto',
+      }));
+    }
+    refNav.lists[kind] = items;
+    return items;
+  }
+  function refNavRenderPicker() {
+    const sel = $('ed-refnav-list');
+    const q = $('ed-refnav-search');
+    if (!sel || !refNav.pickerKind) return;
+    const items = refFilterList(refNav.lists[refNav.pickerKind] || [],
+      q ? q.value : '', REFNAV_LIST_CAP);
+    sel.innerHTML = '';
+    items.forEach(it => {
+      const op = document.createElement('option');
+      op.value = it.id;
+      op.textContent = it.label;
+      sel.appendChild(op);
+    });
+    const total = (refNav.lists[refNav.pickerKind] || []).length;
+    refNavStatus(items.length + ' de ' + total + ' imagem(ns)' +
+      (total > REFNAV_LIST_CAP ? ' (lista limitada a ' + REFNAV_LIST_CAP +
+        ' — busque para filtrar)' : '') + '. Enter ou duplo clique escolhe.');
+  }
+  window.edRefNavPickSource = async function (kind) {
+    const picker = $('ed-refnav-picker');
+    if (kind === 'file') {
+      const input = $('ed-refnav-file');
+      if (input) input.click();
+      return;
+    }
+    if (kind === 'page') {
+      // Retrato da página ativa (mesmo achatado da miniatura): não
+      // atualiza sozinho — clicar de novo tira outro retrato.
+      try {
+        const flat = flattenToCanvas({ previewRaster: true });
+        const cap = refCapSize(flat.width, flat.height,
+          REFNAV_MAX_DIM, REFNAV_MAX_PX);
+        const cv = document.createElement('canvas');
+        cv.width = cap.w; cv.height = cap.h;
+        cv.getContext('2d', { willReadFrequently: true })
+          .drawImage(flat, 0, 0, cap.w, cap.h);
+        if (picker) picker.hidden = true;
+        refNavSetImage(cv, 'Página atual (retrato)', null,
+          'não atualiza sozinho; clique em Página de novo para outro retrato');
+      } catch (e) {
+        refNavStatus('Não deu para tirar o retrato da página: ' + e.message);
+      }
+      return;
+    }
+    if (kind === 'clear') {
+      if (refNav.img) { refNav.img.width = 0; refNav.img.height = 0; }
+      refNav.img = null; refNav.imgName = ''; refNav.cursor = null;
+      refNav.scale = 0;
+      refNav.prefs.source = null; refNav.prefs.subScale = 0;
+      refNavSavePrefs();
+      if (picker) picker.hidden = true;
+      refNavDrawSub();
+      refNavStatus('Referência limpa (memória liberada).');
+      return;
+    }
+    refNav.pickerKind = kind;
+    if (picker) picker.hidden = false;
+    refNavStatus('Carregando lista…');
+    try {
+      await refNavFetchList(kind);
+      refNavRenderPicker();
+      const q = $('ed-refnav-search');
+      if (q) q.focus();
+    } catch (e) {
+      refNavStatus('Não deu para listar ' +
+        (kind === 'gallery' ? 'a Galeria' : 'as imagens dos projetos') +
+        ' (' + e.message + '). Arquivo do disco continua funcionando.');
+    }
+  };
+  window.edRefNavChoose = async function () {
+    const sel = $('ed-refnav-list');
+    if (!sel || !sel.value || !refNav.pickerKind) return;
+    const it = (refNav.lists[refNav.pickerKind] || [])
+      .find(x => x.id === sel.value);
+    if (!it) return;
+    const picker = $('ed-refnav-picker');
+    if (picker) picker.hidden = true;
+    if (refNav.pickerKind === 'gallery') {
+      refNav.prefs.subScale = 0;
+      refNavLoadSrc(it.url, it.label,
+        { kind: 'gallery', id: it.id, name: it.label });
+      return;
+    }
+    refNavStatus('Carregando imagem do projeto…');
+    try {
+      // Miniatura grande existente do servidor, já com teto (1280).
+      const d = await fetch('/api/project/thumb?w=' + REFNAV_MAX_DIM +
+        '&h=' + REFNAV_MAX_DIM + '&path=' + encodeURIComponent(it.path))
+        .then(r => r.json());
+      if (!d.ok || !d.data_url) throw new Error(d.message || 'sem prévia');
+      refNav.prefs.subScale = 0;
+      refNavLoadSrc(d.data_url, it.name,
+        { kind: 'project', id: it.id, name: it.name });
+    } catch (e) {
+      refNavStatus('Não deu para carregar a imagem do projeto (' +
+        e.message + ').');
+    }
+  };
+  window.edRefNavZoom = function (action) {
+    if (!refNav.img) return;
+    const cv = $('ed-refnav-canvas');
+    const box = refNavBox(cv);
+    if (action === 'fit') {
+      refNav.prefs.subScale = 0;
+      refNav.scale = 0;
+      refNavFitSub(false);
+    } else if (action === '100') {
+      refNav.scale = 1;
+      refNav.prefs.subScale = 1;
+      refNavFitSub(true);
+    } else {
+      const f = action === 'in' ? 1.25 : 0.8;
+      const cx = box.w / 2, cy = box.h / 2;
+      const wx = (cx - refNav.panX) / refNav.scale;
+      const wy = (cy - refNav.panY) / refNav.scale;
+      refNav.scale = refNavClamp(refNav.scale * f, 0.02, 16, refNav.scale);
+      refNav.panX = Math.round(cx - wx * refNav.scale);
+      refNav.panY = Math.round(cy - wy * refNav.scale);
+      refNav.prefs.subScale = Math.round(refNav.scale * 1000) / 1000;
+    }
+    refNavSavePrefs();
+    refNavDrawSub();
+  };
+  // ---- Navigator ----
+  function refNavDrawNavOverlay() {
+    const cv = $('ed-refnav-navcanvas');
+    const ov = $('ed-refnav-navrect');
+    if (!cv || !ov) return;
+    const box = refNavBox(cv);
+    if (!box.w || !box.h) return;
+    if (ov.width !== box.w || ov.height !== box.h) {
+      ov.width = box.w; ov.height = box.h;
+    }
+    const ctx = ov.getContext('2d');
+    ctx.clearRect(0, 0, box.w, box.h);
+    const geom = refNav.navGeom ||
+      navMiniGeom(state.w, state.h, box.w, box.h);
+    const vp = $('ed-viewport');
+    const rect = vp ? vp.getBoundingClientRect() : { width: 1, height: 1 };
+    const origin = activePageOrigin();
+    const view = navViewRect({ zoom: state.zoom, originX: origin.x,
+      originY: origin.y, vpW: rect.width, vpH: rect.height });
+    const x = geom.ox + Math.max(0, view.x) * geom.scale;
+    const y = geom.oy + Math.max(0, view.y) * geom.scale;
+    const w = Math.min(state.w, view.x + view.w) * geom.scale -
+      Math.max(0, view.x) * geom.scale;
+    const h = Math.min(state.h, view.y + view.h) * geom.scale -
+      Math.max(0, view.y) * geom.scale;
+    if (w > 0 && h > 0) {
+      ctx.fillStyle = 'rgba(56,189,248,0.16)';
+      ctx.fillRect(x, y, Math.max(2, w), Math.max(2, h));
+      ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 1.5;
+      ctx.strokeRect(x + 0.5, y + 0.5,
+        Math.max(2, w) - 1, Math.max(2, h) - 1);
+    }
+    const lbl = $('ed-refnav-nav-lbl');
+    if (lbl) {
+      lbl.textContent = state.w + '×' + state.h + ' · ' +
+        Math.round(state.zoom * 100) + '%' +
+        (state.spread && !state.joined ? ' · dupla: miniatura da ativa' : '') +
+        (state.viewRot ? ' · vista girada: retângulo aproximado' : '');
+    }
+  }
+  function refNavRefreshNavThumb() {
+    const cv = $('ed-refnav-navcanvas');
+    if (!cv || !refNav.open || !refNav.prefs.navOpen) return;
+    const box = refNavBox(cv);
+    if (!box.w || !box.h) return;
+    if (cv.width !== box.w || cv.height !== box.h) {
+      cv.width = box.w; cv.height = box.h;
+    }
+    const geom = navMiniGeom(state.w, state.h, box.w, box.h);
+    refNav.navGeom = geom;
+    const ctx = cv.getContext('2d');
+    ctx.fillStyle = '#222733'; ctx.fillRect(0, 0, box.w, box.h);
+    try {
+      // Mesmo achatado da miniatura da faixa de páginas, reduzido ao
+      // teto do Navigator; o achatado cheio é temporário (não fica).
+      const flat = flattenToCanvas({ previewRaster: true });
+      const cap = refCapSize(flat.width, flat.height,
+        REFNAV_NAV_MAX_DIM, REFNAV_NAV_MAX_DIM * REFNAV_NAV_MAX_DIM);
+      const mini = document.createElement('canvas');
+      mini.width = cap.w; mini.height = cap.h;
+      const mg = mini.getContext('2d');
+      mg.fillStyle = '#ffffff'; mg.fillRect(0, 0, cap.w, cap.h);
+      mg.drawImage(flat, 0, 0, cap.w, cap.h);
+      flat.width = 0; flat.height = 0;
+      ctx.imageSmoothingEnabled = true;
+      ctx.drawImage(mini, geom.ox, geom.oy, geom.w, geom.h);
+      mini.width = 0; mini.height = 0;
+    } catch (e) { /* miniatura é só vista: falhar não quebra o editor */ }
+    refNavDrawNavOverlay();
+  }
+  function refNavScheduleNav() {
+    if (!refNav.open || !refNav.prefs.navOpen) return;
+    refNavDrawNavOverlay();
+    if (refNav.navTimer) clearTimeout(refNav.navTimer);
+    refNav.navTimer = setTimeout(() => {
+      refNav.navTimer = null;
+      if (state.drawing) { refNavScheduleNav(); return; }
+      refNavRefreshNavThumb();
+    }, 500);
+  }
+  // renderAll chama isto: barato com o painel fechado (só o if).
+  function refNavOnRender() {
+    if (!refNav.open) return;
+    refNavScheduleNav();
+  }
+  function refNavNavCenterTo(pagePt) {
+    const vp = $('ed-viewport');
+    if (!vp || !pagePt) return;
+    const rect = vp.getBoundingClientRect();
+    const origin = activePageOrigin();
+    const pan = navPanForCenter({
+      centerX: pagePt.x, centerY: pagePt.y, zoom: state.zoom,
+      vpW: rect.width, vpH: rect.height,
+      offsetX: origin.x - state.panX, offsetY: origin.y - state.panY,
+    });
+    state.panX = pan.panX;
+    state.panY = pan.panY;
+    renderAll();
+  }
+  function bindRefNav() {
+    if (refNav.bound) return;
+    const panel = $('ed-refnav');
+    if (!panel) return;
+    refNav.bound = true;
+    refNavLoadPrefs();
+    const sub = $('ed-refnav-sub');
+    const nav = $('ed-refnav-nav');
+    if (sub) sub.addEventListener('toggle', () => {
+      refNav.prefs.subOpen = sub.open;
+      refNavSavePrefs();
+      if (sub.open) refNavDrawSub();
+    });
+    if (nav) nav.addEventListener('toggle', () => {
+      refNav.prefs.navOpen = nav.open;
+      refNavSavePrefs();
+      if (nav.open) refNavRefreshNavThumb();
+    });
+    const file = $('ed-refnav-file');
+    if (file) file.addEventListener('change', () => {
+      const f = file.files && file.files[0];
+      file.value = '';
+      if (!f) return;
+      const picker = $('ed-refnav-picker');
+      if (picker) picker.hidden = true;
+      refNav.prefs.subScale = 0;
+      const url = URL.createObjectURL(f);
+      refNavLoadSrc(url, f.name, null);
+      // O object URL só precisa viver até a imagem carregar/decodificar;
+      // refNavSetImage revoga o anterior, este fica para o próximo clear.
+      refNav.objectUrl = url;
+    });
+    const search = $('ed-refnav-search');
+    if (search) search.addEventListener('input', refNavRenderPicker);
+    const list = $('ed-refnav-list');
+    if (list) {
+      list.addEventListener('dblclick', () => window.edRefNavChoose());
+      list.addEventListener('keydown', e => {
+        if (e.key === 'Enter') { e.preventDefault(); window.edRefNavChoose(); }
+      });
+    }
+    const cv = $('ed-refnav-canvas');
+    if (cv) {
+      cv.addEventListener('pointerdown', e => {
+        if (!refNav.img) return;
+        cv.setPointerCapture(e.pointerId);
+        const r = cv.getBoundingClientRect();
+        refNav.drag = { x: e.clientX, y: e.clientY, moved: false,
+          panX: refNav.panX, panY: refNav.panY,
+          sx: e.clientX - r.left, sy: e.clientY - r.top,
+          alt: e.altKey || e.button === 2 };
+      });
+      cv.addEventListener('pointermove', e => {
+        const d = refNav.drag;
+        if (!d) return;
+        const dx = e.clientX - d.x, dy = e.clientY - d.y;
+        if (Math.hypot(dx, dy) > 4) d.moved = true;
+        if (d.moved) {
+          refNav.panX = Math.round(d.panX + dx);
+          refNav.panY = Math.round(d.panY + dy);
+          refNavDrawSub();
+        }
+      });
+      const endDrag = e => {
+        const d = refNav.drag;
+        refNav.drag = null;
+        if (!d || d.moved) return;
+        const pt = refSamplePoint(
+          { scale: refNav.scale, panX: refNav.panX, panY: refNav.panY },
+          d.sx, d.sy, refNav.img.width, refNav.img.height);
+        if (pt) refNavPickAt(pt, d.alt);
+        else refNavStatus('Clique dentro da imagem de referência para pegar a cor.');
+      };
+      cv.addEventListener('pointerup', endDrag);
+      cv.addEventListener('pointercancel', () => { refNav.drag = null; });
+      cv.addEventListener('contextmenu', e => e.preventDefault());
+      cv.addEventListener('wheel', e => {
+        if (!refNav.img) return;
+        e.preventDefault();
+        const r = cv.getBoundingClientRect();
+        const sx = e.clientX - r.left, sy = e.clientY - r.top;
+        const wx = (sx - refNav.panX) / refNav.scale;
+        const wy = (sy - refNav.panY) / refNav.scale;
+        refNav.scale = refNavClamp(
+          refNav.scale * (e.deltaY < 0 ? 1.15 : 0.87), 0.02, 16, refNav.scale);
+        refNav.panX = Math.round(sx - wx * refNav.scale);
+        refNav.panY = Math.round(sy - wy * refNav.scale);
+        refNav.prefs.subScale = Math.round(refNav.scale * 1000) / 1000;
+        refNavSavePrefs();
+        refNavDrawSub();
+      }, { passive: false });
+      cv.addEventListener('dblclick', () => window.edRefNavZoom(
+        refNav.prefs.subScale ? 'fit' : '100'));
+      cv.addEventListener('keydown', e => {
+        if (!refNav.img) return;
+        const step = e.shiftKey ? 10 : 1;
+        const cur = refNav.cursor ||
+          { x: Math.floor(refNav.img.width / 2),
+            y: Math.floor(refNav.img.height / 2) };
+        if (e.key.startsWith('Arrow')) {
+          e.preventDefault();
+          cur.x = refNavClamp(cur.x +
+            (e.key === 'ArrowRight' ? step : e.key === 'ArrowLeft' ? -step : 0),
+            0, refNav.img.width - 1, cur.x);
+          cur.y = refNavClamp(cur.y +
+            (e.key === 'ArrowDown' ? step : e.key === 'ArrowUp' ? -step : 0),
+            0, refNav.img.height - 1, cur.y);
+          refNav.cursor = cur;
+          refNavDrawSub();
+        } else if (e.key === 'Enter') {
+          e.preventDefault();
+          refNavPickAt(cur, e.shiftKey);
+        } else if (e.key === '+' || e.key === '=') {
+          e.preventDefault(); window.edRefNavZoom('in');
+        } else if (e.key === '-') {
+          e.preventDefault(); window.edRefNavZoom('out');
+        } else if (e.key === '0') {
+          e.preventDefault(); window.edRefNavZoom('fit');
+        } else if (e.key === '1') {
+          e.preventDefault(); window.edRefNavZoom('100');
+        }
+      });
+    }
+    const ov = $('ed-refnav-navrect');
+    if (ov) {
+      let navDrag = null;
+      const toPage = e => {
+        const r = ov.getBoundingClientRect();
+        const geom = refNav.navGeom ||
+          navMiniGeom(state.w, state.h, r.width, r.height);
+        return navMiniToPage(geom, e.clientX - r.left,
+          e.clientY - r.top, state.w, state.h);
+      };
+      ov.addEventListener('pointerdown', e => {
+        const pt = toPage(e);
+        if (!pt) return;
+        ov.setPointerCapture(e.pointerId);
+        const vp = $('ed-viewport');
+        const rect = vp ? vp.getBoundingClientRect() : { width: 1, height: 1 };
+        const origin = activePageOrigin();
+        const view = navViewRect({ zoom: state.zoom, originX: origin.x,
+          originY: origin.y, vpW: rect.width, vpH: rect.height });
+        const inside = pt.x >= view.x && pt.x <= view.x + view.w &&
+          pt.y >= view.y && pt.y <= view.y + view.h;
+        // Dentro do retângulo: arrasta sem pular (guarda o deslocamento
+        // do centro). Fora: centra no clique e segue arrastando.
+        navDrag = { dx: inside ? (view.x + view.w / 2) - pt.x : 0,
+                    dy: inside ? (view.y + view.h / 2) - pt.y : 0 };
+        refNavNavCenterTo({ x: pt.x + navDrag.dx, y: pt.y + navDrag.dy });
+      });
+      ov.addEventListener('pointermove', e => {
+        if (!navDrag) return;
+        const pt = toPage(e);
+        if (pt) refNavNavCenterTo(
+          { x: pt.x + navDrag.dx, y: pt.y + navDrag.dy });
+      });
+      const endNav = () => { navDrag = null; };
+      ov.addEventListener('pointerup', endNav);
+      ov.addEventListener('pointercancel', endNav);
+      ov.addEventListener('keydown', e => {
+        const vp = $('ed-viewport');
+        const rect = vp ? vp.getBoundingClientRect() : { width: 1, height: 1 };
+        const frac = e.shiftKey ? 0.5 : 0.1;
+        const dx = (rect.width / state.zoom) * frac;
+        const dy = (rect.height / state.zoom) * frac;
+        if (e.key.startsWith('Arrow')) {
+          e.preventDefault();
+          state.panX += Math.round(
+            (e.key === 'ArrowLeft' ? dx : e.key === 'ArrowRight' ? -dx : 0) *
+            state.zoom);
+          state.panY += Math.round(
+            (e.key === 'ArrowUp' ? dy : e.key === 'ArrowDown' ? -dy : 0) *
+            state.zoom);
+          renderAll();
+        } else if (e.key === '+' || e.key === '=') {
+          e.preventDefault(); window.edZoomBy(1.25);
+        } else if (e.key === '-') {
+          e.preventDefault(); window.edZoomBy(0.8);
+        } else if (e.key === '0') {
+          e.preventDefault(); window.edFitView();
+        } else if (e.key === 'Home') {
+          e.preventDefault();
+          refNavNavCenterTo({ x: state.w / 2, y: state.h / 2 });
+        }
+      });
+    }
+    window.addEventListener('resize', () => {
+      if (!refNav.open) return;
+      refNavDrawSub();
+      refNavRefreshNavThumb();
+    });
+    refNavSyncPanel();
+    // Preferência aberta só restaura em tela larga; mobile nasce
+    // recolhido e a fonte salva só carrega ao abrir (lazy).
+    if (refNavInitialOpen(refNav.prefs, window.innerWidth)) {
+      refNav._autoOpened = true;
+      window.edToggleRefNav(true);
+    }
+  }
+  window.edToggleRefNav = function (force) {
+    bindRefNav();
+    // O clique que disparou o bind já abriu pela preferência salva:
+    // não fechar de volta no mesmo gesto.
+    if (force == null && refNav._autoOpened) {
+      refNav._autoOpened = false;
+      return;
+    }
+    refNav._autoOpened = false;
+    refNav.open = force != null ? !!force : !refNav.open;
+    refNav.prefs.open = refNav.open;
+    refNavSavePrefs();
+    refNavSyncPanel();
+    if (refNav.open) {
+      refNavDrawSub();
+      refNavRefreshNavThumb();
+      // Fonte salva (galeria/projeto) carrega preguiçosa na 1ª abertura.
+      if (!refNav.img && refNav.prefs.source) {
+        const src = refNav.prefs.source;
+        (async () => {
+          try {
+            const items = await refNavFetchList(src.kind);
+            const it = items.find(x => x.id === src.id);
+            if (!it) {
+              refNavStatus('A referência salva (' + (src.name || src.id) +
+                ') não está mais na ' +
+                (src.kind === 'gallery' ? 'Galeria' : 'lista dos projetos') +
+                ' — escolha outra.');
+              return;
+            }
+            if (src.kind === 'gallery') {
+              refNavLoadSrc(it.url, it.label, src);
+            } else {
+              const d = await fetch('/api/project/thumb?w=' + REFNAV_MAX_DIM +
+                '&h=' + REFNAV_MAX_DIM + '&path=' + encodeURIComponent(it.path))
+                .then(r => r.json());
+              if (!d.ok || !d.data_url) throw new Error(d.message || 'sem prévia');
+              refNavLoadSrc(d.data_url, it.name, src);
+            }
+          } catch (e) {
+            refNavStatus('Não deu para recarregar a referência salva (' +
+              e.message + ').');
+          }
+        })();
+      }
+    } else if (refNav.navTimer) {
+      clearTimeout(refNav.navTimer);
+      refNav.navTimer = null;
+    }
+  };
+  // Núcleo puro exposto para testes (tests/test_subview_navigator.py).
+  window.BtRefNav = { normalize: normalizeRefNavPrefs,
+    initialOpen: refNavInitialOpen, capSize: refCapSize,
+    fitScale: refFitScale, samplePoint: refSamplePoint,
+    pickHex: refPickHex, miniGeom: navMiniGeom, miniToPage: navMiniToPage,
+    viewRect: navViewRect, panForCenter: navPanForCenter,
+    filterList: refFilterList };
+
+  // ---- Histórico visual com snapshots (Fase 4.1) ----
+  // Painel SOB DEMANDA sobre o undo atual (botão na ribbon de Vista
+  // existente + menu de contexto do palco, Esc fecha; sem toolbar nova,
+  // sanduíches intactos), recolhido por padrão e sempre recolhido ao
+  // abrir no mobile/tela pequena (<=820 px). Snapshot manual NOMEADO
+  // por página (miniatura + estado completo: camadas, máscaras,
+  // clipping, ajustes, vetor, balão, retícula, quadro, texto, Guia 3D,
+  // seleção/máscara rápida, simetria e réguas da página), guardado só
+  // na sessão — NÃO vai para o .btpic (snapshot pesado no arquivo
+  // inflaria cada salvamento; declarado no painel). Memória: o
+  // snapshot compartilha os canvases com o estado vivo (copy-on-write:
+  // só a camada/máscara que mudar depois é copiada, no pushUndo e nos
+  // renders paramétricos), então criar snapshot de página A4/300dpi
+  // não duplica ~140 MB por camada à toa. Teto configurável (nº de
+  // snapshots e MB retidos, com teto duro) e medidor visível: a
+  // estimativa conta cada canvas retido UMA vez (compartilhado entre
+  // snapshots não dobra) + miniatura/paramétricos; estourar o teto
+  // despeja o snapshot mais velho NÃO fixado (📌 fixa), sempre com
+  // aviso nomeando o que saiu — se tudo estiver fixado, criar é
+  // recusado com explicação, nunca despejo calado. Voltar a um
+  // snapshot não perde o caminho: o estado atual entra na pilha de
+  // desfazer (Ctrl+Z volta) e os snapshots ficam intactos para
+  // ramificar quantas vezes quiser. Liberar: apagar a página, abrir
+  // outro documento ou página nova solta os snapshots dela. Na Junta
+  // (duas páginas como uma tela) snapshot/restaurar ficam bloqueados
+  // com aviso — desuna para usar (o estado é por página). Animação/
+  // vídeo fora deste lote (modelo de keyframes próprio, como nas
+  // fases 1.1–3.2). Núcleo puro (preferências/tetos, estimativa,
+  // despejo, formatação, nome) sem state/DOM: é o que
+  // tests/test_history_snapshots.py exercita.
+  const HIST_MAX_COUNT_HARD = 50;
+  const HIST_MAX_MB_HARD = 512;
+  function histClamp(v, lo, hi, def) {
+    if (v == null || v === '') return def;
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : def;
+  }
+  function normalizeHistPrefs(raw) {
+    const p = (raw && typeof raw === 'object') ? raw : {};
+    return {
+      open: p.open === true,
+      maxCount: Math.round(histClamp(p.maxCount, 1, HIST_MAX_COUNT_HARD, 12)),
+      maxMB: Math.round(histClamp(p.maxMB, 16, HIST_MAX_MB_HARD, 192)),
+    };
+  }
+  // Tela pequena nasce recolhida mesmo com preferência aberta salva.
+  function histInitialOpen(prefs, viewportW) {
+    return !!(prefs && prefs.open) && Number(viewportW) > 820;
+  }
+  function histCanvasBytes(w, h) {
+    return Math.max(0, Math.round(Number(w) || 0)) *
+           Math.max(0, Math.round(Number(h) || 0)) * 4; // RGBA
+  }
+  // Estimativa de bytes retidos: canvas compartilhado (mesma chave)
+  // conta uma vez só; extra = miniatura + paramétricos aproximados.
+  function histUniqueBytes(descs) {
+    const seen = new Set();
+    let total = 0;
+    (descs || []).forEach(d => {
+      (d.canvases || []).forEach(c => {
+        if (seen.has(c.key)) return;
+        seen.add(c.key);
+        total += histCanvasBytes(c.w, c.h);
+      });
+      total += Math.max(0, Number(d.extra) || 0);
+    });
+    return total;
+  }
+  // Plano de despejo p/ respeitar o teto (contagem e MB): sai o mais
+  // velho não fixado, um por vez, recalculando o retido (canvas
+  // compartilhado com quem fica não libera nada). Se mesmo despejando
+  // todos os não-fixados o teto estoura (tudo fixado, ou o snapshot
+  // novo sozinho passa do teto), ok=false e quem chama recusa/avisa.
+  function histEvictPlan(descs, prefs) {
+    const p = normalizeHistPrefs(prefs);
+    const capBytes = p.maxMB * 1048576;
+    const keep = (descs || []).slice();
+    const evict = [];
+    while (keep.length > p.maxCount ||
+           histUniqueBytes(keep) > capBytes) {
+      const idx = keep.findIndex(d => !d.pinned);
+      if (idx < 0) break;
+      evict.push(keep[idx].id);
+      keep.splice(idx, 1);
+    }
+    const bytes = histUniqueBytes(keep);
+    return { evict, bytes, count: keep.length,
+             ok: keep.length <= p.maxCount && bytes <= capBytes };
+  }
+  function histFormatBytes(n) {
+    const v = Math.max(0, Number(n) || 0);
+    if (v < 1024) return Math.round(v) + ' B';
+    if (v < 1048576) return (v / 1024).toFixed(0).replace('.', ',') + ' KB';
+    if (v < 1073741824) {
+      const mb = v / 1048576;
+      return (mb >= 100 ? mb.toFixed(0) : mb.toFixed(1))
+        .replace('.', ',') + ' MB';
+    }
+    return (v / 1073741824).toFixed(2).replace('.', ',') + ' GB';
+  }
+  function histSnapshotName(raw, seq) {
+    const clean = String(raw || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+    return clean || ('Snapshot ' + Math.max(1, Math.round(Number(seq) || 1)));
+  }
+
+  const histPanel = { prefs: normalizeHistPrefs(null), open: false,
+                      bound: false, seq: 0 };
+  function histLoadPrefs() {
+    try {
+      histPanel.prefs = normalizeHistPrefs(
+        JSON.parse(localStorage.getItem('bt_ed_history') || 'null'));
+    } catch (e) { histPanel.prefs = normalizeHistPrefs(null); }
+    return histPanel.prefs;
+  }
+  function histSavePrefs() {
+    try {
+      localStorage.setItem('bt_ed_history', JSON.stringify(histPanel.prefs));
+    } catch (e) { /* sem localStorage: preferência só da sessão */ }
+  }
+  function histStatus(msg) {
+    const el = $('ed-hist-status');
+    if (el) el.textContent = msg || '';
+    if (msg && window.setStatus) setStatus(msg);
+  }
+  function histList() {
+    const e = curPageEntry();
+    if (!e) return [];
+    if (!Array.isArray(e.snapshots)) e.snapshots = [];
+    return e.snapshots;
+  }
+  // Descritor p/ estimativa: chave = o próprio canvas (identidade),
+  // então compartilhado entre snapshots/vivo conta uma vez no retido.
+  function histDescribe(entry) {
+    const canvases = [];
+    const st = entry.state || {};
+    (st.layers || []).forEach(l => {
+      if (l.canvas) canvases.push({ key: l.canvas,
+        w: l.canvas.width, h: l.canvas.height });
+      if (l.mask && l.mask.canvas) canvases.push({ key: l.mask.canvas,
+        w: l.mask.canvas.width, h: l.mask.canvas.height });
+    });
+    if (st.sel && st.sel.selMask) canvases.push({ key: st.sel.selMask,
+      w: st.sel.selMask.width, h: st.sel.selMask.height });
+    let extra = (entry.thumb || '').length;
+    try {
+      (st.layers || []).forEach(l => {
+        ['adjustment', 'vector', 'balloon', 'tone', 'textData',
+         'guide3d', 'panelPoly', 'panelFrame', 'psdText'].forEach(k => {
+          if (l[k]) extra += JSON.stringify(l[k]).length;
+        });
+      });
+    } catch (e) { /* estimativa: paramétrico ilegível não trava */ }
+    return { id: entry.id, pinned: !!entry.pinned, canvases, extra };
+  }
+  function histTotalBytes(list) {
+    return histUniqueBytes((list || histList()).map(histDescribe));
+  }
+  // Depois de despejar/apagar/recusar: camada viva cuja canvas não é
+  // mais retida por nenhum snapshot da página perde a marca COW (não
+  // copia à toa na próxima edição).
+  function histRefreshCowFlags() {
+    const retained = new Set();
+    histList().forEach(en => {
+      (en.state.layers || []).forEach(l => {
+        if (l.canvas) retained.add(l.canvas);
+        if (l.mask && l.mask.canvas) retained.add(l.mask.canvas);
+      });
+    });
+    state.layers.forEach(l => {
+      if (l._cowCanvas && !retained.has(l.canvas)) l._cowCanvas = false;
+      if (l._cowMask && l.mask && !retained.has(l.mask.canvas)) {
+        l._cowMask = false;
+      }
+    });
+  }
+  function histReleaseEntry(entry) {
+    if (!entry) return;
+    entry.snapshots = [];
+    entry.currentSnapshotId = null;
+  }
+  function histReleaseAllPages() {
+    (state.pages || []).forEach(histReleaseEntry);
+    state.layers.forEach(l => { l._cowCanvas = false; l._cowMask = false; });
+  }
+  // Aplica o teto à lista da página ativa; devolve nomes despejados.
+  function histEnforceCap(list) {
+    const plan = histEvictPlan(list.map(histDescribe), histPanel.prefs);
+    if (!plan.evict.length) return { plan, evictedNames: [] };
+    const names = [];
+    plan.evict.forEach(id => {
+      const i = list.findIndex(en => en.id === id);
+      if (i >= 0) { names.push(list[i].name); list.splice(i, 1); }
+    });
+    const e = curPageEntry();
+    if (e && plan.evict.includes(e.currentSnapshotId)) {
+      e.currentSnapshotId = null;
+    }
+    histRefreshCowFlags();
+    return { plan, evictedNames: names };
+  }
+  window.edHistSnapshot = function () {
+    ensureDefaultPage();
+    if (state.joined) {
+      histStatus('📷 Snapshot bloqueado na Junta (duas páginas numa ' +
+        'tela): desuna a dupla para guardar o estado de cada página.');
+      return;
+    }
+    const list = histList();
+    histPanel.seq += 1;
+    const input = $('ed-hist-name');
+    const name = histSnapshotName(input ? input.value : '', histPanel.seq);
+    const entry = {
+      id: Math.random().toString(36).slice(2, 10),
+      name, at: Date.now(), pinned: false,
+      thumb: pageThumbDataUrl(),
+      state: cloneLayersSnapshot(true), // COW: não duplica canvas
+    };
+    // Teto duro antes de guardar: se nem despejando os não-fixados
+    // couber (tudo 📌, ou este snapshot sozinho passa do teto),
+    // recusa com explicação em vez de despejar calado.
+    const trial = histEvictPlan(
+      list.concat([entry]).map(histDescribe), histPanel.prefs);
+    if (!trial.ok || trial.evict.includes(entry.id)) {
+      histRefreshCowFlags();
+      histStatus('📷 Snapshot NÃO guardado: o teto (' +
+        histPanel.prefs.maxCount + ' snapshots / ' +
+        histPanel.prefs.maxMB + ' MB) não comporta sem despejar ' +
+        'snapshot fixado 📌. Desfixe/apague algum ou aumente o teto ' +
+        'no painel de Histórico.');
+      histRenderPanel();
+      return;
+    }
+    list.push(entry);
+    const { evictedNames } = histEnforceCap(list);
+    const e = curPageEntry();
+    if (e) e.currentSnapshotId = entry.id;
+    if (input) input.value = '';
+    histStatus('📷 Snapshot "' + name + '" guardado (' +
+      histFormatBytes(histTotalBytes(list)) + ' retidos de ' +
+      histPanel.prefs.maxMB + ' MB; canvas compartilhado, só o que ' +
+      'mudar depois é copiado).' +
+      (evictedNames.length
+        ? ' Teto atingido: despejado(s) ' +
+          evictedNames.map(n => '"' + n + '"').join(', ') + '.'
+        : ''));
+    histRenderPanel();
+  };
+  window.edHistRestore = function (id) {
+    ensureDefaultPage();
+    if (state.joined) {
+      histStatus('📷 Voltar a snapshot bloqueado na Junta: desuna a ' +
+        'dupla primeiro (o snapshot é o estado de uma página).');
+      return;
+    }
+    const list = histList();
+    const entry = list.find(en => en.id === id);
+    if (!entry) return;
+    // Ramificar sem perder o caminho: o estado atual entra no
+    // desfazer (COW, sem duplicar canvas) e os snapshots ficam
+    // intactos — dá para voltar aqui com Ctrl+Z ou por outro snapshot.
+    detachCowLayer(curLayer());
+    state.undoStack.push(cloneLayersSnapshot(true));
+    if (state.undoStack.length > 30) state.undoStack.shift();
+    state.redoStack.length = 0;
+    restoreSnapshot(cloneSnapshotState(entry.state));
+    const e = curPageEntry();
+    if (e) e.currentSnapshotId = entry.id;
+    state._thumbDirty = true;
+    histStatus('📷 Voltou para "' + entry.name + '". O estado de onde ' +
+      'você saiu ficou no Ctrl+Z e os snapshots continuam aqui — ' +
+      'edite para ramificar sem perder o caminho.');
+    histRenderPanel();
+  };
+  window.edHistDelete = function (id) {
+    const list = histList();
+    const i = list.findIndex(en => en.id === id);
+    if (i < 0) return;
+    const name = list[i].name;
+    list.splice(i, 1);
+    const e = curPageEntry();
+    if (e && e.currentSnapshotId === id) e.currentSnapshotId = null;
+    histRefreshCowFlags();
+    histStatus('🗑 Snapshot "' + name + '" apagado (memória liberada: ' +
+      histFormatBytes(histTotalBytes(list)) + ' retidos).');
+    histRenderPanel();
+  };
+  window.edHistTogglePin = function (id) {
+    const entry = histList().find(en => en.id === id);
+    if (!entry) return;
+    entry.pinned = !entry.pinned;
+    histStatus(entry.pinned
+      ? '📌 "' + entry.name + '" fixado: o teto não despeja ele.'
+      : '📌 "' + entry.name + '" desfixado: volta a poder ser ' +
+        'despejado pelo teto (sempre com aviso).');
+    histRenderPanel();
+  };
+  window.edHistRename = function (id) {
+    const entry = histList().find(en => en.id === id);
+    if (!entry) return;
+    const name = prompt('Nome do snapshot:', entry.name);
+    if (name == null) return;
+    entry.name = histSnapshotName(name, histPanel.seq);
+    histRenderPanel();
+  };
+  window.edHistClearAll = function () {
+    const list = histList();
+    if (!list.length) return;
+    if (!confirm('Apagar os ' + list.length + ' snapshot(s) desta ' +
+                 'página e liberar a memória?')) return;
+    histReleaseEntry(curPageEntry());
+    histRefreshCowFlags();
+    histStatus('🗑 Snapshots desta página apagados; memória liberada.');
+    histRenderPanel();
+  };
+  window.edHistSetCap = function (field, value) {
+    const next = normalizeHistPrefs({ ...histPanel.prefs,
+                                      [field]: value });
+    histPanel.prefs = next;
+    histSavePrefs();
+    const { evictedNames } = histEnforceCap(histList());
+    histStatus('📷 Teto do histórico: ' + next.maxCount +
+      ' snapshots / ' + next.maxMB + ' MB.' +
+      (evictedNames.length
+        ? ' Despejado(s) para caber: ' +
+          evictedNames.map(n => '"' + n + '"').join(', ') + '.'
+        : ''));
+    histRenderPanel();
+  };
+  function histRenderPanel() {
+    const panel = $('ed-hist');
+    if (!panel) return;
+    panel.hidden = !histPanel.open;
+    const btn = $('ed-btn-history');
+    if (btn) {
+      btn.classList.toggle('on', histPanel.open);
+      btn.setAttribute('aria-expanded', String(histPanel.open));
+    }
+    if (!histPanel.open) return;
+    const list = histList();
+    const bytes = histTotalBytes(list);
+    const capBytes = histPanel.prefs.maxMB * 1048576;
+    const meter = $('ed-hist-meter');
+    if (meter) {
+      meter.textContent = 'Memória dos snapshots desta página: ' +
+        histFormatBytes(bytes) + ' de ' + histPanel.prefs.maxMB +
+        ' MB · ' + list.length + ' de ' + histPanel.prefs.maxCount +
+        ' snapshots (estimativa: canvas retido conta uma vez)';
+    }
+    const bar = $('ed-hist-meter-bar');
+    if (bar) {
+      const pct = capBytes ? Math.min(100, bytes / capBytes * 100) : 0;
+      bar.style.width = pct.toFixed(1) + '%';
+      bar.classList.toggle('over', bytes > capBytes * 0.85);
+      bar.parentElement.setAttribute('aria-valuenow',
+        String(Math.round(pct)));
+    }
+    const undoLbl = $('ed-hist-undo-lbl');
+    if (undoLbl) {
+      undoLbl.textContent = 'Desfazer (Ctrl+Z): ' +
+        state.undoStack.length + ' passo(s) · Refazer (Ctrl+Y): ' +
+        state.redoStack.length + ' passo(s)';
+    }
+    const countInp = $('ed-hist-max-count');
+    if (countInp && document.activeElement !== countInp) {
+      countInp.value = histPanel.prefs.maxCount;
+    }
+    const mbInp = $('ed-hist-max-mb');
+    if (mbInp && document.activeElement !== mbInp) {
+      mbInp.value = histPanel.prefs.maxMB;
+    }
+    const box = $('ed-hist-list');
+    if (!box) return;
+    box.innerHTML = '';
+    if (!list.length) {
+      const empty = document.createElement('div');
+      empty.className = 'ed-hist-empty';
+      empty.textContent = 'Nenhum snapshot nesta página ainda. ' +
+        'Guarde um estado nomeado para voltar a ele sem perder o ' +
+        'caminho (comparar antes/depois, ramificar).';
+      box.appendChild(empty);
+      return;
+    }
+    const curId = (curPageEntry() || {}).currentSnapshotId;
+    // Mais novo primeiro na lista; despejo continua sendo do mais velho.
+    list.slice().reverse().forEach(entry => {
+      const row = document.createElement('div');
+      row.className = 'ed-hist-row' +
+        (entry.id === curId ? ' current' : '');
+      if (entry.id === curId) row.setAttribute('aria-current', 'true');
+      const img = document.createElement('img');
+      img.className = 'ed-hist-thumb';
+      img.alt = '';
+      if (entry.thumb) img.src = entry.thumb;
+      const main = document.createElement('div');
+      main.className = 'ed-hist-main';
+      const title = document.createElement('div');
+      title.className = 'ed-hist-name';
+      title.textContent = (entry.pinned ? '📌 ' : '') + entry.name +
+        (entry.id === curId ? ' (atual)' : '');
+      const meta = document.createElement('div');
+      meta.className = 'ed-hist-meta';
+      const gross = histUniqueBytes([histDescribe(entry)]);
+      meta.textContent = new Date(entry.at).toLocaleTimeString(
+          'pt-BR', { hour: '2-digit', minute: '2-digit' }) +
+        ' · ' + entry.state.w + '×' + entry.state.h + ' · ' +
+        (entry.state.layers || []).length + ' camada(s) · até ' +
+        histFormatBytes(gross) + ' (compartilhado conta menos)';
+      main.append(title, meta);
+      const mkBtn = (label, titleText, fn) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'mini-btn';
+        b.textContent = label;
+        b.title = titleText;
+        b.setAttribute('aria-label', titleText + ': ' + entry.name);
+        b.onclick = fn;
+        return b;
+      };
+      row.append(img, main,
+        mkBtn('Voltar', 'Voltar a este snapshot (o estado atual fica no Ctrl+Z)',
+          () => window.edHistRestore(entry.id)),
+        mkBtn(entry.pinned ? 'Desfixar' : '📌',
+          entry.pinned ? 'Desfixar (o teto volta a poder despejar)'
+                       : 'Fixar (o teto nunca despeja)',
+          () => window.edHistTogglePin(entry.id)),
+        mkBtn('✏', 'Renomear snapshot',
+          () => window.edHistRename(entry.id)),
+        mkBtn('🗑', 'Apagar snapshot e liberar a memória',
+          () => window.edHistDelete(entry.id)));
+      box.appendChild(row);
+    });
+  }
+  function bindHistory() {
+    if (histPanel.bound) return;
+    histPanel.bound = true;
+    histLoadPrefs();
+    const nameInp = $('ed-hist-name');
+    if (nameInp) {
+      nameInp.addEventListener('keydown', e => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          window.edHistSnapshot();
+        }
+      });
+    }
+    histRenderPanel();
+    if (histInitialOpen(histPanel.prefs, window.innerWidth)) {
+      histPanel._autoOpened = true;
+      window.edToggleHistory(true);
+    }
+  }
+  window.edToggleHistory = function (force) {
+    bindHistory();
+    if (force == null && histPanel._autoOpened) {
+      histPanel._autoOpened = false;
+      return;
+    }
+    histPanel._autoOpened = false;
+    histPanel.open = force != null ? !!force : !histPanel.open;
+    histPanel.prefs.open = histPanel.open;
+    histSavePrefs();
+    histRenderPanel();
+  };
+  // Núcleo puro exposto para testes (tests/test_history_snapshots.py).
+  window.BtHistory = { normalize: normalizeHistPrefs,
+    initialOpen: histInitialOpen, canvasBytes: histCanvasBytes,
+    uniqueBytes: histUniqueBytes, evictPlan: histEvictPlan,
+    formatBytes: histFormatBytes, snapshotName: histSnapshotName,
+    MAX_COUNT_HARD: HIST_MAX_COUNT_HARD, MAX_MB_HARD: HIST_MAX_MB_HARD };
+
+  // ---- Ações/macros e lote (Fase 4.2) ----
+  // Painel SOB DEMANDA (botão na ribbon de Vista existente + menu de
+  // contexto do palco, Esc fecha; sem toolbar nova, sanduíches
+  // intactos), recolhido por padrão e sempre recolhido ao abrir no
+  // mobile/tela pequena (<=820 px). Uma ação é uma sequência NOMEADA
+  // de comandos de ALTO NÍVEL já existentes (redimensionar, ajuste,
+  // filtros, virar/girar, seleção, exportar...) com parâmetros —
+  // nunca cliques crus nem coordenadas de mouse. Gravar: com a
+  // gravação ligada, os comandos estáveis executados na UI entram na
+  // ação (ajuste grava os parâmetros finais do diálogo; opacidade
+  // coalesce o arraste do slider); também dá para montar/editar passo
+  // a passo no painel (ligar/desligar, reordenar, apagar). Aplicar:
+  // página atual, páginas selecionadas (Ctrl+clique nas miniaturas),
+  // todas as páginas ou lote da Galeria (imagens selecionadas lá).
+  // Segurança do lote: cada página/arquivo é transacional — snapshot
+  // profundo antes, erro no meio RESTAURA aquela página/arquivo,
+  // PARA o lote e relata o que já foi feito e o que não foi (nunca
+  // grava metade calado); páginas/arquivos já concluídos ficam
+  // listados no relatório e o botão "Desfazer lote" volta todos
+  // (página: snapshot guardado; galeria-cópia: apaga as cópias
+  // criadas; galeria-sobrescrever: restaura do backup). Na página, a
+  // ação inteira é UM passo de Ctrl+Z. Galeria: padrão é salvar
+  // CÓPIAS novas (originais intactos); sobrescrever exige confirmação
+  // e cria backup na própria Galeria ANTES de cada sobrescrita (se o
+  // backup falhar, aquele arquivo não é tocado e o lote para). O
+  // documento aberto é preservado durante o lote da galeria (páginas,
+  // camadas, undo/redo e snapshots voltam como estavam). Ações
+  // persistem em localStorage (bt_ed_actions_v1, tetos 50 ações/100
+  // passos) e exportam/importam como arquivo .btaction.json para
+  // levar entre máquinas/navegadores — não sincroniza com o servidor
+  // (declarado no painel). Animação/vídeo fora deste lote (modelo de
+  // keyframes próprio, como nas fases 1.1-4.1). Núcleo puro
+  // (normalização/validação de ação e passo, rótulos, plano de
+  // redimensionar, nome de saída, relatório) sem state/DOM: é o que
+  // tests/test_actions_batch.py exercita.
+  const ACT_MAX_ACTIONS = 50;
+  const ACT_MAX_STEPS = 100;
+  const ACT_ADJ_TYPES = ['curves', 'levels', 'hue-saturation',
+    'color-balance', 'black-white', 'gradient-map', 'invert', 'posterize'];
+  const ACT_BLENDS = ['source-over', 'multiply', 'screen', 'overlay',
+    'lighter', 'darken', 'lighten', 'color-dodge', 'color-burn',
+    'hard-light', 'soft-light', 'difference', 'exclusion', 'hue',
+    'saturation', 'color', 'luminosity'];
+  // Esquema dos comandos seguros: parâmetros com tipo/faixa/padrão —
+  // o formulário "adicionar passo" e a validação nascem daqui.
+  const ACT_COMMANDS = {
+    resize_canvas: { label: 'Redimensionar tela', params: [
+      { key: 'mode', label: 'Modo', type: 'select', def: 'exact',
+        options: [['exact', 'Tamanho exato'], ['percent', 'Porcentagem'],
+                  ['fit', 'Encaixar na caixa']] },
+      { key: 'w', label: 'Largura (px)', type: 'number', def: 1024, min: 1, max: 4096 },
+      { key: 'h', label: 'Altura (px)', type: 'number', def: 1024, min: 1, max: 4096 },
+      { key: 'percent', label: 'Porcentagem (%)', type: 'number', def: 50, min: 1, max: 800 },
+      { key: 'scaleContent', label: 'Escalar o desenho junto', type: 'check', def: true },
+    ] },
+    rotate_canvas: { label: 'Girar tela 90°', params: [
+      { key: 'dir', label: 'Sentido', type: 'select', def: '1',
+        options: [['1', 'Horário ↻'], ['-1', 'Anti-horário ↺']] },
+    ] },
+    flip_layer: { label: 'Espelhar camada ativa', params: [
+      { key: 'axis', label: 'Eixo', type: 'select', def: 'h',
+        options: [['h', 'Horizontal ⇄'], ['v', 'Vertical ⇅']] },
+    ] },
+    crop_selection: { label: 'Recortar tela para a seleção', params: [] },
+    invert_colors: { label: 'Inverter cores', params: [
+      { key: 'scope', label: 'Onde', type: 'select', def: 'layer',
+        options: [['layer', 'Camada ativa'], ['all', 'Todas as camadas']] },
+    ] },
+    adjustment: { label: 'Camada de ajuste ◐', params: [
+      { key: 'type', label: 'Tipo', type: 'select', def: 'levels',
+        options: ACT_ADJ_TYPES.map(t => [t, t]) },
+      { key: 'opacity', label: 'Opacidade (%)', type: 'number', def: 100, min: 0, max: 100 },
+      { key: 'blend', label: 'Mesclagem', type: 'select', def: 'source-over',
+        options: ACT_BLENDS.map(b => [b, b]) },
+      { key: 'maskFromSelection', label: 'Mascarar pela seleção', type: 'check', def: false },
+      { key: 'paramsJson', label: 'Parâmetros (JSON, avançado)', type: 'text', def: '' },
+    ] },
+    filters: { label: 'Filtros & cores (camada ativa)', params: [
+      { key: 'brightness', label: 'Brilho (%)', type: 'number', def: 100, min: 0, max: 300 },
+      { key: 'contrast', label: 'Contraste (%)', type: 'number', def: 100, min: 0, max: 300 },
+      { key: 'saturate', label: 'Saturação (%)', type: 'number', def: 100, min: 0, max: 300 },
+      { key: 'hue', label: 'Matiz (°)', type: 'number', def: 0, min: -360, max: 360 },
+      { key: 'blur', label: 'Desfoque (px)', type: 'number', def: 0, min: 0, max: 50 },
+      { key: 'sharpen', label: 'Nitidez (%)', type: 'number', def: 0, min: 0, max: 100 },
+    ] },
+    remove_bg_corners: { label: 'Remover fundo dos cantos', params: [
+      { key: 'tolerance', label: 'Tolerância', type: 'number', def: 24, min: 0, max: 255 },
+    ] },
+    add_layer: { label: 'Nova camada', params: [
+      { key: 'name', label: 'Nome (vazio = automático)', type: 'text', def: '' },
+    ] },
+    duplicate_layer: { label: 'Duplicar camada ativa', params: [] },
+    layer_opacity: { label: 'Opacidade da camada ativa', params: [
+      { key: 'value', label: 'Opacidade (%)', type: 'number', def: 100, min: 0, max: 100 },
+    ] },
+    layer_blend: { label: 'Mesclagem da camada ativa', params: [
+      { key: 'mode', label: 'Modo', type: 'select', def: 'source-over',
+        options: ACT_BLENDS.map(b => [b, b]) },
+    ] },
+    rename_layer: { label: 'Renomear camada ativa', params: [
+      { key: 'name', label: 'Nome', type: 'text', def: '' },
+    ] },
+    select_all: { label: 'Selecionar tudo', params: [] },
+    clear_selection: { label: 'Limpar seleção', params: [] },
+    expand_selection: { label: 'Expandir seleção', params: [
+      { key: 'px', label: 'Pixels', type: 'number', def: 4, min: 1, max: 500 } ] },
+    contract_selection: { label: 'Contrair seleção', params: [
+      { key: 'px', label: 'Pixels', type: 'number', def: 4, min: 1, max: 500 } ] },
+    feather_selection: { label: 'Suavizar borda (feather)', params: [
+      { key: 'px', label: 'Pixels', type: 'number', def: 4, min: 1, max: 500 } ] },
+    export_png: { label: 'Exportar PNG', params: [
+      { key: 'dest', label: 'Destino', type: 'select', def: 'gallery',
+        options: [['gallery', 'Cópia na Galeria'], ['download', 'Baixar arquivo']] },
+      { key: 'suffix', label: 'Sufixo do nome', type: 'text', def: '_acao' },
+    ] },
+  };
+  function actNum(v, lo, hi, def) {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : def;
+  }
+  function actCleanName(raw, def) {
+    const clean = String(raw || '').replace(/\s+/g, ' ').trim().slice(0, 80);
+    return clean || def;
+  }
+  // Normaliza um passo vindo de gravação, formulário ou importação:
+  // comando desconhecido devolve null (quem chama recusa/relata, nunca
+  // executa chute); parâmetro fora da faixa é limitado; ajuste guarda
+  // os parâmetros como objeto (validados de verdade na execução, pelo
+  // normalizeAdjustment da Fase 1.2).
+  function normalizeActionStep(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    const spec = ACT_COMMANDS[raw.cmd];
+    if (!spec) return null;
+    const src = (raw.params && typeof raw.params === 'object') ? raw.params : {};
+    const params = {};
+    spec.params.forEach(f => {
+      const v = src[f.key];
+      if (f.type === 'number') params[f.key] = actNum(v, f.min, f.max, f.def);
+      else if (f.type === 'check') params[f.key] = v == null ? !!f.def : !!v;
+      else if (f.type === 'select') {
+        const ok = f.options.some(o => String(o[0]) === String(v));
+        params[f.key] = ok ? String(v) : String(f.def);
+      } else params[f.key] = String(v == null ? f.def : v).slice(0, 200);
+    });
+    if (raw.cmd === 'resize_canvas') {
+      params.w = Math.round(params.w); params.h = Math.round(params.h);
+    }
+    if (raw.cmd === 'adjustment') {
+      let p = (src.params && typeof src.params === 'object') ? src.params : null;
+      if (!p && params.paramsJson) {
+        try { p = JSON.parse(params.paramsJson); } catch (e) { p = null; }
+      }
+      delete params.paramsJson;
+      if (p && typeof p === 'object' && !Array.isArray(p) &&
+          JSON.stringify(p).length <= 20000) {
+        params.params = JSON.parse(JSON.stringify(p));
+      } else params.params = {};
+      if (!ACT_ADJ_TYPES.includes(params.type)) params.type = 'levels';
+    }
+    return { cmd: raw.cmd, params, enabled: raw.enabled !== false };
+  }
+  function normalizeAction(raw, seq) {
+    if (!raw || typeof raw !== 'object') return null;
+    const steps = (Array.isArray(raw.steps) ? raw.steps : [])
+      .map(normalizeActionStep).filter(Boolean).slice(0, ACT_MAX_STEPS);
+    return {
+      id: String(raw.id || '').slice(0, 40) ||
+        Math.random().toString(36).slice(2, 10),
+      name: actCleanName(raw.name, 'Ação ' + Math.max(1, Math.round(Number(seq) || 1))),
+      steps,
+    };
+  }
+  function normalizeActionsStore(raw) {
+    const src = (raw && typeof raw === 'object') ? raw : {};
+    const actions = (Array.isArray(src.actions) ? src.actions : [])
+      .map((a, i) => normalizeAction(a, i + 1)).filter(Boolean)
+      .slice(0, ACT_MAX_ACTIONS);
+    const prefs = (src.prefs && typeof src.prefs === 'object') ? src.prefs : {};
+    return {
+      version: 1, actions,
+      selectedId: actions.some(a => a.id === src.selectedId)
+        ? src.selectedId : (actions[0] ? actions[0].id : null),
+      prefs: {
+        open: prefs.open === true,
+        scope: ['page', 'selected-pages', 'all-pages', 'gallery']
+          .includes(prefs.scope) ? prefs.scope : 'page',
+        galleryMode: prefs.galleryMode === 'overwrite' ? 'overwrite' : 'copy',
+        suffix: String(prefs.suffix || '_acao').slice(0, 40),
+      },
+    };
+  }
+  function actInitialOpen(prefs, viewportW) {
+    return !!(prefs && prefs.open) && Number(viewportW) > 820;
+  }
+  // Tamanho alvo do redimensionar (puro): exato, porcentagem ou
+  // encaixar na caixa preservando proporção; teto do editor 4096.
+  function actResizeTarget(params, curW, curH) {
+    const p = params || {};
+    let w, h;
+    if (p.mode === 'percent') {
+      const k = actNum(p.percent, 1, 800, 100) / 100;
+      w = Math.round(curW * k); h = Math.round(curH * k);
+    } else if (p.mode === 'fit') {
+      const k = Math.min(actNum(p.w, 1, 4096, curW) / Math.max(1, curW),
+                         actNum(p.h, 1, 4096, curH) / Math.max(1, curH));
+      w = Math.round(curW * k); h = Math.round(curH * k);
+    } else { w = Math.round(actNum(p.w, 1, 4096, curW));
+             h = Math.round(actNum(p.h, 1, 4096, curH)); }
+    return { w: Math.max(1, Math.min(4096, w)),
+             h: Math.max(1, Math.min(4096, h)) };
+  }
+  function actStepLabel(step) {
+    const s = normalizeActionStep(step);
+    if (!s) return 'Passo inválido';
+    const p = s.params;
+    const base = ACT_COMMANDS[s.cmd].label;
+    if (s.cmd === 'resize_canvas') {
+      return base + ' (' + (p.mode === 'percent' ? p.percent + '%'
+        : p.mode === 'fit' ? 'encaixar em ' + p.w + '×' + p.h
+        : p.w + '×' + p.h) + (p.scaleContent ? ', escala desenho' : ', só tela') + ')';
+    }
+    if (s.cmd === 'adjustment') return base + ' (' + p.type + ', ' + Math.round(p.opacity) + '%)';
+    if (s.cmd === 'filters') {
+      return base + ' (brilho ' + Math.round(p.brightness) + '%, contraste ' +
+        Math.round(p.contrast) + '%, saturação ' + Math.round(p.saturate) + '%)';
+    }
+    if (s.cmd === 'export_png') {
+      return base + ' (' + (p.dest === 'download' ? 'baixar' : 'galeria') +
+        (p.suffix ? ', sufixo ' + p.suffix : '') + ')';
+    }
+    if (s.cmd === 'flip_layer') return base + ' (' + (p.axis === 'v' ? 'vertical' : 'horizontal') + ')';
+    if (s.cmd === 'rotate_canvas') return base + ' (' + (p.dir === '-1' ? 'anti-horário' : 'horário') + ')';
+    if (s.cmd === 'invert_colors') return base + ' (' + (p.scope === 'all' ? 'todas' : 'camada ativa') + ')';
+    if (s.cmd === 'layer_opacity') return base + ' (' + Math.round(p.value) + '%)';
+    if (s.cmd === 'layer_blend') return base + ' (' + p.mode + ')';
+    if (['expand_selection', 'contract_selection', 'feather_selection'].includes(s.cmd)) {
+      return base + ' (' + Math.round(p.px) + 'px)';
+    }
+    if (s.cmd === 'remove_bg_corners') return base + ' (tolerância ' + Math.round(p.tolerance) + ')';
+    if ((s.cmd === 'add_layer' || s.cmd === 'rename_layer') && p.name) {
+      return base + ' ("' + p.name + '")';
+    }
+    return base;
+  }
+  // Nome de saída na Galeria: base limpa + sufixo limpo + .png.
+  function actOutputName(fileName, suffix) {
+    const stem = String(fileName || 'imagem').replace(/\.[a-z0-9]+$/i, '')
+      .replace(/[^\w-]/g, '_').slice(0, 60) || 'imagem';
+    const suf = String(suffix || '').replace(/[^\w-]/g, '_').slice(0, 40);
+    return stem + suf + '.png';
+  }
+  // Resumo do relatório do lote (puro): feitos, erro que parou e
+  // restantes nunca somem do relato.
+  function actReportSummary(done, total, errorLabel) {
+    const left = Math.max(0, total - done - (errorLabel ? 1 : 0));
+    return { done, total, left,
+      text: done + ' de ' + total + ' concluído(s)' +
+        (errorLabel ? '; parou em "' + errorLabel + '"' : '') +
+        (left ? '; ' + left + ' não aplicado(s)' : '') + '.' };
+  }
+
+  // actPanel é declarado cedo (logo após o state) porque os ganchos
+  // de gravação vivem em comandos definidos antes desta seção.
+  function actStore() {
+    if (!actPanel.store) {
+      try {
+        actPanel.store = normalizeActionsStore(
+          JSON.parse(localStorage.getItem('bt_ed_actions_v1') || 'null'));
+      } catch (e) { actPanel.store = normalizeActionsStore(null); }
+    }
+    return actPanel.store;
+  }
+  function actSaveStore() {
+    try {
+      localStorage.setItem('bt_ed_actions_v1', JSON.stringify(actStore()));
+      return true;
+    } catch (e) {
+      actStatus('⚠ Não deu para guardar as ações no navegador (sem ' +
+        'espaço?): elas valem só nesta sessão. Exporte a ação como ' +
+        'arquivo para não perder.');
+      return false;
+    }
+  }
+  function actStatus(msg) {
+    const el = $('ed-act-status');
+    if (el) el.textContent = msg || '';
+    if (msg && window.setStatus) setStatus(msg);
+  }
+  function actSelected() {
+    const s = actStore();
+    return s.actions.find(a => a.id === s.selectedId) || null;
+  }
+  // Gancho de gravação chamado pelos comandos estáveis da UI. Só
+  // grava com a gravação ligada e fora da reprodução de uma ação;
+  // comandos repetidos de slider (opacidade) coalescem no último
+  // passo em vez de encher a ação.
+  function actRecord(cmd, params) {
+    if (!actPanel.recording || actPanel.applying) return;
+    const action = actSelected();
+    if (!action) return;
+    const step = normalizeActionStep({ cmd, params });
+    if (!step) return;
+    const last = action.steps[action.steps.length - 1];
+    if (last && last.cmd === cmd &&
+        ['layer_opacity', 'layer_blend'].includes(cmd)) {
+      last.params = step.params;
+    } else {
+      if (action.steps.length >= ACT_MAX_STEPS) {
+        actStatus('⏺ Ação cheia (' + ACT_MAX_STEPS + ' passos): passo ' +
+          'não gravado. Pare a gravação e crie outra ação.');
+        return;
+      }
+      action.steps.push(step);
+    }
+    actSaveStore();
+    actRenderPanel();
+    actStatus('⏺ Gravado: ' + actStepLabel(step) + ' (' +
+      action.steps.length + ' passo(s) em "' + action.name + '").');
+    return action.steps[action.steps.length - 1];
+  }
+
+  // ---------- execução de um passo (comandos existentes) ----------
+  function actRequireLayer(stepLabel) {
+    const l = curLayer();
+    if (!l || l.isGroup || l.isGuide3D) {
+      throw new Error(stepLabel + ': selecione uma camada de desenho ' +
+        '(a ativa é pasta/Guia 3D ou não existe).');
+    }
+    return l;
+  }
+  async function actUploadGalleryCopy(suffix, noteLabel) {
+    const stem = (state.sourceName || state.galleryFileName || 'imagem')
+      .replace(/\.[a-z0-9]+$/i, '');
+    const fileName = actOutputName(stem + '.png', suffix);
+    const btpicTxt = needsBtpic() ? JSON.stringify(buildBtpicDoc()) : null;
+    const r = await fetch('/api/image/upload', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ label: fileName.replace(/\.png$/i, ''),
+        file_name: fileName, overwrite: false,
+        data_url: flattenToCanvas().toDataURL('image/png'),
+        btpic: btpicTxt, prompt: noteLabel || 'Exportado por ação do Editor' }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.ok) throw new Error(d.message || d.error || ('HTTP ' + r.status));
+    return d.file_name || fileName;
+  }
+  async function actRunStep(step, ctx) {
+    const p = step.params;
+    const label = actStepLabel(step);
+    switch (step.cmd) {
+      case 'resize_canvas': {
+        const t = actResizeTarget(p, state.w, state.h);
+        if (t.w === state.w && t.h === state.h) return 'já estava ' + t.w + '×' + t.h;
+        resizeCanvasTo(t.w, t.h, 0, 0, !!p.scaleContent);
+        return state.w + '×' + state.h;
+      }
+      case 'rotate_canvas':
+        window.edRotate90(p.dir === '-1' ? -1 : 1);
+        return state.w + '×' + state.h;
+      case 'flip_layer': {
+        const l = actRequireLayer(label);
+        if (isAdjustmentLayer(l) && !l.mask) {
+          throw new Error(label + ': ajuste sem máscara não tem o que espelhar.');
+        }
+        if (!l.visible) throw new Error(label + ': camada ativa oculta.');
+        window.edFlip(p.axis);
+        return '';
+      }
+      case 'crop_selection':
+        if (!state.selection || state.selection.w <= 0) {
+          throw new Error(label + ': sem seleção retangular nesta página.');
+        }
+        window.edCropToSelection();
+        return state.w + '×' + state.h;
+      case 'invert_colors': {
+        const targets = p.scope === 'all'
+          ? state.layers.filter(l => !l.isGroup && !l.isGuide3D &&
+              !isAdjustmentLayer(l) && !isLinkedLayer(l) && l.kind !== 'bleed-marks')
+          : [actRequireLayer(label)];
+        if (p.scope !== 'all' && isLinkedLayer(targets[0])) {
+          throw new Error(label + ': camada vinculada não inverte pixel ' +
+            '(a fonte sobrescreveria) — use ajuste "invert" acima dela.');
+        }
+        if (p.scope !== 'all' && isAdjustmentLayer(targets[0])) {
+          throw new Error(label + ': camada de ajuste já é o efeito — ' +
+            'use um ajuste "invert" ou selecione uma camada de desenho.');
+        }
+        if (!targets.length) throw new Error(label + ': nenhuma camada para inverter.');
+        const sel = state.selection || { x: 0, y: 0, w: state.w, h: state.h };
+        targets.forEach(l => {
+          if (isVectorLayer(l)) {
+            l.vector.strokes.forEach(st => st.points.forEach(pt => {
+              const rgb = hexToRgb(pt[4]);
+              pt[4] = rgbaToHex(255 - rgb[0], 255 - rgb[1], 255 - rgb[2]);
+              if (st.points[0]) st.color = st.points[0][4];
+            }));
+            touchVector(l);
+            renderVectorLayer(l, true);
+            return;
+          }
+          detachCowLayer(l);
+          const img = l.ctx.getImageData(sel.x, sel.y, sel.w, sel.h);
+          const d = img.data;
+          for (let i = 0; i < d.length; i += 4) {
+            if (d[i + 3] === 0) continue;
+            d[i] = 255 - d[i]; d[i + 1] = 255 - d[i + 1]; d[i + 2] = 255 - d[i + 2];
+          }
+          l.ctx.putImageData(img, sel.x, sel.y);
+          touchLayerPixels(l);
+        });
+        renderAll();
+        return targets.length + ' camada(s)';
+      }
+      case 'adjustment': {
+        if (!normalizeAdjustment({ type: p.type, params: p.params })) {
+          throw new Error(label + ': tipo/parâmetros de ajuste inválidos.');
+        }
+        const masked = !!p.maskFromSelection && hasSelection();
+        window.edAddAdjustmentLayer(p.type, state.activeLayer, {
+          params: p.params, opacity: p.opacity / 100, blend: p.blend,
+          maskFromSelection: masked, noEdit: true,
+        });
+        return p.maskFromSelection && !masked
+          ? 'sem seleção aqui: ajuste criado sem máscara' : '';
+      }
+      case 'filters': {
+        const l = actRequireLayer(label);
+        if (isVectorLayer(l) || isAdjustmentLayer(l) || isComicLayer(l) || isLinkedLayer(l)) {
+          throw new Error(label + ': camada vetorial/ajuste/balão/vinculada não ' +
+            'leva filtro raster (dessincronizaria o editável) — use ' +
+            'uma camada de ajuste ◐ acima.');
+        }
+        applyFiltersParams(p);
+        return '';
+      }
+      case 'remove_bg_corners': {
+        const l = actRequireLayer(label);
+        if (isVectorLayer(l) || isLinkedLayer(l)) {
+          throw new Error(label + ': operação raster em camada vetorial/vinculada.');
+        }
+        const oldTol = state.tol;
+        state.tol = Math.round(p.tolerance);
+        try { window.edRemoveBgCorners(); } finally { state.tol = oldTol; }
+        return '';
+      }
+      case 'add_layer':
+        window.edAddLayer();
+        if (p.name && curLayer()) {
+          curLayer().name = actCleanName(p.name, curLayer().name);
+          renderLayersList();
+        }
+        return '';
+      case 'duplicate_layer':
+        actRequireLayer(label);
+        window.edDupLayer();
+        return '';
+      case 'layer_opacity': {
+        const l = actRequireLayer(label);
+        l.opacity = actNum(p.value, 0, 100, 100) / 100;
+        state._thumbDirty = true;
+        renderLayersList(); renderAll();
+        return '';
+      }
+      case 'layer_blend': {
+        const l = actRequireLayer(label);
+        l.blend = ACT_BLENDS.includes(p.mode) ? p.mode : 'source-over';
+        state._thumbDirty = true;
+        renderLayersList(); renderAll();
+        return '';
+      }
+      case 'rename_layer': {
+        const l = actRequireLayer(label);
+        if (!String(p.name || '').trim()) {
+          throw new Error(label + ': nome vazio no passo.');
+        }
+        l.name = actCleanName(p.name, l.name);
+        renderLayersList();
+        return '';
+      }
+      case 'select_all':
+        state.selection = { x: 0, y: 0, w: state.w, h: state.h };
+        state.polySelection = null; state.selInverted = false;
+        state.selMask = null; touchSelMask(); renderAll();
+        return '';
+      case 'clear_selection':
+        if (!hasSelection()) return 'já estava sem seleção';
+        window.edClearSelection();
+        return '';
+      case 'expand_selection':
+      case 'contract_selection':
+      case 'feather_selection': {
+        if (!hasSelection()) {
+          throw new Error(label + ': sem seleção nesta página.');
+        }
+        const fn = { expand_selection: 'edExpandSelection',
+          contract_selection: 'edContractSelection',
+          feather_selection: 'edFeatherSelection' }[step.cmd];
+        window[fn](Math.round(p.px));
+        return '';
+      }
+      case 'export_png': {
+        if (ctx && ctx.galleryBatch) {
+          return p.dest === 'download'
+            ? 'download não sai no lote da galeria (o resultado é salvo na Galeria)'
+            : 'exportação atendida pelo salvamento do lote';
+        }
+        if (p.dest === 'download') {
+          const blob = await new Promise(res =>
+            flattenToCanvas().toBlob(res, 'image/png'));
+          if (!blob) throw new Error(label + ': não deu para gerar o PNG.');
+          const a = document.createElement('a');
+          a.href = URL.createObjectURL(blob);
+          a.download = actOutputName(
+            (state.sourceName || 'imagem') + '.png', p.suffix);
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+          return 'baixado ' + a.download;
+        }
+        const saved = await actUploadGalleryCopy(p.suffix,
+          'Exportado pela ação "' + (ctx && ctx.actionName || '') + '"');
+        if (window.loadGallery) loadGallery(true);
+        return 'salvo na Galeria: ' + saved;
+      }
+      default:
+        throw new Error('Comando desconhecido: ' + step.cmd);
+    }
+  }
+  // Aplica a ação na página ativa de forma transacional: um único
+  // passo de Ctrl+Z para a ação inteira; erro no meio restaura a
+  // página como estava (e retira o passo de undo) e relança com o
+  // passo que falhou. Devolve {notes, undoEntry} para o lote poder
+  // desfazer depois.
+  async function actApplyToCurrentPage(action, ctx) {
+    const steps = action.steps.filter(s => s.enabled);
+    if (!steps.length) throw new Error('A ação não tem passos ligados.');
+    steps.forEach(s => {
+      if (!normalizeActionStep(s)) {
+        throw new Error('Passo inválido na ação: ' + s.cmd);
+      }
+    });
+    const undoEntry = cloneLayersSnapshot(); // profundo: rollback + Ctrl+Z
+    state.undoStack.push(undoEntry);
+    if (state.undoStack.length > 30) state.undoStack.shift();
+    state.redoStack.length = 0;
+    const notes = [];
+    actPanel.applying = true;
+    state._actSuppressUndo = true;
+    try {
+      for (let i = 0; i < steps.length; i++) {
+        try {
+          const note = await actRunStep(steps[i],
+            { ...(ctx || {}), actionName: action.name });
+          notes.push(actStepLabel(steps[i]) + (note ? ' — ' + note : ''));
+        } catch (e) {
+          e.message = 'passo ' + (i + 1) + ' (' +
+            actStepLabel(steps[i]) + '): ' + e.message;
+          throw e;
+        }
+      }
+    } catch (e) {
+      restoreSnapshot(undoEntry);
+      const ui = state.undoStack.indexOf(undoEntry);
+      if (ui >= 0) state.undoStack.splice(ui, 1);
+      state._thumbDirty = true;
+      renderLayersList(); renderAll();
+      throw e;
+    } finally {
+      actPanel.applying = false;
+      state._actSuppressUndo = false;
+    }
+    state._thumbDirty = true;
+    renderLayersList(); renderAll(); renderPagesStrip();
+    return { notes, undoEntry };
+  }
+
+  // ---------- lote em páginas do documento ----------
+  async function actApplyToPages(action, indices, scopeLabel) {
+    const original = state.activePage;
+    const report = [];
+    const undoEntries = [];
+    let error = null;
+    for (const idx of indices) {
+      const title = (state.pages[idx] && state.pages[idx].meta.title) ||
+        ('Página ' + (idx + 1));
+      try {
+        if (idx !== state.activePage) await window.edSwitchPage(idx);
+        const r = await actApplyToCurrentPage(action, {});
+        undoEntries.push({ pageIdx: idx, title, undoEntry: r.undoEntry });
+        report.push('✔ Página ' + (idx + 1) + ' "' + title + '": ' +
+          r.notes.join('; '));
+      } catch (e) {
+        error = { idx, title, message: e.message };
+        report.push('✖ Página ' + (idx + 1) + ' "' + title + '": ' +
+          e.message + ' (página restaurada como estava; lote parado)');
+        break;
+      }
+    }
+    if (state.activePage !== original) {
+      try { await window.edSwitchPage(original); } catch (e) { /* fica onde está */ }
+    }
+    const sum = actReportSummary(undoEntries.length, indices.length,
+      error ? 'Página ' + (error.idx + 1) : null);
+    actPanel.lastBatch = undoEntries.length
+      ? { kind: 'pages', actionName: action.name, entries: undoEntries }
+      : null;
+    actShowReport('▶ "' + action.name + '" em ' + scopeLabel + ': ' +
+      sum.text, report);
+    return { done: undoEntries.length, error };
+  }
+  async function actUndoPagesBatch(batch) {
+    const original = state.activePage;
+    const report = [];
+    for (const en of batch.entries.slice().reverse()) {
+      try {
+        if (en.pageIdx !== state.activePage) {
+          await window.edSwitchPage(en.pageIdx);
+        }
+        const ui = state.undoStack.indexOf(en.undoEntry);
+        if (ui < 0) {
+          report.push('⚠ Página ' + (en.pageIdx + 1) + ' "' + en.title +
+            '": o passo de desfazer já saiu da pilha (muitas edições ' +
+            'depois); não voltei esta página.');
+          continue;
+        }
+        state.undoStack.splice(ui, 1);
+        state.redoStack.push(cloneLayersSnapshot());
+        restoreSnapshot(cloneSnapshotState(en.undoEntry));
+        state._thumbDirty = true;
+        renderLayersList(); renderAll();
+        report.push('↶ Página ' + (en.pageIdx + 1) + ' "' + en.title +
+          '" voltou ao estado anterior ao lote (Ctrl+Y refaz).');
+      } catch (e) {
+        report.push('✖ Página ' + (en.pageIdx + 1) + ': ' + e.message);
+      }
+    }
+    if (state.activePage !== original) {
+      try { await window.edSwitchPage(original); } catch (e) { /* ok */ }
+    }
+    renderPagesStrip();
+    actShowReport('↶ Desfazer lote "' + batch.actionName + '" (páginas).',
+      report);
+  }
+
+  // ---------- lote na Galeria ----------
+  function actGallerySelected() {
+    const cards = [...document.querySelectorAll(
+      '#image-gallery > .img-card.bt-card-selected')];
+    const items = cards.filter(c => c.dataset.file && !c.dataset.source)
+      .map(c => ({ file: c.dataset.file,
+        url: c.dataset.url || (c.querySelector('img') || {}).src || '' }));
+    return { items, ignored: cards.length - items.length };
+  }
+  function actCaptureDoc() {
+    stashActivePage();
+    return {
+      pages: state.pages, activePage: state.activePage,
+      layers: state.layers, w: state.w, h: state.h,
+      activeLayer: state.activeLayer,
+      undoStack: state.undoStack, redoStack: state.redoStack,
+      selection: state.selection, polySelection: state.polySelection,
+      selInverted: state.selInverted, selMask: state.selMask,
+      editTarget: state.editTarget, maskViewLayerId: state.maskViewLayerId,
+      sourceName: state.sourceName, galleryFileName: state.galleryFileName,
+      galleryOwnedFile: state.galleryOwnedFile,
+      projectPath: state.projectPath, title: state.title,
+      btpicVersion: state.btpicVersion,
+      readingDirection: state.readingDirection,
+      selectedPages: state.selectedPages, btmaskSource: state.btmaskSource,
+      spread: state.spread,
+    };
+  }
+  function actRestoreDoc(keep) {
+    Object.assign(state, keep);
+    state.joined = false; state._joined = null;
+    if ($('ed-w')) $('ed-w').value = state.w;
+    if ($('ed-h')) $('ed-h').value = state.h;
+    syncMarksLayer();
+    syncSymmetryFromPage();
+    syncPaperControls();
+    renderLayersList();
+    renderPagesStrip();
+    if (histPanel.open) histRenderPanel();
+    edFitView();
+  }
+  // Carrega um item da galeria SEM tocar no documento guardado (nada
+  // de histReleaseAllPages/loadBtpicData aqui: snapshots e undo do
+  // documento aberto precisam sobreviver ao lote).
+  async function actLoadGalleryItem(item) {
+    let data = null;
+    try {
+      const chk = await fetch('/api/image/exists?name=' +
+        encodeURIComponent(item.file)).then(r => r.json());
+      if (chk && chk.has_btpic) {
+        const r = await fetch('/api/image/btpic?name=' +
+          encodeURIComponent(item.file));
+        if (r.ok) data = await r.json();
+      }
+    } catch (e) { /* cai para o raster */ }
+    state.selectedPages = [];
+    state.btmaskSource = null;
+    state.galleryFileName = item.file;
+    state.galleryOwnedFile = '';
+    state.projectPath = '';
+    state.selection = null; state.polySelection = null;
+    state.selInverted = false; state.selMask = null;
+    state.editTarget = 'layer'; state.maskViewLayerId = null;
+    if (data && (data.format === 'biazzitech-pic-v2' || data.version === 2)) {
+      if (!Array.isArray(data.pages) || !data.pages.length) {
+        throw new Error('projeto .btpic anexo inválido');
+      }
+      state.btpicVersion = 2;
+      state.title = String(data.title || item.file).replace(/\.[a-z0-9]+$/i, '');
+      state.readingDirection = normalizeReadingDirection(data.reading_direction);
+      state.pages = data.pages.map((p, i) => {
+        if (!p || !Array.isArray(p.layers)) {
+          throw new Error('projeto .btpic anexo inválido');
+        }
+        const meta = defaultPageMeta({
+          id: p.id, title: p.title || ('Página ' + (i + 1)),
+          paper: p.paper === 'Ofício' ? 'Oficio' : (p.paper || 'custom'),
+          orientation: p.orientation || 'portrait', dpi: p.dpi || DEFAULT_DPI,
+          bleed: { enabled: !!(p.bleed && p.bleed.enabled),
+                   mm: (p.bleed && p.bleed.mm) || DEFAULT_BLEED_MM },
+          marks: { enabled: !!(p.marks && p.marks.enabled),
+                   include_in_proof: !!(p.marks && p.marks.include_in_proof) },
+          symmetry: normalizeSymmetryMeta(p.symmetry),
+          rulers: normalizeRulersMeta(p.rulers),
+          layout_id: p.layout_id || null,
+          is_cover_front: !!p.is_cover_front,
+          is_cover_back: !!p.is_cover_back,
+          is_alert: !!p.is_alert, is_spine: !!p.is_spine,
+          spread_id: p.spread_id || null,
+          alt_text: normalizeAltText(p.alt_text),
+          alt_panels: normalizeAltPanels(p.alt_panels),
+          btmask: (p.btmask && typeof p.btmask === 'object') ? p.btmask : null,
+        });
+        return newPageEntry(meta,
+          { w: p.w, h: p.h, activeLayer: p.activeLayer || 0, layers: p.layers });
+      });
+      state.activePage = 0;
+      const entry = curPageEntry();
+      state.undoStack = entry.undoStack;
+      state.redoStack = entry.redoStack;
+      await loadPageLayers(entry.payload, item.file);
+      state.sourceName = state.title;
+    } else if (data && Array.isArray(data.layers)) {
+      state.btpicVersion = 1;
+      state.readingDirection = 'ocidental';
+      const meta = defaultPageMeta({
+        title: item.file.replace(/\.[a-z0-9]+$/i, ''), paper: 'custom',
+        dpi: null, bleed: { enabled: false, mm: 0 },
+        marks: { enabled: false, include_in_proof: false },
+      });
+      state.pages = [newPageEntry(meta,
+        { w: data.w, h: data.h, activeLayer: data.activeLayer || 0,
+          layers: data.layers })];
+      state.activePage = 0;
+      state.title = meta.title;
+      const entry = curPageEntry();
+      state.undoStack = entry.undoStack;
+      state.redoStack = entry.redoStack;
+      await loadPageLayers(entry.payload, item.file);
+      state.sourceName = meta.title;
+    } else {
+      const img = await new Promise((resolve, reject) => {
+        const im = new Image();
+        im.onload = () => resolve(im);
+        im.onerror = () => reject(new Error('não deu para abrir a imagem'));
+        im.src = item.url;
+      });
+      const w = img.naturalWidth, h = img.naturalHeight;
+      if (!w || !h || w > MAX_CANVAS_PX || h > MAX_CANVAS_PX) {
+        throw new Error('imagem ' + w + '×' + h + ' fora do teto do ' +
+          'editor (' + MAX_CANVAS_PX + 'px): não processo cortando calado');
+      }
+      const meta = defaultPageMeta({
+        title: item.file.replace(/\.[a-z0-9]+$/i, ''), paper: 'custom' });
+      meta.bleed.enabled = false; meta.marks.enabled = false;
+      state.pages = [newPageEntry(meta)];
+      state.activePage = 0;
+      state.btpicVersion = 2;
+      state.title = meta.title;
+      state.w = w; state.h = h;
+      if ($('ed-w')) $('ed-w').value = w;
+      if ($('ed-h')) $('ed-h').value = h;
+      const l = createLayer(meta.title || 'Imagem', w, h);
+      l.ctx.drawImage(img, 0, 0);
+      state.layers = [l];
+      state.activeLayer = 0;
+      const entry = curPageEntry();
+      state.undoStack = entry.undoStack;
+      state.redoStack = entry.redoStack;
+      syncMarksLayer();
+      syncSymmetryFromPage();
+      renderLayersList();
+      state.sourceName = meta.title;
+    }
+    syncPaperControls();
+    renderPagesStrip();
+    renderAll();
+    return { pages: state.pages.length, hadBtpic: !!data };
+  }
+  async function actFetchDataUrl(url) {
+    const blob = await (await fetch(url)).blob();
+    return await new Promise((resolve, reject) => {
+      const fr = new FileReader();
+      fr.onload = () => resolve(fr.result);
+      fr.onerror = () => reject(new Error('não deu para ler o arquivo'));
+      fr.readAsDataURL(blob);
+    });
+  }
+  async function actUploadRaw(fileName, dataUrl, btpicTxt, overwrite, prompt) {
+    const r = await fetch('/api/image/upload', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ label: fileName.replace(/\.[a-z0-9]+$/i, ''),
+        file_name: fileName, overwrite: !!overwrite, data_url: dataUrl,
+        btpic: btpicTxt || null, prompt: prompt || '' }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.ok) throw new Error(d.message || d.error || ('HTTP ' + r.status));
+    return d;
+  }
+  async function actApplyToGallery(action, items, mode, suffix) {
+    const keep = actCaptureDoc();
+    const report = [];
+    const doneEntries = [];
+    let error = null;
+    try {
+      for (const item of items) {
+        try {
+          const loaded = await actLoadGalleryItem(item);
+          // Todas as páginas do arquivo; se alguma falhar, o arquivo
+          // inteiro NÃO é salvo (nada de metade gravada).
+          const pageNotes = [];
+          for (let pi = 0; pi < state.pages.length; pi++) {
+            if (pi !== state.activePage) await window.edSwitchPage(pi);
+            const r = await actApplyToCurrentPage(action,
+              { galleryBatch: true });
+            pageNotes.push('página ' + (pi + 1) + ': ' + r.notes.join('; '));
+          }
+          if (state.pages.length > 1 && state.activePage !== 0) {
+            await window.edSwitchPage(0);
+          }
+          const dataUrl = flattenToCanvas().toDataURL('image/png');
+          const btpicTxt = needsBtpic() || state.pages.length > 1
+            ? JSON.stringify(buildBtpicDoc()) : null;
+          if (mode === 'overwrite') {
+            // Backup ANTES de sobrescrever; se ele falhar, este
+            // arquivo não é tocado e o lote para aqui.
+            const origData = await actFetchDataUrl(item.url);
+            let origBtpic = null;
+            if (loaded.hadBtpic) {
+              try {
+                const br = await fetch('/api/image/btpic?name=' +
+                  encodeURIComponent(item.file));
+                if (br.ok) origBtpic = JSON.stringify(await br.json());
+              } catch (e) { /* backup só do raster, relatado abaixo */ }
+            }
+            const stamp = new Date().toISOString().slice(0, 19)
+              .replace(/[:T]/g, '-');
+            const backup = await actUploadRaw(
+              actOutputName(item.file, '_backup-antes-acao-' + stamp),
+              origData, origBtpic, false,
+              'Backup antes da ação "' + action.name + '"');
+            const saved = await actUploadRaw(item.file, dataUrl,
+              btpicTxt, true, 'Sobrescrito pela ação "' + action.name + '"');
+            doneEntries.push({ kind: 'overwrite', file: item.file,
+              backupFile: backup.file_name });
+            report.push('✔ ' + item.file + ' sobrescrito (backup: ' +
+              backup.file_name + (loaded.hadBtpic && !origBtpic
+                ? ', sem o .btpic anexo' : '') + '): ' + pageNotes.join(' | '));
+          } else {
+            const saved = await actUploadRaw(
+              actOutputName(item.file, suffix), dataUrl, btpicTxt, false,
+              'Cópia da ação "' + action.name + '" em ' + item.file);
+            doneEntries.push({ kind: 'copy', file: item.file,
+              createdFile: saved.file_name });
+            report.push('✔ ' + item.file + ' → cópia ' + saved.file_name +
+              ' (original intacto): ' + pageNotes.join(' | '));
+          }
+        } catch (e) {
+          error = { file: item.file, message: e.message };
+          report.push('✖ ' + item.file + ': ' + e.message +
+            ' (arquivo não salvo; lote parado)');
+          break;
+        }
+      }
+    } finally {
+      actRestoreDoc(keep);
+      if (window.loadGallery) loadGallery(true);
+    }
+    const sum = actReportSummary(doneEntries.length, items.length,
+      error ? error.file : null);
+    actPanel.lastBatch = doneEntries.length
+      ? { kind: 'gallery', actionName: action.name, entries: doneEntries }
+      : null;
+    actShowReport('▶ "' + action.name + '" no lote da Galeria (' +
+      (mode === 'overwrite' ? 'sobrescrever com backup' : 'cópias novas') +
+      '): ' + sum.text, report);
+    return { done: doneEntries.length, error };
+  }
+  async function actUndoGalleryBatch(batch) {
+    const report = [];
+    for (const en of batch.entries.slice().reverse()) {
+      try {
+        if (en.kind === 'copy') {
+          const r = await fetch('/api/image/delete', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name: en.createdFile }),
+          });
+          const d = await r.json().catch(() => ({}));
+          if (!r.ok || !d.ok) throw new Error(d.message || ('HTTP ' + r.status));
+          report.push('↶ Cópia ' + en.createdFile + ' apagada (' +
+            en.file + ' nunca foi tocado).');
+        } else {
+          const dataUrl = await actFetchDataUrl(
+            '/imagens/' + encodeURIComponent(en.backupFile));
+          let btpicTxt = null;
+          try {
+            const br = await fetch('/api/image/btpic?name=' +
+              encodeURIComponent(en.backupFile));
+            if (br.ok) btpicTxt = JSON.stringify(await br.json());
+          } catch (e) { /* restaura só o raster */ }
+          await actUploadRaw(en.file, dataUrl, btpicTxt, true,
+            'Restaurado do backup da ação "' + batch.actionName + '"');
+          report.push('↶ ' + en.file + ' restaurado do backup ' +
+            en.backupFile + ' (o backup continua na Galeria).');
+        }
+      } catch (e) {
+        report.push('✖ ' + en.file + ': não desfiz — ' + e.message);
+      }
+    }
+    if (window.loadGallery) loadGallery(true);
+    actShowReport('↶ Desfazer lote "' + batch.actionName + '" (Galeria).',
+      report);
+  }
+
+  // ---------- painel ----------
+  function actShowReport(title, lines) {
+    const box = $('ed-act-report');
+    if (box) {
+      box.textContent = '';
+      const head = document.createElement('strong');
+      head.textContent = title;
+      box.appendChild(head);
+      (lines || []).forEach(line => {
+        const div = document.createElement('div');
+        div.textContent = line;
+        box.appendChild(div);
+      });
+    }
+    actStatus(title);
+    actRenderPanel();
+  }
+  function actRenderPanel() {
+    const panel = $('ed-act');
+    if (!panel) return;
+    panel.hidden = !actPanel.open;
+    const btn = $('ed-btn-actions');
+    if (btn) {
+      btn.classList.toggle('on', actPanel.open);
+      btn.setAttribute('aria-expanded', String(actPanel.open));
+    }
+    if (!actPanel.open) return;
+    const store = actStore();
+    const action = actSelected();
+    const sel = $('ed-act-list');
+    if (sel && document.activeElement !== sel) {
+      sel.innerHTML = '';
+      store.actions.forEach(a => {
+        const o = document.createElement('option');
+        o.value = a.id;
+        o.textContent = a.name + ' (' + a.steps.length + ' passo(s))';
+        sel.appendChild(o);
+      });
+      if (action) sel.value = action.id;
+    }
+    const nameInp = $('ed-act-name');
+    if (nameInp && document.activeElement !== nameInp) {
+      nameInp.value = action ? action.name : '';
+    }
+    const recBtn = $('ed-act-record');
+    if (recBtn) {
+      recBtn.textContent = actPanel.recording
+        ? '⏹ Parar gravação' : '⏺ Gravar comandos';
+      recBtn.classList.toggle('on', actPanel.recording);
+      recBtn.setAttribute('aria-pressed', String(actPanel.recording));
+    }
+    const scopeSel = $('ed-act-scope');
+    if (scopeSel && document.activeElement !== scopeSel) {
+      scopeSel.value = store.prefs.scope;
+    }
+    const modeSel = $('ed-act-gallery-mode');
+    if (modeSel && document.activeElement !== modeSel) {
+      modeSel.value = store.prefs.galleryMode;
+    }
+    const sufInp = $('ed-act-suffix');
+    if (sufInp && document.activeElement !== sufInp) {
+      sufInp.value = store.prefs.suffix;
+    }
+    const gal = actGallerySelected();
+    const galLbl = $('ed-act-gallery-lbl');
+    if (galLbl) {
+      galLbl.textContent = 'Galeria: ' + gal.items.length +
+        ' imagem(ns) selecionada(s)' +
+        (gal.ignored ? ' (' + gal.ignored + ' de projeto ignorada(s): ' +
+          'lote é só de imagens da Galeria)' : '') +
+        '. Selecione lá com Ctrl+clique/caixinha.';
+    }
+    const undoBtn = $('ed-act-undo-batch');
+    if (undoBtn) undoBtn.disabled = !actPanel.lastBatch;
+    const box = $('ed-act-steps');
+    if (!box) return;
+    box.innerHTML = '';
+    if (!action) {
+      const empty = document.createElement('div');
+      empty.className = 'ed-hist-empty';
+      empty.textContent = 'Nenhuma ação ainda. Crie uma, grave os ' +
+        'comandos que você repete (redimensionar, ajuste, exportar…) ' +
+        'ou adicione passos abaixo.';
+      box.appendChild(empty);
+      return;
+    }
+    if (!action.steps.length) {
+      const empty = document.createElement('div');
+      empty.className = 'ed-hist-empty';
+      empty.textContent = actPanel.recording
+        ? '⏺ Gravando em "' + action.name + '": execute os comandos ' +
+          'na UI (redimensionar, ajuste, filtros, virar/girar, ' +
+          'inverter, seleção, camada, exportar PNG) e eles entram aqui.'
+        : 'Ação vazia: grave comandos ou adicione um passo abaixo.';
+      box.appendChild(empty);
+      return;
+    }
+    action.steps.forEach((step, i) => {
+      const row = document.createElement('div');
+      row.className = 'ed-hist-row' + (step.enabled ? '' : ' ed-act-off');
+      const chk = document.createElement('input');
+      chk.type = 'checkbox';
+      chk.checked = step.enabled;
+      chk.title = 'Ligar/desligar este passo';
+      chk.setAttribute('aria-label', 'Passo ligado: ' + actStepLabel(step));
+      chk.onchange = () => {
+        step.enabled = chk.checked; actSaveStore(); actRenderPanel();
+      };
+      const main = document.createElement('div');
+      main.className = 'ed-hist-main';
+      const title = document.createElement('div');
+      title.className = 'ed-hist-name';
+      title.textContent = (i + 1) + '. ' + actStepLabel(step);
+      title.title = actStepLabel(step);
+      main.appendChild(title);
+      const mkBtn = (label, titleText, fn, disabled) => {
+        const b = document.createElement('button');
+        b.type = 'button'; b.className = 'mini-btn';
+        b.textContent = label; b.title = titleText;
+        b.setAttribute('aria-label', titleText + ': ' + actStepLabel(step));
+        b.disabled = !!disabled;
+        b.onclick = fn;
+        return b;
+      };
+      row.append(chk, main,
+        mkBtn('↑', 'Mover passo para cima', () => {
+          [action.steps[i - 1], action.steps[i]] =
+            [action.steps[i], action.steps[i - 1]];
+          actSaveStore(); actRenderPanel();
+        }, i === 0),
+        mkBtn('↓', 'Mover passo para baixo', () => {
+          [action.steps[i + 1], action.steps[i]] =
+            [action.steps[i], action.steps[i + 1]];
+          actSaveStore(); actRenderPanel();
+        }, i === action.steps.length - 1),
+        mkBtn('🗑', 'Apagar passo', () => {
+          action.steps.splice(i, 1); actSaveStore(); actRenderPanel();
+        }));
+      box.appendChild(row);
+    });
+  }
+  function actRenderAddForm() {
+    const cmdSel = $('ed-act-add-cmd');
+    const fields = $('ed-act-add-fields');
+    if (!cmdSel || !fields) return;
+    if (!cmdSel.options.length) {
+      Object.keys(ACT_COMMANDS).forEach(cmd => {
+        const o = document.createElement('option');
+        o.value = cmd;
+        o.textContent = ACT_COMMANDS[cmd].label;
+        cmdSel.appendChild(o);
+      });
+    }
+    const spec = ACT_COMMANDS[cmdSel.value] || ACT_COMMANDS.resize_canvas;
+    fields.innerHTML = '';
+    spec.params.forEach(f => {
+      const lab = document.createElement('label');
+      lab.className = 'ed-act-field';
+      lab.appendChild(document.createTextNode(f.label + ' '));
+      let inp;
+      if (f.type === 'select') {
+        inp = document.createElement('select');
+        f.options.forEach(([v, text]) => {
+          const o = document.createElement('option');
+          o.value = v; o.textContent = text;
+          inp.appendChild(o);
+        });
+        inp.value = String(f.def);
+      } else {
+        inp = document.createElement('input');
+        inp.type = f.type === 'check' ? 'checkbox'
+          : f.type === 'number' ? 'number' : 'text';
+        if (f.type === 'check') inp.checked = !!f.def;
+        else inp.value = f.def;
+        if (f.min != null) inp.min = f.min;
+        if (f.max != null) inp.max = f.max;
+        if (f.type === 'number') inp.style.width = '72px';
+      }
+      inp.dataset.actKey = f.key;
+      inp.dataset.actType = f.type;
+      inp.setAttribute('aria-label', f.label);
+      lab.appendChild(inp);
+      fields.appendChild(lab);
+    });
+  }
+  function bindActions() {
+    if (actPanel.bound) return;
+    actPanel.bound = true;
+    actStore();
+    actRenderAddForm();
+    actRenderPanel();
+    if (actInitialOpen(actStore().prefs, window.innerWidth)) {
+      actPanel._autoOpened = true;
+      window.edToggleActions(true);
+    }
+  }
+  window.edToggleActions = function (force) {
+    bindActions();
+    if (force == null && actPanel._autoOpened) {
+      actPanel._autoOpened = false;
+      return;
+    }
+    actPanel._autoOpened = false;
+    actPanel.open = force != null ? !!force : !actPanel.open;
+    actStore().prefs.open = actPanel.open;
+    actSaveStore();
+    actRenderAddForm();
+    actRenderPanel();
+  };
+  window.edActNew = function () {
+    const store = actStore();
+    if (store.actions.length >= ACT_MAX_ACTIONS) {
+      actStatus('⚠ Teto de ' + ACT_MAX_ACTIONS + ' ações atingido: ' +
+        'apague ou exporte alguma antes de criar outra.');
+      return;
+    }
+    const nameInp = $('ed-act-name');
+    const action = normalizeAction(
+      { name: nameInp ? nameInp.value : '', steps: [] },
+      store.actions.length + 1);
+    store.actions.push(action);
+    store.selectedId = action.id;
+    actSaveStore();
+    actRenderPanel();
+    actStatus('▶ Ação "' + action.name + '" criada: grave comandos ou ' +
+      'adicione passos.');
+  };
+  window.edActSelect = function (id) {
+    const store = actStore();
+    if (store.actions.some(a => a.id === id)) {
+      store.selectedId = id;
+      actSaveStore();
+      actRenderPanel();
+    }
+  };
+  window.edActRename = function () {
+    const action = actSelected();
+    const nameInp = $('ed-act-name');
+    if (!action || !nameInp) return;
+    action.name = actCleanName(nameInp.value, action.name);
+    actSaveStore();
+    actRenderPanel();
+    actStatus('▶ Ação renomeada para "' + action.name + '".');
+  };
+  window.edActDelete = function () {
+    const store = actStore();
+    const action = actSelected();
+    if (!action) return;
+    if (!confirm('Apagar a ação "' + action.name + '" (' +
+        action.steps.length + ' passo(s))?')) return;
+    store.actions = store.actions.filter(a => a.id !== action.id);
+    store.selectedId = store.actions[0] ? store.actions[0].id : null;
+    actPanel.recording = false;
+    actSaveStore();
+    actRenderPanel();
+    actStatus('🗑 Ação "' + action.name + '" apagada.');
+  };
+  window.edActDuplicate = function () {
+    const store = actStore();
+    const action = actSelected();
+    if (!action) return;
+    if (store.actions.length >= ACT_MAX_ACTIONS) {
+      actStatus('⚠ Teto de ' + ACT_MAX_ACTIONS + ' ações atingido.');
+      return;
+    }
+    const copy = normalizeAction(JSON.parse(JSON.stringify(action)),
+      store.actions.length + 1);
+    copy.id = Math.random().toString(36).slice(2, 10);
+    copy.name = actCleanName(action.name + ' cópia', copy.name);
+    store.actions.push(copy);
+    store.selectedId = copy.id;
+    actSaveStore();
+    actRenderPanel();
+  };
+  window.edActRecordToggle = function () {
+    let action = actSelected();
+    if (!actPanel.recording && !action) {
+      window.edActNew();
+      action = actSelected();
+      if (!action) return;
+    }
+    actPanel.recording = !actPanel.recording;
+    actRenderPanel();
+    actStatus(actPanel.recording
+      ? '⏺ Gravando em "' + action.name + '": comandos de alto nível ' +
+        'da UI entram como passos (não cliques crus). Pare quando terminar.'
+      : '⏹ Gravação parada: "' + action.name + '" tem ' +
+        action.steps.length + ' passo(s).');
+  };
+  window.edActAddStep = function () {
+    const action = actSelected();
+    if (!action) { actStatus('▶ Crie ou selecione uma ação primeiro.'); return; }
+    if (action.steps.length >= ACT_MAX_STEPS) {
+      actStatus('⚠ Ação cheia (' + ACT_MAX_STEPS + ' passos).');
+      return;
+    }
+    const cmdSel = $('ed-act-add-cmd');
+    const params = {};
+    document.querySelectorAll('#ed-act-add-fields [data-act-key]')
+      .forEach(inp => {
+        params[inp.dataset.actKey] = inp.dataset.actType === 'check'
+          ? inp.checked : inp.value;
+      });
+    const step = normalizeActionStep({ cmd: cmdSel.value, params });
+    if (!step) { actStatus('⚠ Passo inválido.'); return; }
+    if (step.cmd === 'adjustment' && params.paramsJson &&
+        !Object.keys(step.params.params || {}).length) {
+      actStatus('⚠ Parâmetros JSON do ajuste inválidos: passo não ' +
+        'adicionado (confira o JSON ou deixe vazio para o padrão).');
+      return;
+    }
+    action.steps.push(step);
+    actSaveStore();
+    actRenderPanel();
+    actStatus('▶ Passo adicionado: ' + actStepLabel(step) + '.');
+  };
+  window.edActAddCmdChanged = function () { actRenderAddForm(); };
+  window.edActPrefsChanged = function () {
+    const store = actStore();
+    const scopeSel = $('ed-act-scope');
+    const modeSel = $('ed-act-gallery-mode');
+    const sufInp = $('ed-act-suffix');
+    if (scopeSel) store.prefs.scope = scopeSel.value;
+    if (modeSel) store.prefs.galleryMode = modeSel.value;
+    if (sufInp) store.prefs.suffix = sufInp.value.slice(0, 40);
+    actSaveStore();
+    actRenderPanel();
+  };
+  window.edActApply = async function () {
+    const action = actSelected();
+    if (!action) { actStatus('▶ Crie ou selecione uma ação primeiro.'); return; }
+    if (!action.steps.some(s => s.enabled)) {
+      actStatus('▶ A ação "' + action.name + '" não tem passos ligados.');
+      return;
+    }
+    if (actPanel.recording) {
+      actStatus('⏺ Pare a gravação antes de aplicar a ação.');
+      return;
+    }
+    if (actPanel.applying) return;
+    ensureDefaultPage();
+    const store = actStore();
+    const scope = store.prefs.scope;
+    if (scope === 'gallery') {
+      const gal = actGallerySelected();
+      if (!gal.items.length) {
+        actStatus('▶ Nenhuma imagem da Galeria selecionada: selecione ' +
+          'lá (Ctrl+clique/caixinha) e volte. O documento aberto não ' +
+          'é tocado pelo lote.');
+        actRenderPanel();
+        return;
+      }
+      const mode = store.prefs.galleryMode;
+      const ok = confirm('Aplicar "' + action.name + '" em ' +
+        gal.items.length + ' imagem(ns) da Galeria?\n\n' +
+        (mode === 'overwrite'
+          ? 'Modo SOBRESCREVER: cada original ganha um backup na ' +
+            'Galeria antes de ser sobrescrito. Se algo falhar no meio, ' +
+            'o lote para, aquele arquivo não é salvo e o relatório ' +
+            'mostra o que já foi feito (dá para desfazer o lote).'
+          : 'Modo CÓPIAS: os originais ficam intactos e cada resultado ' +
+            'vira uma imagem nova na Galeria. Se algo falhar no meio, ' +
+            'o lote para e o relatório mostra o que já foi feito.') +
+        (gal.ignored ? '\n\n' + gal.ignored + ' item(ns) de projeto ' +
+          'selecionado(s) serão ignorados (lote é só da Galeria).' : ''));
+      if (!ok) return;
+      actStatus('▶ Aplicando "' + action.name + '" no lote da Galeria…');
+      await actApplyToGallery(action, gal.items, mode, store.prefs.suffix);
+      return;
+    }
+    if (state.joined) {
+      actStatus('▶ Ação bloqueada na Junta (duas páginas numa tela): ' +
+        'desuna a dupla primeiro.');
+      return;
+    }
+    let indices;
+    let scopeLabel;
+    if (scope === 'all-pages') {
+      indices = state.pages.map((e, i) => i);
+      scopeLabel = 'todas as ' + indices.length + ' página(s)';
+    } else if (scope === 'selected-pages') {
+      indices = [...new Set((state.selectedPages || [])
+        .filter(i => i >= 0 && i < state.pages.length))].sort((a, b) => a - b);
+      if (!indices.length) {
+        actStatus('▶ Nenhuma página selecionada: Ctrl+clique nas ' +
+          'miniaturas das páginas e tente de novo.');
+        return;
+      }
+      scopeLabel = indices.length + ' página(s) selecionada(s)';
+    } else {
+      indices = [state.activePage];
+      scopeLabel = 'página atual';
+    }
+    if (indices.length > 1) {
+      const hasDownload = action.steps.some(s => s.enabled &&
+        s.cmd === 'export_png' && s.params.dest === 'download');
+      const ok = confirm('Aplicar "' + action.name + '" em ' +
+        scopeLabel + '?\n\nCada página é um passo de Ctrl+Z; se algo ' +
+        'falhar no meio, aquela página volta como estava, o lote para ' +
+        'e o relatório mostra o que já foi feito (dá para desfazer o ' +
+        'lote inteiro).' +
+        (hasDownload ? '\n\n⚠ A ação baixa PNG: o navegador pode ' +
+          'bloquear downloads múltiplos.' : ''));
+      if (!ok) return;
+    }
+    actStatus('▶ Aplicando "' + action.name + '" em ' + scopeLabel + '…');
+    await actApplyToPages(action, indices, scopeLabel);
+  };
+  window.edActUndoBatch = async function () {
+    const batch = actPanel.lastBatch;
+    if (!batch) return;
+    if (!confirm('Desfazer o lote "' + batch.actionName + '" (' +
+        batch.entries.length + ' item(ns))?')) return;
+    actPanel.lastBatch = null;
+    if (batch.kind === 'pages') await actUndoPagesBatch(batch);
+    else await actUndoGalleryBatch(batch);
+    actRenderPanel();
+  };
+  window.edActExport = function () {
+    const action = actSelected();
+    if (!action) { actStatus('▶ Selecione uma ação para exportar.'); return; }
+    const payload = { format: 'biazzitech-action', version: 1, action };
+    const blob = new Blob([JSON.stringify(payload, null, 2)],
+      { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = actOutputName(action.name + '.png', '')
+      .replace(/\.png$/, '.btaction.json');
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    actStatus('⬇ Ação "' + action.name + '" exportada como ' + a.download + '.');
+  };
+  window.edActImport = async function (input) {
+    const file = input.files && input.files[0];
+    input.value = '';
+    if (!file) return;
+    try {
+      const data = JSON.parse(await file.text());
+      const rawList = Array.isArray(data.actions) ? data.actions
+        : data.action ? [data.action] : [data];
+      const store = actStore();
+      let added = 0;
+      rawList.forEach(raw => {
+        if (store.actions.length >= ACT_MAX_ACTIONS) return;
+        const action = normalizeAction(raw, store.actions.length + 1);
+        if (!action || !action.steps.length) return;
+        action.id = Math.random().toString(36).slice(2, 10);
+        if (store.actions.some(a => a.name === action.name)) {
+          action.name = actCleanName(action.name + ' (importada)', action.name);
+        }
+        store.actions.push(action);
+        store.selectedId = action.id;
+        added++;
+      });
+      if (!added) throw new Error('nenhuma ação válida no arquivo');
+      actSaveStore();
+      actRenderPanel();
+      actStatus('⬆ ' + added + ' ação(ões) importada(s) de ' + file.name + '.');
+    } catch (e) {
+      actStatus('⚠ Não deu para importar: ' + e.message);
+    }
+  };
+  // Núcleo puro exposto para testes (tests/test_actions_batch.py).
+  window.BtActions = { commands: ACT_COMMANDS,
+    normalizeStep: normalizeActionStep, normalizeAction,
+    normalizeStore: normalizeActionsStore, initialOpen: actInitialOpen,
+    resizeTarget: actResizeTarget, stepLabel: actStepLabel,
+    outputName: actOutputName, reportSummary: actReportSummary,
+    MAX_ACTIONS: ACT_MAX_ACTIONS, MAX_STEPS: ACT_MAX_STEPS };
+
+
   window.edSetTool = function (tool) {
     if (state.tool === 'polygon' && tool !== 'polygon' && state.polyPts.length >= 3) commitPolygon();
     state.tool = tool;
@@ -2459,6 +9210,9 @@
     if (vp) vp.style.cursor = tool === 'pan' ? 'grab' : 'crosshair';
     if (window.syncToolOptsVisibility) syncToolOptsVisibility('#ed-pane-image .ed-tool-opts', tool);
     if (tool === 'artbrush') edSyncArtOpts();
+    syncVectorPanel();
+    syncComicPanels();
+    syncLinkedPanel();
   };
 
   const SHAPE_ICONS = { rect: '▭', ellipse: '◯', tri_iso: '△', tri_eq: '▲', tri_right: '⊿', diamond: '◆', star: '★', arrow: '➡' };
@@ -2637,13 +9391,217 @@
     state.artStroke = null;
     state.drawing = false;
     state.shapePreview = null;
+    if (window.BtBrush && window.BtBrush.cancelStabilizer) window.BtBrush.cancelStabilizer(state.brushStroke);
     state.brushStroke = null;
+    state.stabLast = null;
     state.penSample = null;
     if (state._touchUndoLen != null && state.undoStack.length > state._touchUndoLen) state.undoStack.pop();
     if (window.setStatus) setStatus('🎨 Traço de arte cancelado (nada foi gravado).');
     renderAll();
     return true;
   }
+  // ---- Captura/edição de traço vetorial (Fase 2.2) ----
+  // Pincel/lápis na camada vetorial NÃO carimbam pixel: coletam a
+  // polilinha (com estabilizador, pressão, simetria e Shift reto,
+  // como o pincel de arte) com prévia no shapePreview e gravam um
+  // traço por caminho simétrico ao soltar, num undo só. Borracha
+  // (ou cor transparente) apaga o trecho sob o raio, partindo o
+  // traço. Ponta customizada/macia/spray/clone/forma/texto não
+  // viram vetor: a guarda no pointerdown avisa em vez de dessincronizar.
+  function vecCapturePoint(pt, tool) {
+    const col = $('ed-color')?.value || '#000000';
+    const opts = brushOpts(tool, state.size, col);
+    const sample = state.penSample;
+    const pressure = sample && sample.pointerType === 'pen' && sample.pressure > 0
+      ? sample.pressure : 1;
+    return [vecRound(pt.x + 0.5), vecRound(pt.y + 0.5),
+            vecRound(Math.max(0.1, opts.size || state.size || 1)),
+            vecRound(pressure, 3), normalizeHexColor(col, '#000000'),
+            vecRound(Math.max(0.01, Math.min(1, opts.opacity || 1)), 3)];
+  }
+  function vecSymmetryPaths(points) {
+    if (!points.length) return [points];
+    const mirrorOne = (x, y) => {
+      if (state.joined) return [[x, y]];
+      const out = [[x, y]];
+      if (state.sym && state.sym.mode !== 'off') {
+        const { cx, cy } = getSymOrigin();
+        symmetryPoints(x, y, state.sym.mode, cx, cy, state.sym.angle)
+          .forEach(p => out.push(p));
+      }
+      const sx = $('ed-sym-x') && $('ed-sym-x').checked;
+      const sy = $('ed-sym-y') && $('ed-sym-y').checked;
+      if (sx) out.push([state.w - x, y]);
+      if (sy) out.push([x, state.h - y]);
+      if (sx && sy) out.push([state.w - x, state.h - y]);
+      return out;
+    };
+    const first = mirrorOne(points[0][0], points[0][1]);
+    const paths = [];
+    const seen = new Set();
+    for (let i = 0; i < first.length; i++) {
+      const path = points.map(p => {
+        const m = mirrorOne(p[0], p[1])[i] || [p[0], p[1]];
+        return [vecRound(m[0]), vecRound(m[1]), p[2], p[3], p[4], p[5]];
+      });
+      const mid = path[Math.floor(path.length / 2)];
+      const sig = [path[0], mid, path[path.length - 1]]
+        .map(p => Math.round(p[0]) + ',' + Math.round(p[1])).join('|');
+      if (!seen.has(sig)) { seen.add(sig); paths.push(path); }
+    }
+    return paths;
+  }
+  function renderVectorPreview() {
+    if (!state.vecStroke) return;
+    if (!state.shapePreview) state.shapePreview = document.createElement('canvas');
+    state.shapePreview.width = state.w;
+    state.shapePreview.height = state.h;
+    const pctx = state.shapePreview.getContext('2d');
+    pctx.clearRect(0, 0, state.w, state.h);
+    vecSymmetryPaths(state.vecStroke.points).forEach(path => {
+      drawVectorStroke(pctx, { tool: state.vecStroke.tool, smooth: true, points: path });
+    });
+  }
+  function cancelVectorStroke() {
+    if (!state.vecStroke && !state.vecErase && !state.vecDrag) return false;
+    state.vecStroke = null;
+    state.vecErase = null;
+    state.vecDrag = null;
+    state.drawing = false;
+    state.shapePreview = null;
+    if (window.BtBrush && window.BtBrush.cancelStabilizer) {
+      window.BtBrush.cancelStabilizer(state.brushStroke);
+    }
+    state.brushStroke = null;
+    state.stabLast = null;
+    state.penSample = null;
+    if (state._touchUndoLen != null && state.undoStack.length > state._touchUndoLen) {
+      restoreSnapshot(state.undoStack.pop());
+    }
+    if (window.setStatus) setStatus('✒ Traço vetorial cancelado (nada foi gravado).');
+    renderAll();
+    return true;
+  }
+  function vecEraseAtPoint(l, pt) {
+    const radius = Math.max(0.5, (state.size || 1) / 2);
+    const paths = vecSymmetryPaths([[pt.x + 0.5, pt.y + 0.5, 1, 1, '#000000', 1]]);
+    let changed = false;
+    let dirty = null;
+    paths.forEach(path => {
+      const res = vectorEraseAt(l.vector.strokes, path[0][0], path[0][1], radius);
+      if (res.changed) {
+        changed = true;
+        l.vector.strokes = res.strokes;
+        const b = res.bounds || { x0: path[0][0] - radius - 32,
+          y0: path[0][1] - radius - 32, x1: path[0][0] + radius + 32,
+          y1: path[0][1] + radius + 32 };
+        dirty = dirty
+          ? { x0: Math.min(dirty.x0, b.x0), y0: Math.min(dirty.y0, b.y0),
+              x1: Math.max(dirty.x1, b.x1), y1: Math.max(dirty.y1, b.y1) }
+          : b;
+      }
+    });
+    if (changed) {
+      state.vecSel = null; // índices de traço mudam ao partir
+      if (state.vecErase) state.vecErase.changed = true;
+      touchVector(l, dirty);
+      renderVectorLayer(l, false);
+    }
+    return changed;
+  }
+  function commitVectorStroke() {
+    const vs = state.vecStroke;
+    state.vecStroke = null;
+    state.shapePreview = null;
+    if (!vs) return;
+    const l = state.layers.find(x => x.id === vs.layerId);
+    if (!isVectorLayer(l) || !vs.points.length) {
+      if (state._touchUndoLen != null && state.undoStack.length > state._touchUndoLen) {
+        state.undoStack.pop();
+      }
+      return;
+    }
+    // Desbaste: ponto novo só se afastou o bastante (arquivo leve);
+    // o último ponto sempre entra.
+    const thin = pts => {
+      if (pts.length <= 2) return pts;
+      const out = [pts[0]];
+      for (let i = 1; i < pts.length - 1; i++) {
+        const last = out[out.length - 1];
+        const minDist = Math.max(0.75, Math.min(6, pts[i][2] * 0.3));
+        if (Math.hypot(pts[i][0] - last[0], pts[i][1] - last[1]) >= minDist) {
+          out.push(pts[i]);
+        }
+      }
+      out.push(pts[pts.length - 1]);
+      return out;
+    };
+    const paths = vecSymmetryPaths(vs.points);
+    let dirty = null;
+    let added = 0;
+    paths.forEach(path => {
+      if (l.vector.strokes.length >= VECTOR_MAX_STROKES ||
+          vectorPointCount(l.vector.strokes) >= VECTOR_MAX_POINTS) return;
+      const stroke = normalizeVectorStroke({
+        id: 'v' + Math.random().toString(36).slice(2, 9),
+        tool: vs.tool, smooth: true, points: thin(path),
+      }, l.vector.strokes.length);
+      if (!stroke) return;
+      l.vector.strokes.push(stroke);
+      added++;
+      const b = vectorStrokeBounds(stroke, 16);
+      dirty = dirty && b
+        ? { x0: Math.min(dirty.x0, b.x0), y0: Math.min(dirty.y0, b.y0),
+            x1: Math.max(dirty.x1, b.x1), y1: Math.max(dirty.y1, b.y1) }
+        : (b || dirty);
+    });
+    if (!added) {
+      if (state._touchUndoLen != null && state.undoStack.length > state._touchUndoLen) {
+        state.undoStack.pop();
+      }
+      if (window.setStatus) setStatus('✒ Teto de traços/pontos da camada vetorial atingido — crie outra camada vetorial para continuar.');
+      return;
+    }
+    touchVector(l, dirty);
+    renderVectorLayer(l, false);
+    state.vecSel = { layerId: l.id, strokeIdx: l.vector.strokes.length - 1, pointIdx: 0 };
+    renderLayersList();
+  }
+  // Overlay dos nós na ferramenta de pontos (só palco, não exporta).
+  function drawVectorNodes(ctx, ox, oy) {
+    if (state.tool !== 'vector') return;
+    const l = curLayer();
+    if (!isVectorLayer(l)) return;
+    ctx.save();
+    l.vector.strokes.forEach((s, si) => {
+      const selStroke = state.vecSel && state.vecSel.layerId === l.id &&
+        state.vecSel.strokeIdx === si;
+      ctx.strokeStyle = selStroke ? 'rgba(56,189,248,0.9)' : 'rgba(56,189,248,0.35)';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      vectorSampleStroke(s, Math.max(1, 4 / Math.max(0.05, state.zoom)))
+        .forEach((q, i) => {
+          const sx = ox + q.x * state.zoom, sy = oy + q.y * state.zoom;
+          if (i === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
+        });
+      ctx.stroke();
+      ctx.setLineDash([]);
+      s.points.forEach((p, pi) => {
+        const sx = ox + p[0] * state.zoom, sy = oy + p[1] * state.zoom;
+        const sel = selStroke && state.vecSel.pointIdx === pi;
+        ctx.fillStyle = sel ? '#f59e0b' : '#ffffff';
+        ctx.strokeStyle = '#0f172a';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(sx, sy, sel ? 6 : 4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      });
+    });
+    ctx.restore();
+  }
+
   function artCanvasFromSelection() {
     const l = curLayer();
     if (!l || !l.canvas) return null;
@@ -2651,7 +9609,7 @@
     const out = document.createElement('canvas');
     out.width = state.w; out.height = state.h;
     const g = out.getContext('2d');
-    g.drawImage(l.canvas, 0, 0);
+    g.drawImage(maskedCanvas(l), 0, 0);
     const clipPath = ctx => {
       ctx.beginPath();
       if (state.polySelection && state.polySelection.length >= 3) {
@@ -2661,7 +9619,11 @@
         ctx.rect(state.selection.x, state.selection.y, state.selection.w, state.selection.h);
       }
     };
-    if (state.selection || state.polySelection) {
+    if (state.selMask) {
+      g.globalCompositeOperation = 'destination-in';
+      g.drawImage(state.selMask, 0, 0);
+      g.globalCompositeOperation = 'source-over';
+    } else if (state.selection || state.polySelection) {
       g.globalCompositeOperation = 'destination-in';
       if (state.selInverted) {
         // invertida: mantém tudo menos a seleção
@@ -2683,8 +9645,8 @@
     let canvas = null;
     let name = 'Pincel de arte';
     if (source === 'selection') {
-      if (!state.selection && !state.polySelection && !state.floatingSel) {
-        if (window.setStatus) setStatus('🎨 Selecione primeiro o recorte (retângulo ou laço) e depois "Criar da seleção".');
+      if (!hasSelection() && !state.floatingSel) {
+        if (window.setStatus) setStatus('🎨 Selecione primeiro o recorte (retângulo, laço ou cor) e depois "Criar da seleção".');
         return;
       }
       canvas = artCanvasFromSelection();
@@ -2692,6 +9654,7 @@
     } else {
       const l = curLayer();
       if (!l || !l.canvas) { if (window.setStatus) setStatus('🎨 Nenhuma camada de desenho ativa para virar pincel de arte.'); return; }
+      ensureVectorRaster(l);
       canvas = l.canvas;
       name = l.name || 'Camada de arte';
     }
@@ -2906,6 +9869,27 @@
         : l.panelPoly.map(p => [p[0], p[1]]);
       if (l.panelOverflow) nl.panelOverflow = true;
       if (l.panelHiddenFrame) nl.panelHiddenFrame = true;
+      if (l.panelFrame) nl.panelFrame = JSON.parse(JSON.stringify(l.panelFrame));
+      if (isBalloonLayer(l)) { nl.kind = 'balloon'; nl.balloon = JSON.parse(JSON.stringify(l.balloon)); }
+      if (isToneLayer(l)) { nl.kind = 'tone'; nl.tone = JSON.parse(JSON.stringify(l.tone)); }
+      if (isLinkedLayer(l)) {
+        nl.kind = 'linked';
+        nl.linkSource = linkedResizePlacement(
+          JSON.parse(JSON.stringify(l.linkSource)), fx, fy, dx, dy, scaleContent);
+        nl._linkVer = (l._linkVer || 0) + 1;
+        nl._linkCacheVer = 0; // re-renderiza da fonte se houver cache
+        nl._linkStatus = l._linkStatus || '';
+        nl._linkError = l._linkError || '';
+      }
+      if (isComicLayer(nl)) {
+        nl._comicVer = 1; nl._comicCacheVer = 0;
+        const _savedPoly = nl.panelPoly;
+        delete nl.panelPoly; // já escalado acima; não transformar 2x
+        comicTransformParams(nl, scaleContent
+          ? (x, y) => [x * fx, y * fy]
+          : (x, y) => [x + (dx || 0), y + (dy || 0)], scaleContent ? fs : 1);
+        if (_savedPoly) nl.panelPoly = _savedPoly;
+      }
       if (l.textData) {
         nl.textData = JSON.parse(JSON.stringify(l.textData));
         if (scaleContent) {
@@ -2915,12 +9899,40 @@
         }
         if (nl.textData) computeTextBox(nl);
       }
+      nl.blend = l.blend || 'source-over';
+      if (l.adjustment) nl.adjustment = JSON.parse(JSON.stringify(l.adjustment));
+      if (isVectorLayer(l)) {
+        nl.kind = 'vector';
+        nl.vector = { version: 1, strokes: scaleContent
+          ? vectorTransformStrokes(l.vector.strokes,
+              (x, y) => [x * fx, y * fy], fs)
+          : vectorTransformStrokes(l.vector.strokes,
+              (x, y) => [x + (dx || 0), y + (dy || 0)], 1) };
+        nl._vecVer = 1;
+        nl._vecCacheVer = 0; // re-renderiza no tamanho novo (sem reamostrar linha)
+      }
+      if (l.clipToBelow) nl.clipToBelow = true;
       if (scaleContent) nl.ctx.drawImage(l.canvas, 0, 0, w, h);
       else nl.ctx.drawImage(l.canvas, dx || 0, dy || 0);
+      if (l.mask) {
+        // Área nova da máscara nasce branca (revela); escalada acompanha.
+        const mc = makeMaskCanvas(w, h, '#ffffff');
+        const mg = mc.getContext('2d');
+        if (scaleContent) mg.drawImage(l.mask.canvas, 0, 0, w, h);
+        else mg.drawImage(l.mask.canvas, dx || 0, dy || 0);
+        attachMask(nl, mc, l.mask.enabled);
+      }
       return nl;
     });
+    if (state.rulers) {
+      state.rulers = rulerTransformMeta(state.rulers, scaleContent
+        ? (x, y) => [x * fx, y * fy]
+        : (x, y) => [x + (dx || 0), y + (dy || 0)]);
+      saveRulersToPage();
+    }
     state.w = w;
     state.h = h;
+    state.layers.forEach(l => { ensureVectorRaster(l); ensureComicRaster(l); if (isLinkedLayer(l) && !ensureLinkedRaster(l)) l._linkCacheVer = l._linkVer || 0; });
     $('ed-w').value = w;
     $('ed-h').value = h;
     syncMetaToCanvas();
@@ -2964,7 +9976,9 @@
       paper: prevMeta.paper, orientation: prevMeta.orientation, dpi: prevMeta.dpi,
       bleed: { ...prevMeta.bleed }, marks: { ...prevMeta.marks },
       ...(prevMeta.symmetry ? { symmetry: normalizeSymmetryMeta(prevMeta.symmetry) } : {}),
+      ...(prevMeta.rulers ? { rulers: normalizeRulersMeta(prevMeta.rulers) } : {}),
     }) : defaultPageMeta();
+    histReleaseAllPages(); // documento novo libera snapshots (4.1)
     state.pages = [newPageEntry(meta)];
     state.activePage = 0;
     state.selectedPages = [];
@@ -2983,6 +9997,8 @@
     const h = Math.max(1, Math.min(MAX_CANVAS_PX, parseInt($('ed-h').value, 10) || state.h));
     if (w === state.w && h === state.h) return;
     resizeCanvasTo(w, h, 0, 0, false);
+    actRecord('resize_canvas',
+      { mode: 'exact', w, h, scaleContent: false }); // ações (4.2)
   };
 
   function getGuide3DLayer() {
@@ -3506,6 +10522,7 @@
       panelPoly: panelSrc ? panelSrc.panelPoly : null,
       panelOverflow: panelSrc ? !!panelSrc.panelOverflow : false,
       panelHiddenFrame: panelSrc ? !!panelSrc.panelHiddenFrame : false,
+      panelFrame: panelSrc ? panelFrameOf(panelSrc) : null,
     };
   }
 
@@ -3539,7 +10556,8 @@
         grp.panelPoly = target.panelPoly;
         grp.panelOverflow = !!target.panelOverflow;
         grp.panelHiddenFrame = !!target.panelHiddenFrame;
-        delete target.panelPoly;
+        if (target.panelFrame) grp.panelFrame = target.panelFrame;
+        delete target.panelPoly; delete target.panelFrame;
       }
       target.name = target.name + ' (Base)';
       target.groupId = grp.id;
@@ -3582,9 +10600,12 @@
       const row = document.createElement('div');
       row.className = 'ed-layer-row' + (i === state.activeLayer ? ' active' : '');
       if (grp) row.style.cssText = 'margin-left:14px;border-left:2px solid #ffc107;padding-left:4px';
+      if (l.clipToBelow) row.classList.add('ed-layer-clipped');
       row.onclick = () => {
         if (!l.isGuide3D) state.lastNormalLayer = i;
         state.activeLayer = i;
+        state.editTarget = 'layer';
+        state.maskViewLayerId = null;
         renderLayersList();
         renderAll();
       };
@@ -3610,7 +10631,7 @@
       name.dataset.a11yFocusKey = 'layer-main-' + (l.id || i);
       name.setAttribute('role', 'option');
       name.setAttribute('aria-selected', String(i === state.activeLayer));
-      name.setAttribute('aria-label', 'Camada ' + l.name + (l.isGroup ? ', pasta' : '') + (l.visible ? ', visível' : ', oculta') + ', opacidade ' + Math.round(l.opacity * 100) + '%');
+      name.setAttribute('aria-label', 'Camada ' + l.name + (isVectorLayer(l) ? ', vetorial, ' + l.vector.strokes.length + ' traço(s)' : '') + (isAdjustmentLayer(l) ? ', ajuste ' + ADJUSTMENT_TYPES[l.adjustment.type].label : '') + (l.isGroup ? (l.panelPoly ? ', quadro de quadrinhos' : ', pasta') : '') + (isBalloonLayer(l) ? ', balão editável' + (l._balloonOverflow ? ', texto não cabe' : '') : '') + (isToneLayer(l) ? ', retícula procedural' : '') + (l.visible ? ', visível' : ', oculta') + ', opacidade ' + Math.round(l.opacity * 100) + '%' + (l.mask ? ', com máscara' + (l.mask.enabled === false ? ' desativada' : '') + (i === state.activeLayer && editingMask(l) ? ', editando a máscara' : '') : '') + (l.clipToBelow ? ', recortada pela camada de baixo' : ''));
       name.tabIndex = i === state.activeLayer ? 0 : -1;
       name.onkeydown = e => {
         if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
@@ -3631,18 +10652,32 @@
           const ti = visibleIdx[nxt], tl = state.layers[ti];
           if (!tl.isGuide3D) state.lastNormalLayer = ti;
           state.activeLayer = ti;
+          state.editTarget = 'layer';
+          state.maskViewLayerId = null;
           if (window.btA11yPendFocus) btA11yPendFocus(list, 'layer-main-' + (tl.id || ti));
           renderLayersList(); renderAll();
         } else if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault(); row.onclick();
         }
       };
-      name.textContent = (l.isRef ? '📌 ' : '') + (l.isGroup ? '📁 ' : '') + (l.textData ? (l.textData.kind === 'wordart' ? '💥 ' : '🅣 ') : '') + l.name;
-      if (l.textData) name.title = 'Camada de texto editável — duplo clique para editar o texto';
+      name.textContent = (l.clipToBelow ? '↳ ' : '') + (l.isRef ? '📌 ' : '') + (l.isGroup ? (l.panelPoly ? '▭ ' : '📁 ') : '') + (isVectorLayer(l) ? '✒ ' : '') + (isBalloonLayer(l) ? '💬 ' : '') + (isToneLayer(l) ? '▒ ' : '') + (isAdjustmentLayer(l) ? '◐ ' : '') + (isLinkedLayer(l) ? '🧩 ' : '') + (l.textData ? (l.textData.kind === 'wordart' ? '💥 ' : '🅣 ') : '') + l.name;
+      if (isLinkedLayer(l)) name.title = 'Camada vinculada (objeto inteligente) a ' + linkSourceLabel(l.linkSource) + (l._linkStatus === 'broken' ? ' — ⛓‍💥 FONTE QUEBRADA: ' + (l._linkError || '') + ' (raster de reserva preservado)' : l._linkStatus === 'changed' ? ' — ⚠ fonte mudou, esperando Atualizar' : '') + ' — duplo clique abre o painel; máscara/recorte valem, pintar exige desvincular';
+      else if (isBalloonLayer(l)) name.title = 'Balão editável (forma, rabinho e texto) — duplo clique edita; arraste corpo/rabinho/canto no palco' + (l._balloonOverflow ? ' — ⚠ texto não cabe (nada cortado, transborda)' : '');
+      else if (isToneLayer(l)) name.title = 'Retícula (screentone procedural ou padrão seu) — duplo clique edita padrão/escala/ângulo/opacidade; seleção/máscara/recorte/quadro limitam onde aparece';
+      else if (l.isGroup && l.panelPoly) name.title = 'Quadro de quadrinhos (pasta com máscara poligonal) — duplo clique edita os vértices; filhas ficam recortadas pelo polígono';
+      else if (isVectorLayer(l)) name.title = 'Camada vetorial (' + l.vector.strokes.length + ' traço(s) editáveis) — duplo clique para editar os pontos; pincel/lápis desenham, borracha apaga trecho';
+      else if (isAdjustmentLayer(l)) name.title = 'Camada de ajuste (' + ADJUSTMENT_TYPES[l.adjustment.type].label + ') — duplo clique para editar os parâmetros';
+      else if (l.textData) name.title = 'Camada de texto editável — duplo clique para editar o texto';
       else if (l.psdText && l.psdText.text) name.title = 'Texto PSD guardado (raster preservado): ' + String(l.psdText.text).slice(0, 120);
       if (l.isRef) row.style.borderStyle = 'dashed';
       name.ondblclick = e => {
         e.stopPropagation();
+        if (isLinkedLayer(l)) { window.edEditLinked(i); return; }
+        if (isBalloonLayer(l)) { state.activeLayer = i; openComicDialog('balloon', l); return; }
+        if (isToneLayer(l)) { window.edEditTone(i); return; }
+        if (l.panelPoly) { window.edEditPanel(i); return; }
+        if (isVectorLayer(l)) { window.edEditVectorPoints(i); return; }
+        if (isAdjustmentLayer(l)) { state.activeLayer = i; window.edEditAdjustment(i); return; }
         if (l.textData) { state.activeLayer = i; window.edEditTextLayer(); return; }
         const nn = prompt('Nome da camada:', l.name);
         if (nn && nn.trim()) { l.name = nn.trim(); renderLayersList(); }
@@ -3663,8 +10698,44 @@
       row.prepend(handle);
       row.addEventListener('pointerdown', e => startLayerDrag(e, i, row));
 
-      if (l.linked) { const lk = document.createElement('span'); lk.className = 'ed-layer-flag'; lk.textContent = '🔗'; lk.title = 'Camada vinculada'; row.append(eye, name, lk, opBadge); }
-      else row.append(eye, name, opBadge);
+      row.append(eye, name);
+      if (l.mask) {
+        const th = document.createElement('button');
+        th.type = 'button';
+        th.className = 'ed-layer-mask-thumb' +
+          (i === state.activeLayer && editingMask(l) ? ' editing' : '') +
+          (state.maskViewLayerId === l.id ? ' viewing' : '') +
+          (l.mask.enabled === false ? ' disabled' : '');
+        th.title = 'Máscara da camada — clique: editar a máscara; Alt+clique: ver a máscara no palco; Shift+clique: ativar/desativar';
+        th.setAttribute('aria-label', 'Máscara da camada ' + l.name + (l.mask.enabled === false ? ' (desativada)' : '') + '. Clique para editar, Alt+clique para ver no palco.');
+        th.setAttribute('aria-pressed', String(i === state.activeLayer && editingMask(l)));
+        th.dataset.a11yFocusKey = 'layer-mask-' + (l.id || i);
+        const tcv = document.createElement('canvas');
+        tcv.width = 28; tcv.height = 20;
+        const tg = tcv.getContext('2d');
+        tg.fillStyle = '#fff'; tg.fillRect(0, 0, 28, 20);
+        tg.drawImage(l.mask.canvas, 0, 0, 28, 20);
+        th.appendChild(tcv);
+        th.onclick = e => {
+          e.stopPropagation();
+          if (e.altKey) { window.edToggleMaskView(i); return; }
+          if (e.shiftKey) { window.edToggleMaskEnabled(i); return; }
+          window.edEditMask(i, !(i === state.activeLayer && editingMask(l)));
+        };
+        row.appendChild(th);
+      }
+      if (isLinkedLayer(l) && (l._linkStatus === 'broken' || l._linkStatus === 'changed')) {
+        const lk = document.createElement('span');
+        lk.className = 'ed-layer-flag';
+        lk.textContent = l._linkStatus === 'broken' ? '⛓‍💥' : '⚠';
+        lk.title = l._linkStatus === 'broken'
+          ? 'Fonte quebrada: ' + linkSourceLabel(l.linkSource) + ' — ' + (l._linkError || '') + ' (raster de reserva preservado)'
+          : 'Fonte mudou: ' + linkSourceLabel(l.linkSource) + ' — atualize pelo painel 🧩';
+        lk.setAttribute('aria-label', lk.title);
+        row.append(lk, opBadge);
+      }
+      else if (l.linked) { const lk = document.createElement('span'); lk.className = 'ed-layer-flag'; lk.textContent = '🔗'; lk.title = 'Vinculada ao quadrinho (acompanha o quadro)'; row.append(lk, opBadge); }
+      else row.append(opBadge);
       list.appendChild(row);
       if (l.panelPoly) {
         const sub = document.createElement('div');
@@ -3702,6 +10773,9 @@
     }
     if (window.btA11yRestoreFocus) btA11yRestoreFocus(list, _fk, '.ed-layer-name[aria-selected="true"]');
     renderLayerActions();
+    syncVectorPanel();
+    syncComicPanels();
+    syncLinkedPanel();
     renderPagesStrip();
     const cur = curLayer();
     if (cur) {
@@ -3729,6 +10803,22 @@
       bar.appendChild(b);
       return b;
     };
+    if (isAdjustmentLayer(l)) {
+      mk('◐ Ajuste', 'Editar os parâmetros deste ajuste (não destrutivo)', () => window.edEditAdjustment(i));
+    }
+    mk('◐+ Ajuste', 'Nova camada de ajuste acima desta (curvas, níveis, matiz/saturação, balanço de cor, preto e branco, mapa de gradiente, inverter, posterizar)', () => window.edOpenAdjustmentPicker(i));
+    if (isVectorLayer(l)) {
+      mk('✒ Pontos', 'Editar os pontos dos traços vetoriais (mover nó, largura, apagar trecho/traço)', () => window.edEditVectorPoints(i), state.tool === 'vector');
+    }
+    mk('✒+ Vetor', 'Nova camada vetorial acima desta: traços editáveis depois (mover ponto, largura por ponto, apagar trecho), com pressão e estabilizador', () => window.edAddVectorLayer(i));
+    if (isBalloonLayer(l)) mk('💬 Balão', 'Editar balão (texto, forma, rabinho) e arrastar no palco', () => window.edEditBalloon(i), state.tool === 'balloon');
+    if (isToneLayer(l)) mk('▒ Retícula', 'Editar retícula (padrão, ângulo, densidade)', () => window.edEditTone(i));
+    if (l.panelPoly || panelOwnerLayer(l)) mk('▭ Quadro', 'Editar os vértices do quadro, cortar em diagonal, moldura', () => window.edEditPanel(i), state.tool === 'panel');
+    mk('▭+ Quadro', 'Novo quadro de quadrinhos (pasta com máscara poligonal editável, corte diagonal)', () => window.edAddPanel(i));
+    mk('💬+ Balão', 'Novo balão de fala editável (forma, rabinho arrastável, texto medido que nunca corta calado)', () => window.edAddBalloon(i));
+    mk('▒+ Retícula', 'Nova retícula/screentone (procedural ou imagem sua da biblioteca de padrões)', () => window.edAddTone(i));
+    if (isLinkedLayer(l)) mk('🧩 Vinculada', 'Objeto inteligente vinculado a ' + linkSourceLabel(l.linkSource) + ' — painel para atualizar, editar a fonte, trocar fonte, posição ou desvincular', () => window.edEditLinked(i), state.tool === 'linked');
+    mk('🧩+ Vinculada', 'Nova camada vinculada (objeto inteligente): aponta para Galeria, arquivo de projeto/obra ou outra página deste documento e reflete quando a fonte muda; máscara e recorte valem', () => window.edAddLinked(i));
     if (l.textData) {
       mk('✏ Texto', 'Editar o texto desta camada (continua editável)', () => window.edEditTextLayer());
       mk('🖼 Em imagem', 'Converter texto em imagem (o texto deixa de ser editável; Ctrl+Z desfaz)', () => window.edRasterizeTextLayer());
@@ -3761,6 +10851,19 @@
       mk('🔗', l.linked ? 'Camada vinculada (compartilha crop de quadrinho e mescla junta) — clique para desvincular' : 'Vincular camada (🔗)', () => { l.linked = !l.linked; renderLayersList(); renderAll(); }, l.linked);
       mk(l.groupId ? '↖' : '↳', l.groupId ? 'Desaninhar da pasta' : 'Aninhar na pasta acima', () => window.edToggleNest(i));
     }
+    if (layerCanMask(l)) {
+      if (!l.mask) {
+        mk('🎭 Máscara', 'Adicionar máscara de camada (branca: revela tudo; pinte de preto para ocultar sem apagar). Outras opções no menu de contexto da camada.', () => window.edAddLayerMask('white', i));
+      } else {
+        mk(editingMask(l) ? '🖼 Camada' : '🎭 Máscara',
+          editingMask(l) ? 'Editando a MÁSCARA — clique para voltar a pintar a camada' : 'Clique para pintar a MÁSCARA (branco revela, preto/borracha oculta)',
+          () => window.edEditMask(i, !editingMask(l)), editingMask(l));
+      }
+      const below = state.layers[i - 1];
+      const canClip = !!below && !below.isGroup && !below.isGuide3D && below.kind !== 'bleed-marks' && !isAdjustmentLayer(below);
+      mk('↳ Recorte', l.clipToBelow ? 'Recortada pela camada de baixo (clipping) — clique para soltar (Ctrl+Alt+G)' : 'Recortar pela camada de baixo (clipping mask, Ctrl+Alt+G): só aparece onde a de baixo é opaca',
+        () => window.edToggleClipToBelow(i), !!l.clipToBelow).disabled = !l.clipToBelow && !canClip;
+    }
     mk('↑', 'Subir camada (ou arraste a camada na lista)', () => moveLayer(i, 1));
     mk('↓', 'Descer camada (ou arraste a camada na lista)', () => moveLayer(i, -1));
     mk('✕', 'Excluir camada', () => deleteLayer(i)).classList.add('ed-act-del');
@@ -3777,6 +10880,11 @@
     if (l.kind === 'bleed-marks') return 'marks';
     if (l.isGroup) return 'group';
     if (l.isGuide3D) return 'guide3d';
+    if (isBalloonLayer(l)) return 'balloon';
+    if (isToneLayer(l)) return 'tone';
+    if (isVectorLayer(l)) return 'vector';
+    if (isLinkedLayer(l)) return 'linked';
+    if (isAdjustmentLayer(l)) return 'adjustment';
     if (l.textData) return 'text';
     if (l.isRef) return 'ref';
     return 'raster';
@@ -3855,6 +10963,40 @@
       ];
     }
     const items = [];
+    if (c.kind === 'vector') {
+      items.push(item('vector-edit', '✒', 'Editar pontos vetoriais…'));
+      items.push(item('vector-rasterize', '🖼', 'Rasterizar camada vetorial'));
+    }
+    if (c.kind === 'adjustment') {
+      items.push(item('edit-adjustment', '◐', 'Editar ajuste…'));
+    }
+    if (c.kind === 'balloon') {
+      items.push(item('balloon-edit', '💬', 'Editar balão (texto/forma)…'));
+      items.push(item('balloon-drag', '💬', 'Arrastar balão/rabinho no palco'));
+      items.push(item('comic-rasterize', '🖼', 'Rasterizar balão'));
+    }
+    if (c.kind === 'tone') {
+      items.push(item('tone-edit', '▒', 'Editar retícula…'));
+      items.push(item('comic-rasterize', '🖼', 'Rasterizar retícula'));
+    }
+    if (c.kind === 'linked') {
+      items.push(item('linked-panel', '🧩', 'Painel da vinculada (arrastar no palco)'));
+      items.push(item('linked-update', '↻', 'Atualizar da fonte agora'));
+      items.push(item('linked-edit-source', '✏', 'Editar a fonte…'));
+      items.push(item('linked-relink', '⛓', 'Trocar fonte…'));
+      items.push(item('linked-placement', '🧩', 'Posição/tamanho/rotação…'));
+      items.push(item('linked-unlink', '🖼', 'Desvincular (vira raster)'));
+    }
+    items.push(item('linked-new', '🧩', 'Nova camada vinculada acima…',
+      c.kind === 'marks'));
+    if (c.hasPanel) {
+      items.push(item('panel-edit', '▭', 'Editar vértices do quadro…'));
+      items.push(item('panel-split-down', '▭', 'Cortar quadro em diagonal ↘', c.kind !== 'group',
+        c.kind !== 'group' ? 'Corte diagonal vale para quadro-pasta.' : ''));
+      items.push(item('panel-split-up', '▭', 'Cortar quadro em diagonal ↗', c.kind !== 'group',
+        c.kind !== 'group' ? 'Corte diagonal vale para quadro-pasta.' : ''));
+      items.push(item('panel-frame', '▭', 'Moldura do quadro…'));
+    }
     if (c.kind === 'text') {
       items.push(item('edit-text', '🅣', 'Editar texto'));
       items.push(item('rasterize-text', '🖼', 'Converter texto em imagem'));
@@ -3870,12 +11012,37 @@
     items.push(item('toggle-visible', c.visible ? '🚫' : '👁', c.visible ? 'Ocultar camada' : 'Mostrar camada'));
     items.push({ sep: true }, ...order, { sep: true });
     items.push(item('duplicate', '⧉', c.kind === 'group' ? 'Duplicar pasta (com filhas)' : 'Duplicar camada'));
+    items.push(item('adjust-add', '◐', 'Nova camada de ajuste acima…'));
+    items.push(item('vector-add', '✒', 'Nova camada vetorial acima'));
+    items.push(item('panel-add', '▭', 'Novo quadro de quadrinhos acima'));
+    items.push(item('balloon-add', '💬', 'Novo balão de fala acima'));
+    items.push(item('tone-add', '▒', 'Nova retícula (screentone) acima'));
     if (c.kind !== 'group') {
       items.push(item('merge-down', '⤓', 'Mesclar com a de baixo', !c.canMergeDown, c.mergeDownHint || ''));
       items.push(item('merge-visible', '👁', 'Mesclar visíveis', (c.visibleCount || 0) < 2,
         (c.visibleCount || 0) < 2 ? 'Precisa de 2+ camadas visíveis.' : ''));
       items.push(item('merge-linked', '🔗', 'Mesclar vinculadas', (c.linkedCount || 0) < 2,
         (c.linkedCount || 0) < 2 ? 'Precisa de 2+ camadas vinculadas.' : ''));
+      if (c.canMask) {
+        items.push({ sep: true });
+        if (!c.hasMask) {
+          items.push(item('mask-add-white', '🎭', 'Adicionar máscara (branca)'));
+          items.push(item('mask-add-black', '🎭', 'Adicionar máscara (preta)'));
+          items.push(item('mask-add-selection', '🎭', 'Máscara da seleção', !c.hasSelection,
+            !c.hasSelection ? 'Faça uma seleção primeiro.' : ''));
+          items.push(item('mask-add-selection-inverted', '🎭', 'Máscara da seleção invertida', !c.hasSelection,
+            !c.hasSelection ? 'Faça uma seleção primeiro.' : ''));
+        } else {
+          items.push(item('mask-edit-toggle', '🎭', c.editingMask ? 'Voltar a editar a camada' : 'Editar máscara'));
+          items.push(item('mask-view-toggle', '👁', c.viewingMask ? 'Parar de ver a máscara' : 'Ver máscara no palco (Alt+clique)'));
+          items.push(item('mask-toggle-enabled', '🎭', c.maskEnabled ? 'Desativar máscara' : 'Ativar máscara'));
+          items.push(item('mask-invert', '◐', 'Inverter máscara'));
+          items.push(item('mask-apply', '✓', 'Aplicar máscara (queima no alfa)'));
+          items.push(item('mask-discard', '🗑', 'Descartar máscara'));
+        }
+        items.push(item('clip-toggle', '↳', c.clipToBelow ? 'Soltar recorte da camada de baixo' : 'Recortar pela camada de baixo (clipping)',
+          !c.clipToBelow && !c.canClip, !c.clipToBelow && !c.canClip ? (c.clipHint || '') : 'Ctrl+Alt+G'));
+      }
       items.push({ sep: true });
       items.push(item('new-group', '📁', 'Nova pasta a partir desta camada'));
       items.push(item('toggle-nest', c.groupId ? '↖' : '↳', c.groupId ? 'Desaninhar da pasta' : 'Aninhar na pasta acima',
@@ -3901,6 +11068,11 @@
     if (!below) mergeDownHint = 'Não há camada abaixo.';
     else if (below.isGroup) { canMergeDown = false; mergeDownHint = 'Abaixo é uma pasta.'; }
     else if (l.textData || below.textData) { canMergeDown = false; mergeDownHint = 'Texto editável: converta em imagem antes de mesclar.'; }
+    else if (isComicLayer(l) || isComicLayer(below)) { /* mescla rasterizando com aviso, como vetor */ }
+    else if (isAdjustmentLayer(l) || isAdjustmentLayer(below)) {
+      canMergeDown = false;
+      mergeDownHint = 'Ajuste não mescla para baixo; use Mesclar visíveis.';
+    }
     else if (l.isRef || below.isRef || l.isGuide3D || below.isGuide3D || below.kind === 'bleed-marks') {
       canMergeDown = false; mergeDownHint = 'Referência/guia não mescla.';
     }
@@ -3911,9 +11083,20 @@
       collapsed: !!l.collapsed,
       hasGroupAbove: state.layers.slice(idx + 1).some(x => x.isGroup),
       canMergeDown, mergeDownHint,
+      canMask: layerCanMask(l), hasMask: !!l.mask,
+      maskEnabled: !l.mask || l.mask.enabled !== false,
+      editingMask: idx === state.activeLayer && editingMask(l),
+      viewingMask: state.maskViewLayerId === l.id,
+      hasSelection: hasSelection(),
+      clipToBelow: !!l.clipToBelow,
+      canClip: !!below && !below.isGroup && !below.isGuide3D && below.kind !== 'bleed-marks' && !isAdjustmentLayer(below),
+      clipHint: !below ? 'Não há camada abaixo.'
+        : isAdjustmentLayer(below) ? 'Abaixo é um ajuste (sem alfa para recortar).'
+        : 'Abaixo não é uma camada de desenho.',
       visibleCount: state.layers.filter(x => !x.isGroup && resolveLayerProps(x).visible && !resolveLayerProps(x).isRef).length,
       linkedCount: state.layers.filter(x => !x.isGroup && x.linked).length,
       childCount: l.isGroup ? state.layers.filter(x => x.groupId === l.id).length : 0,
+      hasPanel: !!panelOwnerLayer(l),
     };
   }
   function moveLayerUnit(idx, delta) {
@@ -3942,9 +11125,23 @@
     if (src.exportable) copy.exportable = true;
     if (src.guide3d) copy.guide3d = JSON.parse(JSON.stringify(src.guide3d));
     if (src.panelPoly) { copy.panelPoly = src.panelPoly.map(p => [p[0], p[1]]); copy.panelOverflow = !!src.panelOverflow; copy.panelHiddenFrame = !!src.panelHiddenFrame; }
+    if (src.panelFrame) copy.panelFrame = JSON.parse(JSON.stringify(src.panelFrame));
+    if (isBalloonLayer(src)) { copy.kind = 'balloon'; copy.balloon = JSON.parse(JSON.stringify(src.balloon)); copy._comicVer = src._comicVer || 0; copy._comicCacheVer = copy._comicVer; copy._balloonOverflow = !!src._balloonOverflow; }
+    if (isToneLayer(src)) { copy.kind = 'tone'; copy.tone = JSON.parse(JSON.stringify(src.tone)); copy._comicVer = src._comicVer || 0; copy._comicCacheVer = copy._comicVer; }
+    if (isLinkedLayer(src)) { copy.kind = 'linked'; copy.linkSource = JSON.parse(JSON.stringify(src.linkSource)); copy._linkVer = src._linkVer || 0; copy._linkCacheVer = copy._linkVer; copy._linkStatus = src._linkStatus || ''; copy._linkError = src._linkError || ''; }
     if (src.textData) { copy.textData = JSON.parse(JSON.stringify(src.textData)); if (src.textBox) copy.textBox = { ...src.textBox }; }
     if (src.psdText) copy.psdText = JSON.parse(JSON.stringify(src.psdText));
     if (src.btmask) copy.btmask = JSON.parse(JSON.stringify(src.btmask));
+    if (src.kind) copy.kind = src.kind;
+    if (src.adjustment) copy.adjustment = JSON.parse(JSON.stringify(src.adjustment));
+    if (isVectorLayer(src)) {
+      copy.kind = 'vector';
+      copy.vector = JSON.parse(JSON.stringify(src.vector));
+      copy._vecVer = src._vecVer || 0;
+      copy._vecCacheVer = copy._vecVer;
+    }
+    cloneMaskInto(src, copy);
+    ensureVectorRaster(src); ensureComicRaster(src); ensureLinkedRaster(src);
     copy.ctx.drawImage(src.canvas, 0, 0);
     return copy;
   }
@@ -3969,7 +11166,2479 @@
     }
     state._thumbDirty = true;
     renderLayersList(); renderAll();
+    actRecord('duplicate_layer', {}); // ações/macros (4.2)
   }
+
+  // ---- UI da camada vetorial (Fase 2.2) ----
+  // Criar/editar pelo menu de contexto e pelas ações da camada
+  // (sem botão novo na toolbar/ribbon). Desenhar: pincel/lápis na
+  // camada vetorial capturam o traço; borracha apaga trecho.
+  // Editar pontos: ferramenta interna 'vector' (menu/duplo clique)
+  // com painel sob demanda (ed-vector-bar) — clicar seleciona o
+  // ponto/traço, arrastar move o ponto, painel ajusta largura do
+  // ponto/traço, apaga ponto/traço e alterna a suavização Bézier.
+  window.edAddVectorLayer = function (idx) {
+    const at = idx != null ? idx : state.activeLayer;
+    pushUndo();
+    const count = state.layers.filter(l => isVectorLayer(l)).length + 1;
+    const l = createLayer('Vetor ' + count, state.w, state.h);
+    l.kind = 'vector';
+    l.vector = { version: 1, strokes: [] };
+    l._vecVer = 0;
+    l._vecCacheVer = 0;
+    state.layers.splice(Math.min(at + 1, state.layers.length), 0, l);
+    state.activeLayer = state.layers.indexOf(l);
+    state.editTarget = 'layer';
+    state.maskViewLayerId = null;
+    state.vecSel = null;
+    state._thumbDirty = true;
+    renderLayersList();
+    renderAll();
+    if (window.setStatus) setStatus('✒ Camada vetorial "' + l.name +
+      '" criada: desenhe com pincel/lápis (pressão e estabilizador valem), ' +
+      'borracha apaga só o trecho, e o menu de contexto da camada abre ' +
+      '"Editar pontos" para mover nós e ajustar largura depois.');
+  };
+  window.edRasterizeVectorLayer = function (idx) {
+    const i = idx != null ? idx : state.activeLayer;
+    const l = state.layers[i];
+    if (!isVectorLayer(l)) return;
+    ensureVectorRaster(l);
+    pushUndo();
+    delete l.kind;
+    delete l.vector;
+    l._vecCacheVer = -1;
+    if (state.tool === 'vector') window.edSetTool('pencil');
+    state.vecSel = null;
+    state._thumbDirty = true;
+    renderLayersList();
+    renderAll();
+    if (window.setStatus) setStatus('🖼 "' + l.name +
+      '" rasterizada: os traços viraram pixels (Ctrl+Z desfaz).');
+  };
+  function vecSelection() {
+    const l = curLayer();
+    if (!isVectorLayer(l) || !state.vecSel ||
+        state.vecSel.layerId !== l.id) return null;
+    const stroke = l.vector.strokes[state.vecSel.strokeIdx];
+    if (!stroke) return null;
+    return { layer: l, stroke, strokeIdx: state.vecSel.strokeIdx,
+             pointIdx: Math.min(state.vecSel.pointIdx, stroke.points.length - 1) };
+  }
+  function syncVectorPanel() {
+    const bar = $('ed-vector-bar');
+    if (!bar) return;
+    const on = state.tool === 'vector' && isVectorLayer(curLayer());
+    bar.style.display = on ? 'flex' : 'none';
+    if (!on) return;
+    const info = $('ed-vector-info');
+    const sel = vecSelection();
+    const l = curLayer();
+    if (info) {
+      info.textContent = sel
+        ? '✒ Traço ' + (sel.strokeIdx + 1) + '/' + l.vector.strokes.length +
+          ' · ponto ' + (sel.pointIdx + 1) + '/' + sel.stroke.points.length +
+          ' · largura ' + sel.stroke.points[sel.pointIdx][2] + 'px' +
+          (sel.stroke.smooth ? ' · Bézier' : ' · reta')
+        : '✒ Clique num ponto/traço para selecionar; arraste o ponto para mover';
+    }
+    const smoothBtn = $('ed-vector-smooth');
+    if (smoothBtn) {
+      smoothBtn.textContent = sel && !sel.stroke.smooth ? '〰 Suavizar: desligado' : '〰 Suavizar: Bézier';
+      smoothBtn.disabled = !sel;
+    }
+    bar.querySelectorAll('[data-vec-needs-sel]').forEach(b => {
+      b.disabled = !sel;
+    });
+  }
+  window.edEditVectorPoints = function (idx) {
+    const i = idx != null ? idx : state.activeLayer;
+    const l = state.layers[i];
+    if (!isVectorLayer(l)) return;
+    closeLayerContextMenu(false);
+    state.activeLayer = i;
+    state.editTarget = 'layer';
+    state.maskViewLayerId = null;
+    if (!state.vecSel || state.vecSel.layerId !== l.id) state.vecSel = null;
+    window.edSetTool('vector');
+    renderLayersList();
+    renderAll();
+    if (window.setStatus) setStatus('✒ Editando pontos de "' + l.name +
+      '": clique seleciona ponto/traço, arraste move o ponto, painel ' +
+      'ajusta largura/apaga. Esc ou ✏ Desenhar volta ao pincel.');
+  };
+  window.edVectorPanelAction = function (action) {
+    if (action === 'draw') { window.edSetTool('pencil'); renderAll(); return; }
+    if (action === 'close') { window.edSetTool('pencil'); renderAll(); return; }
+    const sel = vecSelection();
+    if (!sel) {
+      if (window.setStatus) setStatus('✒ Selecione um ponto/traço primeiro (clique nele no palco).');
+      return;
+    }
+    const l = sel.layer;
+    const before = vectorStrokeBounds(sel.stroke, 16);
+    pushUndo();
+    let changed = true;
+    if (action === 'point-narrow') {
+      changed = vectorScaleWidths(l.vector.strokes, sel.strokeIdx, sel.pointIdx, 0.85);
+    } else if (action === 'point-wide') {
+      changed = vectorScaleWidths(l.vector.strokes, sel.strokeIdx, sel.pointIdx, 1.18);
+    } else if (action === 'stroke-narrow') {
+      changed = vectorScaleWidths(l.vector.strokes, sel.strokeIdx, null, 0.85);
+    } else if (action === 'stroke-wide') {
+      changed = vectorScaleWidths(l.vector.strokes, sel.strokeIdx, null, 1.18);
+    } else if (action === 'delete-point') {
+      l.vector.strokes = vectorDeletePoint(l.vector.strokes, sel.strokeIdx, sel.pointIdx);
+      if (!l.vector.strokes.length) state.vecSel = null;
+      else {
+        state.vecSel.strokeIdx = Math.min(sel.strokeIdx, l.vector.strokes.length - 1);
+        state.vecSel.pointIdx = Math.min(sel.pointIdx,
+          l.vector.strokes[state.vecSel.strokeIdx].points.length - 1);
+      }
+    } else if (action === 'delete-stroke') {
+      l.vector.strokes.splice(sel.strokeIdx, 1);
+      if (!l.vector.strokes.length) state.vecSel = null;
+      else {
+        state.vecSel.strokeIdx = Math.min(sel.strokeIdx, l.vector.strokes.length - 1);
+        state.vecSel.pointIdx = 0;
+      }
+    } else if (action === 'smooth') {
+      sel.stroke.smooth = !sel.stroke.smooth;
+    } else {
+      changed = false;
+    }
+    if (!changed) {
+      state.undoStack.pop();
+      if (window.setStatus) setStatus('✒ Nada mudou (largura já no limite).');
+      return;
+    }
+    const after = vectorBounds(l.vector.strokes, 16);
+    const dirty = before && after
+      ? { x0: Math.min(before.x0, after.x0), y0: Math.min(before.y0, after.y0),
+          x1: Math.max(before.x1, after.x1), y1: Math.max(before.y1, after.y1) }
+      : null;
+    touchVector(l, dirty);
+    renderVectorLayer(l, false);
+    renderLayersList();
+    renderAll();
+  };
+
+
+  // ---- UI de quadrinhos (Fase 3.1): criar/editar pelo menu de
+  // contexto e pelas ações da camada; painéis sob demanda no palco
+  // (ed-panel-bar/ed-balloon-bar), sem toolbar/ribbon nova e sem
+  // tocar nos menus sanduíche. Ferramentas internas 'panel' e
+  // 'balloon' só existem enquanto o painel está aberto (Esc volta).
+  function comicStatus(msg) { if (window.setStatus) setStatus(msg); }
+  function panelOwnerLayer(l) {
+    if (!l) return null;
+    if (l.panelPoly) return l;
+    const grp = findGroup(l.groupId);
+    return grp && grp.panelPoly ? grp : null;
+  }
+  window.edAddPanel = function (idx) {
+    const at = idx != null ? idx : state.activeLayer;
+    pushUndo();
+    const n = state.layers.filter(x => x.isGroup && x.panelPoly).length + 1;
+    const m = Math.max(4, Math.round(Math.min(state.w, state.h) * 0.06));
+    const grp = createLayer('Quadro ' + n, state.w, state.h);
+    grp.isGroup = true; grp.collapsed = false;
+    grp.panelPoly = [[m, m], [state.w - m, m], [state.w - m, state.h - m], [m, state.h - m]];
+    grp.panelFrame = { version: 1, width: Math.max(1, Math.round(Math.min(state.w, state.h) / 220)), color: '#000000' };
+    const child = createLayer('Arte do quadro ' + n, state.w, state.h);
+    child.groupId = grp.id;
+    const insertAt = Math.min(at + 1, state.layers.length);
+    state.layers.splice(insertAt, 0, child, grp);
+    state.activeLayer = insertAt + 1;
+    state.editTarget = 'layer'; state.maskViewLayerId = null;
+    state._thumbDirty = true;
+    renderLayersList(); renderAll();
+    window.edEditPanel(state.activeLayer);
+    comicStatus('▭ Quadro "' + grp.name + '" criado (pasta com máscara poligonal): desenhe nas camadas dentro dele — o que sair do polígono fica recortado. Arraste os vértices no palco, duplo clique numa aresta insere vértice, Alt+clique remove, e o painel corta em diagonal.');
+  };
+  window.edEditPanel = function (idx) {
+    const i = idx != null ? idx : state.activeLayer;
+    const owner = panelOwnerLayer(state.layers[i]);
+    if (!owner) { comicStatus('▭ Esta camada não é um quadro nem está dentro de um — crie com "▭+ Quadro" nas ações da camada.'); return; }
+    closeLayerContextMenu(false);
+    state.activeLayer = state.layers.indexOf(owner);
+    state.editTarget = 'layer'; state.maskViewLayerId = null;
+    window.edSetTool('panel');
+    renderLayersList(); renderAll();
+    comicStatus('▭ Editando "' + owner.name + '": arraste vértices (diagonal = arrastar canto), arraste dentro para mover o quadro, duplo clique na aresta insere vértice, Alt+clique num vértice remove. Esc volta ao pincel.');
+  };
+  window.edPanelAction = function (action) {
+    const owner = panelOwnerLayer(curLayer());
+    if (action === 'close' || action === 'draw') { window.edSetTool('pencil'); renderAll(); return; }
+    if (!owner) { comicStatus('▭ Selecione um quadro primeiro.'); return; }
+    if (action === 'frame') { openComicDialog('panel', owner); return; }
+    if (action === 'split-down' || action === 'split-up') {
+      window.edSplitPanelDiagonal(state.layers.indexOf(owner),
+        action === 'split-down' ? 'down' : 'up');
+      return;
+    }
+    if (action === 'overflow' || action === 'hidden') {
+      pushUndo();
+      if (action === 'overflow') owner.panelOverflow = !owner.panelOverflow;
+      else owner.panelHiddenFrame = !owner.panelHiddenFrame;
+      state._thumbDirty = true;
+      renderLayersList(); renderAll();
+      return;
+    }
+    if (action === 'rect') {
+      const pts = normalizePanelPoly(owner.panelPoly);
+      if (!pts) return;
+      pushUndo();
+      const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+      owner.panelPoly = [[Math.min(...xs), Math.min(...ys)],
+        [Math.max(...xs), Math.min(...ys)], [Math.max(...xs), Math.max(...ys)],
+        [Math.min(...xs), Math.max(...ys)]];
+      state._thumbDirty = true;
+      renderLayersList(); renderAll();
+    }
+  };
+  // Corte diagonal: o quadro vira dois, cada um com cópia das filhas
+  // recortada pelo seu polígono complementar (a arte não se perde;
+  // editar um lado depois não mexe no outro — declarado no status).
+  window.edSplitPanelDiagonal = function (idx, dir) {
+    const owner = panelOwnerLayer(state.layers[idx != null ? idx : state.activeLayer]);
+    if (!owner || !owner.isGroup) {
+      comicStatus('▭ Cortar em diagonal vale para quadro-pasta (crie com ▭+ Quadro ou promova a camada com +Sub).');
+      return false;
+    }
+    const gutter = Math.max(2, Math.round(Math.min(state.w, state.h) * 0.012));
+    const split = panelSplitDiagonal(owner.panelPoly, dir || 'down', gutter);
+    if (!split) { comicStatus('▭ Quadro pequeno demais para cortar em diagonal.'); return false; }
+    pushUndo();
+    const children = state.layers.filter(x => x.groupId === owner.id && !x.isGroup);
+    const mkSide = (poly, suffix) => {
+      const grp = cloneLayerDeep(owner, owner.name + suffix);
+      grp.panelPoly = poly;
+      const copies = children.map(ch => {
+        const c = cloneLayerDeep(ch);
+        c.groupId = grp.id;
+        return c;
+      });
+      return { grp, copies };
+    };
+    const a = mkSide(split[0], ' A');
+    const b = mkSide(split[1], ' B');
+    const unit = layerUnitIndices(state.layers.indexOf(owner));
+    const insertAt = Math.min(...unit);
+    state.layers = state.layers.filter((_, j) => !unit.includes(j));
+    state.layers.splice(insertAt, 0, ...a.copies, a.grp, ...b.copies, b.grp);
+    state.activeLayer = state.layers.indexOf(b.grp);
+    state._thumbDirty = true;
+    renderLayersList(); renderAll();
+    comicStatus('▭ "' + owner.name + '" cortado em diagonal: dois quadros com cópia das camadas, cada um recortado pelo seu lado (respiro de ' + gutter + 'px). Editar um lado não altera o outro; Ctrl+Z desfaz o corte inteiro.');
+    return true;
+  };
+  // ---------------- Camada vinculada / objeto inteligente (Fase 4.3): UI ----------------
+  // Entrada sob demanda (ações da camada, menu de contexto, duplo
+  // clique) + barra ao selecionar — nenhum botão permanente novo em
+  // toolbar/ribbon e menus sanduíche intactos. Editor de imagens.
+  let _linkedDialog = null; // {mode:'create'|'relink'|'placement', layer, kind, items, sel}
+  let _linkedDrag = null;
+  let _linkedEditSession = null; // {keep, ls, name} editando fonte externa
+
+  function linkedStatus(msg) {
+    if (window.setStatus) setStatus(msg);
+  }
+  function syncLinkedPanel() {
+    const bar = $('ed-linked-bar');
+    if (!bar) return;
+    const l = curLayer();
+    const on = state.tool === 'linked' && isLinkedLayer(l);
+    bar.style.display = on ? 'flex' : 'none';
+    if (on && $('ed-linked-info')) {
+      const st = l._linkStatus === 'broken'
+        ? '⛓‍💥 FONTE QUEBRADA — ' + (l._linkError || 'não encontrada') +
+          ' · raster de reserva preservado'
+        : l._linkStatus === 'changed'
+          ? '⚠ fonte mudou (atualização automática desligada) — ↻ Atualizar'
+          : l._linkStatus === 'updated'
+            ? '✓ atualizada da fonte'
+            : '✓ em dia com a fonte';
+      $('ed-linked-info').textContent = '🧩 ' + l.name + ' · ' +
+        linkSourceLabel(l.linkSource) + ' · ' + st +
+        (l._linkNote ? ' · ' + l._linkNote : '');
+      $('ed-linked-info').title = linkSourceLabel(l.linkSource) +
+        (l._linkError ? ' — ' + l._linkError : '');
+    }
+  }
+  function drawLinkedHandles(ctx, ox, oy) {
+    if (state.tool !== 'linked' || !isLinkedLayer(curLayer())) return;
+    const l = curLayer();
+    const ls = l.linkSource;
+    const z = state.zoom;
+    ctx.save();
+    ctx.translate(ox + (ls.x + ls.w / 2) * z, oy + (ls.y + ls.h / 2) * z);
+    ctx.rotate(((ls.rotation || 0) * Math.PI) / 180);
+    ctx.strokeStyle = l._linkStatus === 'broken' ? '#f87171'
+      : l._linkStatus === 'changed' ? '#fbbf24' : '#38bdf8';
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([5, 4]);
+    ctx.strokeRect((-ls.w / 2) * z, (-ls.h / 2) * z, ls.w * z, ls.h * z);
+    ctx.setLineDash([]);
+    ctx.fillStyle = '#ffffff';
+    ctx.strokeStyle = '#0f172a';
+    ctx.beginPath();
+    ctx.arc((ls.w / 2) * z, (ls.h / 2) * z, 6, 0, Math.PI * 2);
+    ctx.fill(); ctx.stroke();
+    ctx.restore();
+  }
+  window.edEditLinked = function (idx) {
+    const i = idx != null ? idx : state.activeLayer;
+    const l = state.layers[i];
+    if (!isLinkedLayer(l)) return;
+    closeLayerContextMenu(false);
+    state.activeLayer = i;
+    state.editTarget = 'layer'; state.maskViewLayerId = null;
+    window.edSetTool('linked');
+    renderLayersList(); renderAll();
+    linkedStatus('🧩 "' + l.name + '" vinculada a ' +
+      linkSourceLabel(l.linkSource) +
+      ': arraste o objeto, canto redimensiona; máscara 🎭/recorte ↳ valem; ✏ Editar fonte abre a origem; Desvincular vira raster. Esc volta ao pincel.');
+    scheduleLinkedCheck(60);
+  };
+  window.edAddLinked = function (idx) {
+    openLinkedDialog('create', null, idx != null ? idx : state.activeLayer);
+  };
+  window.edRelinkLinked = function (idx) {
+    const l = state.layers[idx != null ? idx : state.activeLayer];
+    if (isLinkedLayer(l)) openLinkedDialog('relink', l);
+  };
+  window.edLinkedPlacement = function (idx) {
+    const l = state.layers[idx != null ? idx : state.activeLayer];
+    if (isLinkedLayer(l)) openLinkedDialog('placement', l);
+  };
+  window.edUnlinkLayer = function (idx) {
+    const i = idx != null ? idx : state.activeLayer;
+    const l = state.layers[i];
+    if (!isLinkedLayer(l)) return;
+    ensureLinkedRaster(l); // pixels atuais (fallback se quebrada)
+    pushUndo();
+    const label = linkSourceLabel(l.linkSource);
+    delete l.kind;
+    delete l.linkSource;
+    l._linkStatus = ''; l._linkError = ''; l._linkNote = '';
+    if (state.tool === 'linked') window.edSetTool('pencil');
+    state._thumbDirty = true;
+    renderLayersList(); renderAll();
+    linkedStatus('🖼 "' + l.name + '" desvinculada de ' + label +
+      ': virou raster com os pixels atuais e para de acompanhar a fonte (Ctrl+Z desfaz).');
+  };
+  window.edUpdateLinked = async function (idx) {
+    const l = state.layers[idx != null ? idx : state.activeLayer];
+    if (!isLinkedLayer(l)) return;
+    linkedStatus('🧩 Verificando a fonte de "' + l.name + '" (' +
+      linkSourceLabel(l.linkSource) + ')…');
+    const st = await refreshLinkedLayer(l, { force: true });
+    renderLayersList(); renderAll(); syncLinkedPanel();
+    if (st === 'broken') {
+      linkedStatus('⛓‍💥 Fonte de "' + l.name + '" quebrada: ' +
+        linkSourceLabel(l.linkSource) + ' — ' + (l._linkError || '') +
+        ' O raster de reserva continua na página; troque a fonte ou desvincule.');
+    } else if (st === 'updated') {
+      linkedStatus('🧩 "' + l.name + '" atualizada da fonte (' +
+        linkSourceLabel(l.linkSource) + ').' +
+        (l._linkNote ? ' ' + l._linkNote : ''));
+    } else {
+      linkedStatus('🧩 "' + l.name + '" já estava em dia com a fonte (' +
+        linkSourceLabel(l.linkSource) + ').');
+    }
+  };
+  window.edLinkedAction = function (action) {
+    const l = curLayer();
+    if (action === 'close' || action === 'draw') {
+      window.edSetTool('pencil'); renderAll(); return;
+    }
+    if (!isLinkedLayer(l)) { linkedStatus('🧩 Selecione uma camada vinculada primeiro.'); return; }
+    if (action === 'update') { window.edUpdateLinked(); return; }
+    if (action === 'edit-source') { window.edEditLinkedSource(); return; }
+    if (action === 'relink') { openLinkedDialog('relink', l); return; }
+    if (action === 'placement') { openLinkedDialog('placement', l); return; }
+    if (action === 'unlink') { window.edUnlinkLayer(); return; }
+    if (action === 'flip-h') { window.edFlip('h'); syncLinkedPanel(); return; }
+  };
+
+  // ---- Diálogo criar/trocar fonte/posição ----
+  function linkedDialogStatus(msg) {
+    if ($('ed-linked-status')) $('ed-linked-status').textContent = msg || '';
+  }
+  function openLinkedDialog(mode, layer, insertAt) {
+    closeLayerContextMenu(false);
+    if (state.joined) {
+      linkedStatus('⧉🧩 Na Junta não dá para vincular (o vínculo é por página) — saia da Junta e trabalhe por página.');
+      return;
+    }
+    _linkedDialog = {
+      mode, layer: layer || null, insertAt,
+      kind: layer && isLinkedLayer(layer) ? layer.linkSource.sourceType : 'gallery',
+      items: [], sel: null, pages: [],
+    };
+    const modal = $('ed-linked-modal');
+    if (!modal) return;
+    $('ed-linked-title').textContent = mode === 'create'
+      ? '🧩 Nova camada vinculada (objeto inteligente)'
+      : mode === 'relink'
+        ? '🧩 Trocar fonte de "' + layer.name + '"'
+        : '🧩 Posição de "' + layer.name + '"';
+    $('ed-linked-confirm').textContent = mode === 'create'
+      ? '🧩 Vincular'
+      : mode === 'relink' ? '🧩 Trocar fonte' : 'Aplicar posição';
+    $('ed-linked-src-wrap').style.display = mode === 'placement' ? 'none' : '';
+    const place = $('ed-linked-place-wrap');
+    if (place) place.open = mode === 'placement';
+    const ls = layer && isLinkedLayer(layer) ? layer.linkSource : null;
+    fillLinkedPlacementFields(ls || linkedFitPlacement(0, 0, state.w, state.h));
+    if ($('ed-linked-auto')) {
+      $('ed-linked-auto').checked = ls ? ls.autoUpdate !== false : true;
+    }
+    if ($('ed-linked-search')) $('ed-linked-search').value = '';
+    linkedDialogStatus(ls && layer._linkStatus === 'broken'
+      ? '⛓‍💥 Fonte atual quebrada: ' + linkSourceLabel(ls) + ' — ' +
+        (layer._linkError || '') + ' Escolha outra fonte ou feche e desvincule.'
+      : '');
+    modal.style.display = 'flex';
+    if (mode !== 'placement') window.edLinkedPickKind(_linkedDialog.kind);
+    const focusEl = mode === 'placement' ? $('ed-linked-x') : $('ed-linked-search');
+    if (focusEl) setTimeout(() => focusEl.focus(), 30);
+  }
+  function fillLinkedPlacementFields(ls) {
+    const set = (id, v) => { if ($(id)) $(id).value = Math.round(v); };
+    set('ed-linked-x', ls.x || 0);
+    set('ed-linked-y', ls.y || 0);
+    set('ed-linked-w', ls.w || 1);
+    set('ed-linked-h', ls.h || 1);
+    set('ed-linked-rot', ls.rotation || 0);
+    if ($('ed-linked-flipx')) $('ed-linked-flipx').checked = !!ls.flipX;
+    if ($('ed-linked-flipy')) $('ed-linked-flipy').checked = !!ls.flipY;
+  }
+  function readLinkedPlacementFields(base) {
+    const num = (id, fb) => {
+      const v = parseFloat($(id) && $(id).value);
+      return Number.isFinite(v) ? v : fb;
+    };
+    return normalizeLinkSource(Object.assign({}, base, {
+      x: num('ed-linked-x', base.x), y: num('ed-linked-y', base.y),
+      w: Math.max(1, num('ed-linked-w', base.w)),
+      h: Math.max(1, num('ed-linked-h', base.h)),
+      rotation: num('ed-linked-rot', base.rotation || 0),
+      flipX: !!($('ed-linked-flipx') && $('ed-linked-flipx').checked),
+      flipY: !!($('ed-linked-flipy') && $('ed-linked-flipy').checked),
+      autoUpdate: !!($('ed-linked-auto') && $('ed-linked-auto').checked),
+    }));
+  }
+  window.edCloseLinkedDialog = function () {
+    const modal = $('ed-linked-modal');
+    if (modal) modal.style.display = 'none';
+    _linkedDialog = null;
+  };
+  window.edLinkedFit = function () {
+    if (!_linkedDialog) return;
+    const base = _linkedDialog.sel && _linkedDialog.sel._srcW
+      ? linkedFitPlacement(_linkedDialog.sel._srcW,
+          _linkedDialog.sel._srcH, state.w, state.h)
+      : _linkedDialog.layer && isLinkedLayer(_linkedDialog.layer)
+        ? linkedFitPlacement(_linkedDialog.layer.linkSource.srcW,
+            _linkedDialog.layer.linkSource.srcH, state.w, state.h)
+        : null;
+    if (base) fillLinkedPlacementFields(base);
+    else linkedDialogStatus('Escolha uma fonte primeiro para encaixar pelo aspecto dela.');
+  };
+  window.edLinkedNatural = function () {
+    if (!_linkedDialog) return;
+    const sw = (_linkedDialog.sel && _linkedDialog.sel._srcW) ||
+      (_linkedDialog.layer && isLinkedLayer(_linkedDialog.layer)
+        ? _linkedDialog.layer.linkSource.srcW : 0);
+    const sh = (_linkedDialog.sel && _linkedDialog.sel._srcH) ||
+      (_linkedDialog.layer && isLinkedLayer(_linkedDialog.layer)
+        ? _linkedDialog.layer.linkSource.srcH : 0);
+    if (!sw || !sh) {
+      linkedDialogStatus('Escolha uma fonte primeiro para usar o tamanho natural dela.');
+      return;
+    }
+    fillLinkedPlacementFields({
+      x: Math.round((state.w - sw) / 2), y: Math.round((state.h - sh) / 2),
+      w: sw, h: sh, rotation: 0, flipX: false, flipY: false,
+    });
+  };
+  window.edLinkedPickKind = async function (kind) {
+    if (!_linkedDialog) return;
+    _linkedDialog.kind = kind;
+    _linkedDialog.sel = null;
+    _linkedDialog.pages = [];
+    ['gallery', 'project', 'page'].forEach(k => {
+      const b = $('ed-linked-tab-' + k);
+      if (b) b.classList.toggle('key-save', k === kind);
+    });
+    if ($('ed-linked-page-wrap')) $('ed-linked-page-wrap').hidden = true;
+    linkedDialogStatus('Carregando fontes…');
+    let items = [];
+    try {
+      if (kind === 'gallery') {
+        const r = await fetch('/api/images?limit=500');
+        const data = r.ok ? await r.json() : null;
+        const list = (data && (data.images || data.items)) || [];
+        items = list.map(it => {
+          const file = it.file_name || it.file || it.name || '';
+          return {
+            sourceType: 'gallery', ref: file, name: file,
+            label: file + (it.has_btpic ? ' · projeto .btpic anexo' : ''),
+            _srcW: it.width || it.w || 0, _srcH: it.height || it.h || 0,
+          };
+        }).filter(it => it.ref);
+      } else if (kind === 'project') {
+        const r = await fetch('/api/project/gallery-images');
+        const data = r.ok ? await r.json() : null;
+        const list = (data && (data.images || data.items)) || [];
+        items = list.filter(it => it.path).map(it => ({
+          sourceType: 'project', ref: it.path,
+          name: it.name || it.path,
+          label: [it.universe_name, it.work_title, it.folder,
+            it.name || it.path].filter(Boolean).join(' / ') +
+            ' — ' + it.path,
+          _srcW: it.width || it.w || 0, _srcH: it.height || it.h || 0,
+        }));
+      } else {
+        stashActivePage();
+        items = (state.pages || [])
+          .map((entry, i) => ({ entry, i }))
+          .filter(({ i }) => i !== state.activePage)
+          .map(({ entry, i }) => {
+            const dims = pageDims(entry, false) || {};
+            const title = (entry.meta && entry.meta.title) || '';
+            return {
+              sourceType: 'page',
+              ref: String((entry.meta && entry.meta.id) || ''),
+              name: title || ('Página ' + (i + 1)),
+              pageId: String((entry.meta && entry.meta.id) || ''),
+              pageTitle: title,
+              pageIndex: i,
+              label: 'Página ' + (i + 1) + ': ' +
+                (title || '(sem título)') + ' · ' +
+                (dims.w || '?') + '×' + (dims.h || '?'),
+              _srcW: dims.w || 0, _srcH: dims.h || 0,
+            };
+          })
+          .filter(it => it.ref);
+        if (!items.length) {
+          linkedDialogStatus('Este documento só tem esta página — ' +
+            'crie outra página (faixa de páginas) para vincular uma ' +
+            'página dentro da outra, ou escolha Galeria/projeto.');
+        }
+      }
+    } catch (e) {
+      linkedDialogStatus('Não consegui listar as fontes (' +
+        (e && e.message || e) + '). A camada atual não foi alterada.');
+    }
+    if (!_linkedDialog || _linkedDialog.kind !== kind) return;
+    _linkedDialog.items = items;
+    if (items.length) linkedDialogStatus(items.length +
+      ' fonte(s) — clique numa e confirme (duplo clique confirma).');
+    window.edLinkedRenderList();
+  };
+  window.edLinkedRenderList = function () {
+    if (!_linkedDialog) return;
+    const sel = $('ed-linked-list');
+    if (!sel) return;
+    const q = (($('ed-linked-search') || {}).value || '')
+      .trim().toLowerCase();
+    const shown = _linkedDialog.items
+      .filter(it => !q || it.label.toLowerCase().includes(q))
+      .slice(0, 500); // teto: lista gigante não trava o diálogo
+    sel.innerHTML = '';
+    shown.forEach(it => {
+      const opt = new Option(it.label);
+      opt._linkedItem = it;
+      sel.add(opt);
+    });
+    if (shown.length) {
+      sel.selectedIndex = 0;
+      window.edLinkedListChanged();
+    } else {
+      _linkedDialog.sel = null;
+      if (_linkedDialog.items.length) {
+        linkedDialogStatus('Nada com "' + q + '" nesta lista.');
+      }
+    }
+  };
+  window.edLinkedListChanged = async function () {
+    if (!_linkedDialog) return;
+    const sel = $('ed-linked-list');
+    const opt = sel && sel.options[sel.selectedIndex];
+    const it = opt && opt._linkedItem;
+    _linkedDialog.sel = it || null;
+    if ($('ed-linked-page-wrap')) $('ed-linked-page-wrap').hidden = true;
+    if (!it) return;
+    if (it._srcW && it._srcH && _linkedDialog.mode === 'create') {
+      fillLinkedPlacementFields(
+        linkedFitPlacement(it._srcW, it._srcH, state.w, state.h));
+    }
+    if (it.sourceType === 'page') {
+      linkedDialogStatus('Fonte: ' + it.label +
+        ' — editar aquela página reflete aqui.');
+      return;
+    }
+    // Meta preguiçosa: dimensões + páginas do .btpic (se houver),
+    // sem baixar os pixels até confirmar.
+    linkedDialogStatus('Conferindo ' + it.ref + '…');
+    try {
+      const meta = await fetchLinkedSource(
+        { sourceType: it.sourceType, ref: it.ref, pageId: '' }, true);
+      if (!_linkedDialog || _linkedDialog.sel !== it) return;
+      it._srcW = meta.srcW || it._srcW;
+      it._srcH = meta.srcH || it._srcH;
+      it._stamp = meta.stamp || '';
+      if (_linkedDialog.mode === 'create' && it._srcW && it._srcH) {
+        fillLinkedPlacementFields(
+          linkedFitPlacement(it._srcW, it._srcH, state.w, state.h));
+      }
+      const pages = Array.isArray(meta.pages) ? meta.pages : [];
+      _linkedDialog.pages = pages;
+      if (pages.length > 1 && $('ed-linked-page')) {
+        const ps = $('ed-linked-page');
+        ps.innerHTML = '';
+        pages.forEach((pg, i) => {
+          const o = new Option('Página ' + (i + 1) + ': ' +
+            (pg.title || '(sem título)') + ' · ' + pg.w + '×' + pg.h);
+          o.value = pg.id || String(i);
+          o._page = pg;
+          ps.add(o);
+        });
+        ps.selectedIndex = Math.max(0,
+          pages.findIndex(pg => meta.page && pg.id === meta.page.id));
+        if ($('ed-linked-page-wrap')) $('ed-linked-page-wrap').hidden = false;
+      }
+      linkedDialogStatus('Fonte: ' + it.ref + ' · ' +
+        (it._srcW || '?') + '×' + (it._srcH || '?') +
+        (pages.length > 1 ? ' · escolha a página da fonte acima' : '') +
+        ' — confirme para vincular.');
+    } catch (e) {
+      if (!_linkedDialog || _linkedDialog.sel !== it) return;
+      linkedDialogStatus('⚠ Não consegui ler essa fonte: ' +
+        (e && e.message || e) +
+        ' Você ainda pode confirmar: a camada nasce em estado ' +
+        'quebrado com o caminho guardado, ou escolha outra fonte.');
+    }
+  };
+  window.edLinkedConfirm = async function () {
+    if (!_linkedDialog) return;
+    const dlg = _linkedDialog;
+    if (dlg.mode === 'placement') {
+      const l = dlg.layer;
+      if (!isLinkedLayer(l)) { window.edCloseLinkedDialog(); return; }
+      const next = readLinkedPlacementFields(l.linkSource);
+      if (!next) { linkedDialogStatus('Posição inválida — confira os números.'); return; }
+      pushUndo();
+      l.linkSource = next;
+      touchLinked(l);
+      if (!renderLinkedLayer(l)) {
+        // Sem fonte em cache (quebrada/não baixada): o fallback fica
+        // como está e a posição nova vale na próxima atualização.
+        l._linkCacheVer = l._linkVer || 0;
+        linkedStatus('🧩 Posição guardada; sem a fonte em cache o ' +
+          'raster de reserva fica onde está até a fonte voltar/atualizar.');
+      }
+      window.edCloseLinkedDialog();
+      state._thumbDirty = true;
+      renderLayersList(); renderAll(); syncLinkedPanel();
+      return;
+    }
+    const it = dlg.sel;
+    if (!it) {
+      linkedDialogStatus('Escolha uma fonte na lista primeiro.');
+      return;
+    }
+    let pageId = it.pageId || '';
+    let pageTitle = it.pageTitle || '';
+    let pageIndex = it.pageIndex != null ? it.pageIndex : -1;
+    const ps = $('ed-linked-page');
+    if (ps && !$('ed-linked-page-wrap').hidden &&
+        ps.options[ps.selectedIndex]) {
+      const pg = ps.options[ps.selectedIndex]._page;
+      if (pg) {
+        pageId = pg.id || '';
+        pageTitle = pg.title || '';
+        pageIndex = pg.index != null ? pg.index : pageIndex;
+        it._srcW = pg.w || it._srcW;
+        it._srcH = pg.h || it._srcH;
+      }
+    }
+    const placement = readLinkedPlacementFields({
+      x: 0, y: 0,
+      w: it._srcW || state.w, h: it._srcH || state.h,
+      rotation: 0, flipX: false, flipY: false, autoUpdate: true,
+      sourceType: it.sourceType, ref: it.ref, name: it.name,
+    });
+    if (!placement) { linkedDialogStatus('Posição inválida — confira os números.'); return; }
+    const ls = normalizeLinkSource(Object.assign({}, placement, {
+      version: 1, sourceType: it.sourceType, ref: it.ref,
+      name: it.name || '', pageId, pageTitle, pageIndex,
+      stamp: '', srcW: it._srcW || 0, srcH: it._srcH || 0,
+    }));
+    if (!ls) { linkedDialogStatus('Fonte inválida — escolha outra.'); return; }
+    let l = dlg.layer;
+    pushUndo();
+    if (dlg.mode === 'create' || !l) {
+      const n = state.layers.filter(x => isLinkedLayer(x)).length + 1;
+      l = createLayer('Vinculada ' + n + ' · ' +
+        String(it.name || it.ref).split(/[\\/]/).pop().slice(0, 40),
+        state.w, state.h);
+      const at = dlg.insertAt != null ? dlg.insertAt : state.activeLayer;
+      state.layers.splice(Math.min(at + 1, state.layers.length), 0, l);
+      state.activeLayer = state.layers.indexOf(l);
+    }
+    l.kind = 'linked';
+    l.linkSource = ls;
+    l._linkVer = (l._linkVer || 0) + 1;
+    l._linkCacheVer = 0;
+    l._linkStatus = '';
+    l._linkError = '';
+    state.editTarget = 'layer'; state.maskViewLayerId = null;
+    window.edCloseLinkedDialog();
+    window.edSetTool('linked');
+    state._thumbDirty = true;
+    renderLayersList(); renderAll();
+    linkedStatus('🧩 Vinculando "' + l.name + '" a ' +
+      linkSourceLabel(ls) + '…');
+    const st = await refreshLinkedLayer(l, { force: true });
+    renderLayersList(); renderAll(); syncLinkedPanel();
+    if (st === 'broken') {
+      linkedStatus('⛓‍💥 "' + l.name + '" nasceu vinculada mas a fonte ' +
+        'não abriu: ' + linkSourceLabel(ls) + ' — ' +
+        (l._linkError || '') + ' Caminho guardado; troque a fonte ' +
+        'ou desvincule quando quiser.');
+    } else {
+      linkedStatus('🧩 "' + l.name + '" vinculada a ' +
+        linkSourceLabel(ls) +
+        ': editar a fonte reflete aqui; máscara 🎭 e recorte ↳ valem; ' +
+        'Desvincular vira raster.' +
+        (l._linkNote ? ' ' + l._linkNote : ''));
+    }
+  };
+
+  // ---- Editar a fonte ----
+  function linkedSourceEditableExt(ls) {
+    const m = String(ls.ref || '').toLowerCase()
+      .match(/\.([a-z0-9]+)$/);
+    return m ? m[1] : '';
+  }
+  window.edEditLinkedSource = async function (idx) {
+    const l = state.layers[idx != null ? idx : state.activeLayer];
+    if (!isLinkedLayer(l)) return;
+    const ls = l.linkSource;
+    if (_linkedEditSession) {
+      linkedStatus('🧩 Já há uma fonte vinculada em edição — conclua ou descarte na barra do topo do editor antes de abrir outra.');
+      return;
+    }
+    if (ls.sourceType === 'page') {
+      const target = (state.pages || [])
+        .findIndex(pg => String((pg.meta && pg.meta.id) || '') === String(ls.ref));
+      if (target < 0 || target === state.activePage) {
+        linkedStatus('⛓‍💥 Página-fonte não encontrada neste documento (' +
+          linkSourceLabel(ls) + ') — o raster de reserva continua; troque a fonte ou desvincule.');
+        return;
+      }
+      await window.edSwitchPage(target);
+      linkedStatus('📄 Editando a página-fonte "' +
+        (ls.pageTitle || ls.name || '') +
+        '": volte pela faixa de páginas e a camada vinculada reflete a mudança.');
+      return;
+    }
+    const ext = linkedSourceEditableExt(ls);
+    const editable = ls.sourceType === 'gallery'
+      ? ['png', 'jpg', 'jpeg', 'webp'].includes(ext)
+      : ['btpic', 'png', 'jpg', 'jpeg', 'webp'].includes(ext);
+    if (!editable) {
+      linkedStatus('🧩 "' + ls.ref + '" (' + (ext || 'sem extensão') +
+        ') não dá para editar e salvar de volta aqui dentro sem ' +
+        'perder o original — edite no programa dele e salve: ao ' +
+        'voltar, a vinculada avisa e atualiza. Nada foi aberto por cima.');
+      return;
+    }
+    // Sessão segura: documento hospedeiro guardado inteiro (como no
+    // lote de ações); a fonte abre por cima e concluir/descartar
+    // restaura o hospedeiro sem atropelar o trabalho aberto.
+    const keep = actCaptureDoc();
+    _linkedEditSession = { keep, ls: JSON.parse(JSON.stringify(ls)),
+      layerName: l.name };
+    try {
+      if (ls.sourceType === 'gallery') {
+        // data_url só para o ramo raster; com .btpic anexo o
+        // actLoadGalleryItem reabre as camadas do anexo.
+        const src = await fetchLinkedSource(ls, false)
+          .catch(() => null);
+        await actLoadGalleryItem({ file: ls.ref,
+          url: (src && src.data_url) || '' });
+      } else {
+        const r = await fetch('/api/project/open-file', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: ls.ref }),
+        });
+        const data = r.ok ? await r.json() : null;
+        if (!data || !data.ok) {
+          throw new Error((data && (data.message || data.error)) ||
+            'não consegui abrir ' + ls.ref);
+        }
+        await linkedLoadProjectData(data, ls.ref);
+        state.projectPath = ls.ref;
+      }
+    } catch (e) {
+      _linkedEditSession = null;
+      actRestoreDoc(keep);
+      linkedStatus('⛓‍💥 Não consegui abrir a fonte ' +
+        linkSourceLabel(ls) + ': ' + (e && e.message || e) +
+        ' Seu documento continua como estava e o raster de reserva ' +
+        'da vinculada foi preservado.');
+      return;
+    }
+    renderPagesStrip(); renderLayersList(); renderAll(); edFitView();
+    syncLinkedEditBar();
+    linkedStatus('✏ Editando a fonte ' + linkSourceLabel(ls) +
+      ' — seu documento ficou guardado; conclua salvando de volta ou ' +
+      'descarte para voltar sem salvar.');
+  };
+  // Abre a fonte de projeto SEM histReleaseAllPages/loadBtpicData:
+  // o documento hospedeiro guardado (undo/snapshots) sobrevive.
+  async function linkedLoadProjectData(d, path) {
+    const name = d.name || String(path).split(/[\\/]/).pop();
+    state.selectedPages = [];
+    state.btmaskSource = null;
+    state.galleryFileName = '';
+    state.galleryOwnedFile = '';
+    state.selection = null; state.polySelection = null;
+    state.selInverted = false; state.selMask = null;
+    state.editTarget = 'layer'; state.maskViewLayerId = null;
+    if (d.kind === 'btpic' && d.btpic) {
+      const data = d.btpic;
+      if (data.format === 'biazzitech-pic-v2' || data.version === 2) {
+        if (!Array.isArray(data.pages) || !data.pages.length) {
+          throw new Error('projeto .btpic da fonte inválido');
+        }
+        state.btpicVersion = 2;
+        state.title = String(data.title || name)
+          .replace(/\.[a-z0-9]+$/i, '');
+        state.readingDirection =
+          normalizeReadingDirection(data.reading_direction);
+        state.pages = data.pages.map((pg, i) => {
+          if (!pg || !Array.isArray(pg.layers)) {
+            throw new Error('projeto .btpic da fonte inválido');
+          }
+          const meta = defaultPageMeta({
+            id: pg.id, title: pg.title || ('Página ' + (i + 1)),
+            paper: pg.paper === 'Ofício' ? 'Oficio'
+              : (pg.paper || 'custom'),
+            orientation: pg.orientation || 'portrait',
+            dpi: pg.dpi || DEFAULT_DPI,
+            bleed: { enabled: !!(pg.bleed && pg.bleed.enabled),
+              mm: (pg.bleed && pg.bleed.mm) || DEFAULT_BLEED_MM },
+            marks: { enabled: !!(pg.marks && pg.marks.enabled),
+              include_in_proof: !!(pg.marks && pg.marks.include_in_proof) },
+            symmetry: normalizeSymmetryMeta(pg.symmetry),
+            rulers: normalizeRulersMeta(pg.rulers),
+            layout_id: pg.layout_id || null,
+            is_cover_front: !!pg.is_cover_front,
+            is_cover_back: !!pg.is_cover_back,
+            is_alert: !!pg.is_alert, is_spine: !!pg.is_spine,
+            spread_id: pg.spread_id || null,
+            alt_text: normalizeAltText(pg.alt_text),
+            alt_panels: normalizeAltPanels(pg.alt_panels),
+            btmask: (pg.btmask && typeof pg.btmask === 'object')
+              ? pg.btmask : null,
+          });
+          return newPageEntry(meta, { w: pg.w, h: pg.h,
+            activeLayer: pg.activeLayer || 0, layers: pg.layers });
+        });
+        state.activePage = Math.max(0, Math.min(
+          Number(data.activePage) || 0, state.pages.length - 1));
+      } else if (Array.isArray(data.layers)) {
+        state.btpicVersion = 1;
+        state.readingDirection = 'ocidental';
+        const meta = defaultPageMeta({
+          title: name.replace(/\.[a-z0-9]+$/i, ''), paper: 'custom',
+          dpi: null, bleed: { enabled: false, mm: 0 },
+          marks: { enabled: false, include_in_proof: false },
+        });
+        state.pages = [newPageEntry(meta, { w: data.w, h: data.h,
+          activeLayer: data.activeLayer || 0, layers: data.layers })];
+        state.activePage = 0;
+        state.title = meta.title;
+      } else {
+        throw new Error('projeto .btpic da fonte inválido');
+      }
+      const entry = curPageEntry();
+      state.undoStack = entry.undoStack;
+      state.redoStack = entry.redoStack;
+      await loadPageLayers(entry.payload, name);
+      state.sourceName = state.title;
+    } else if (d.kind === 'image' && d.data_url) {
+      const img = await linkedDecodeDataUrl(d.data_url);
+      const w = img.naturalWidth, h = img.naturalHeight;
+      if (!w || !h || w > MAX_CANVAS_PX || h > MAX_CANVAS_PX) {
+        throw new Error('imagem ' + w + '×' + h + ' fora do teto do ' +
+          'editor (' + MAX_CANVAS_PX + 'px)');
+      }
+      const meta = defaultPageMeta({
+        title: name.replace(/\.[a-z0-9]+$/i, ''), paper: 'custom' });
+      meta.bleed.enabled = false; meta.marks.enabled = false;
+      state.pages = [newPageEntry(meta)];
+      state.activePage = 0;
+      state.btpicVersion = 2;
+      state.title = meta.title;
+      state.w = w; state.h = h;
+      if ($('ed-w')) $('ed-w').value = w;
+      if ($('ed-h')) $('ed-h').value = h;
+      const l = createLayer(meta.title || 'Imagem', w, h);
+      l.ctx.drawImage(img, 0, 0);
+      state.layers = [l];
+      state.activeLayer = 0;
+      const entry = curPageEntry();
+      state.undoStack = entry.undoStack;
+      state.redoStack = entry.redoStack;
+      syncMarksLayer();
+      syncSymmetryFromPage();
+      renderLayersList();
+      state.sourceName = meta.title;
+    } else {
+      throw new Error('tipo de fonte não editável aqui (' +
+        (d.kind || '?') + ')');
+    }
+    syncPaperControls();
+    renderPagesStrip();
+    renderAll();
+  }
+  function syncLinkedEditBar() {
+    let bar = $('ed-linked-edit-bar');
+    if (!_linkedEditSession) {
+      if (bar) bar.style.display = 'none';
+      return;
+    }
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.id = 'ed-linked-edit-bar';
+      bar.className = 'ed-anchor-bar';
+      bar.style.cssText = 'display:flex;flex-wrap:wrap;gap:6px;' +
+        'align-items:center;max-width:min(760px,94vw)';
+      bar.setAttribute('role', 'toolbar');
+      bar.setAttribute('aria-label', 'Editando fonte vinculada');
+      bar.innerHTML = '<span id="ed-linked-edit-info"></span>' +
+        '<button class="mini-btn key-save" onclick="edFinishLinkedSource(true)" ' +
+        'title="Salvar de volta na origem, voltar ao documento e atualizar a camada vinculada">✓ Concluir e salvar na fonte</button>' +
+        '<button class="mini-btn danger" onclick="edFinishLinkedSource(false)" ' +
+        'title="Voltar ao documento sem salvar a fonte">Descartar</button>';
+      const host = $('ed-linked-bar');
+      if (host && host.parentNode) host.parentNode.insertBefore(bar, host);
+      else document.body.appendChild(bar);
+    }
+    bar.style.display = 'flex';
+    if ($('ed-linked-edit-info')) {
+      $('ed-linked-edit-info').textContent = '✏ Fonte vinculada: ' +
+        linkSourceLabel(_linkedEditSession.ls) +
+        ' (documento guardado)';
+    }
+  }
+  window.edFinishLinkedSource = async function (save) {
+    const session = _linkedEditSession;
+    if (!session) return;
+    const ls = session.ls;
+    let saveError = '';
+    if (save) {
+      try {
+        stashActivePage();
+        const ext = linkedSourceEditableExt(ls);
+        const mime = (ext === 'jpg' || ext === 'jpeg') ? 'image/jpeg'
+          : ext === 'webp' ? 'image/webp' : 'image/png';
+        let flat = flattenToCanvas();
+        if (mime === 'image/jpeg') {
+          const bg = document.createElement('canvas');
+          bg.width = flat.width; bg.height = flat.height;
+          const bgx = bg.getContext('2d');
+          bgx.fillStyle = '#ffffff';
+          bgx.fillRect(0, 0, bg.width, bg.height);
+          bgx.drawImage(flat, 0, 0);
+          flat = bg;
+        }
+        const dataUrl = flat.toDataURL(mime, 0.92);
+        if (ls.sourceType === 'gallery') {
+          // Sobrescreve o arquivo da Galeria; .btpic anexo acompanha
+          // se houver camadas/recursos (sem, o anexo velho é removido
+          // pelo servidor — nunca fica dessincronizado).
+          const btpicTxt = needsBtpic()
+            ? await buildBtpicJsonWithProgress('v2') : null;
+          await actUploadRaw(ls.ref, dataUrl, btpicTxt, true,
+            'Fonte vinculada editada no Editor de Imagens');
+        } else if (ls.sourceType === 'project') {
+          const fmt = ext === 'btpic' ? 'btpic'
+            : (ext === 'jpg' || ext === 'jpeg') ? 'jpg' : ext;
+          const r = await fetch('/api/project/save-image', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              path: ls.ref, mode: 'original', format: fmt,
+              data_url: fmt === 'btpic' ? '' : dataUrl,
+              btpic: fmt === 'btpic'
+                ? await buildBtpicJsonWithProgress(
+                    state.btpicVersion === 1 ? 'v1' : 'v2')
+                : '',
+            }),
+          });
+          const data = r.ok ? await r.json() : null;
+          if (!data || !data.ok) {
+            throw new Error((data && (data.message || data.error)) ||
+              'salvar de volta na fonte falhou');
+          }
+        }
+      } catch (e) {
+        saveError = e && e.message || String(e);
+      }
+    }
+    _linkedEditSession = null;
+    syncLinkedEditBar();
+    actRestoreDoc(session.keep);
+    renderAll();
+    if (saveError) {
+      linkedStatus('⚠ Não consegui salvar de volta na fonte ' +
+        linkSourceLabel(ls) + ': ' + saveError +
+        ' Voltei ao seu documento; a vinculada segue com o raster ' +
+        'anterior e o caminho guardado.');
+      return;
+    }
+    if (!save) {
+      linkedStatus('🧩 Edição da fonte descartada — voltei ao seu ' +
+        'documento sem salvar ' + linkSourceLabel(ls) + '.');
+      return;
+    }
+    linkedStatus('🧩 Fonte salva (' + linkSourceLabel(ls) +
+      ') — atualizando a(s) camada(s) vinculada(s)…');
+    await checkLinkedLayers({ force: true });
+    renderLayersList(); renderAll(); syncLinkedPanel();
+    linkedStatus('🧩 Fonte salva e camada vinculada atualizada (' +
+      linkSourceLabel(ls) + ').');
+  };
+
+  window.edAddBalloon = function (idx) {
+    const at = idx != null ? idx : state.activeLayer;
+    pushUndo();
+    const n = state.layers.filter(l => isBalloonLayer(l)).length + 1;
+    const l = createLayer('Balão ' + n, state.w, state.h);
+    l.kind = 'balloon';
+    l.balloon = balloonDefaults(state.w, state.h);
+    l._comicVer = 1; l._comicCacheVer = 0;
+    renderBalloonLayer(l);
+    state.layers.splice(Math.min(at + 1, state.layers.length), 0, l);
+    state.activeLayer = state.layers.indexOf(l);
+    state.editTarget = 'layer'; state.maskViewLayerId = null;
+    state._thumbDirty = true;
+    renderLayersList(); renderAll();
+    openComicDialog('balloon', l, true);
+  };
+  window.edEditBalloon = function (idx) {
+    const i = idx != null ? idx : state.activeLayer;
+    const l = state.layers[i];
+    if (!isBalloonLayer(l)) return;
+    closeLayerContextMenu(false);
+    state.activeLayer = i;
+    window.edSetTool('balloon');
+    renderLayersList(); renderAll();
+    comicStatus('💬 Balão "' + l.name + '": arraste o corpo para mover, a ponta do rabinho para apontar, o canto para redimensionar; duplo clique edita texto/forma. Esc volta ao pincel.');
+  };
+  window.edAddTone = function (idx) {
+    const at = idx != null ? idx : state.activeLayer;
+    pushUndo();
+    const n = state.layers.filter(l => isToneLayer(l)).length + 1;
+    const l = createLayer('Retícula ' + n, state.w, state.h);
+    l.kind = 'tone';
+    l.tone = toneDefaults();
+    l._comicVer = 1; l._comicCacheVer = 0;
+    renderToneLayer(l);
+    state.layers.splice(Math.min(at + 1, state.layers.length), 0, l);
+    state.activeLayer = state.layers.indexOf(l);
+    state.editTarget = 'layer'; state.maskViewLayerId = null;
+    state._thumbDirty = true;
+    renderLayersList(); renderAll();
+    openComicDialog('tone', l, true);
+  };
+  window.edEditTone = function (idx) {
+    const i = idx != null ? idx : state.activeLayer;
+    const l = state.layers[i];
+    if (!isToneLayer(l)) return;
+    closeLayerContextMenu(false);
+    state.activeLayer = i;
+    renderLayersList(); renderAll();
+    openComicDialog('tone', l);
+  };
+  window.edRasterizeComicLayer = function (idx) {
+    const i = idx != null ? idx : state.activeLayer;
+    const l = state.layers[i];
+    if (!isComicLayer(l)) return;
+    ensureComicRaster(l);
+    pushUndo();
+    const was = isBalloonLayer(l) ? 'balão' : 'retícula';
+    delete l.kind; delete l.balloon; delete l.tone;
+    l._comicCacheVer = -1;
+    if (state.tool === 'balloon') window.edSetTool('pencil');
+    state._thumbDirty = true;
+    renderLayersList(); renderAll();
+    comicStatus('🖼 "' + l.name + '" rasterizada: o ' + was + ' virou pixels (Ctrl+Z desfaz).');
+  };
+  window.edBalloonAction = function (action) {
+    const l = curLayer();
+    if (action === 'close' || action === 'draw') { window.edSetTool('pencil'); renderAll(); return; }
+    if (!isBalloonLayer(l)) { comicStatus('💬 Selecione um balão primeiro.'); return; }
+    if (action === 'edit') { openComicDialog('balloon', l); return; }
+    if (action === 'tail') {
+      pushUndo();
+      l.balloon.tail.hidden = !l.balloon.tail.hidden;
+      touchComic(l); renderBalloonLayer(l);
+      state._thumbDirty = true;
+      renderLayersList(); renderAll();
+    }
+  };
+  function syncComicPanels() {
+    const panelBar = $('ed-panel-bar');
+    const balloonBar = $('ed-balloon-bar');
+    const owner = panelOwnerLayer(curLayer());
+    if (panelBar) {
+      const on = state.tool === 'panel' && !!owner;
+      panelBar.style.display = on ? 'flex' : 'none';
+      if (on && $('ed-panel-info')) {
+        $('ed-panel-info').textContent = '▭ ' + owner.name + ' · ' +
+          (normalizePanelPoly(owner.panelPoly) || []).length + ' vértices' +
+          (owner.panelOverflow ? ' · vazando' : '') +
+          (owner.panelHiddenFrame ? ' · moldura oculta' : '');
+      }
+    }
+    if (balloonBar) {
+      const l = curLayer();
+      const on = state.tool === 'balloon' && isBalloonLayer(l);
+      balloonBar.style.display = on ? 'flex' : 'none';
+      if (on && $('ed-balloon-info')) {
+        $('ed-balloon-info').textContent = '💬 ' + l.name +
+          (l._balloonOverflow ? ' · ⚠ texto não cabe (nada foi cortado)' : '');
+      }
+    }
+  }
+  // Alças no palco (overlay, nunca exporta): vértices do quadro,
+  // corpo/rabinho/canto do balão.
+  function drawComicHandles(ctx, ox, oy) {
+    const z = state.zoom;
+    const dot = (x, y, fill) => {
+      ctx.beginPath(); ctx.arc(ox + x * z, oy + y * z, 6, 0, Math.PI * 2);
+      ctx.fillStyle = fill; ctx.fill();
+      ctx.strokeStyle = '#0f1115'; ctx.lineWidth = 2; ctx.stroke();
+    };
+    ctx.save();
+    if (state.tool === 'panel') {
+      const owner = panelOwnerLayer(curLayer());
+      if (owner) {
+        const pts = normalizePanelPoly(owner.panelPoly) || [];
+        ctx.beginPath();
+        pts.forEach((p, i) => {
+          const sx = ox + p[0] * z, sy = oy + p[1] * z;
+          if (i === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
+        });
+        ctx.closePath();
+        ctx.strokeStyle = '#ffc107'; ctx.lineWidth = 2;
+        ctx.setLineDash([6, 4]); ctx.stroke(); ctx.setLineDash([]);
+        pts.forEach(p => dot(p[0], p[1], '#ffc107'));
+      }
+    }
+    if (state.tool === 'balloon' && isBalloonLayer(curLayer())) {
+      const b = normalizeBalloon(curLayer().balloon);
+      ctx.strokeStyle = '#ffc107'; ctx.lineWidth = 1.5;
+      ctx.setLineDash([5, 4]);
+      ctx.strokeRect(ox + (b.cx - b.rx) * z, oy + (b.cy - b.ry) * z,
+        b.rx * 2 * z, b.ry * 2 * z);
+      ctx.setLineDash([]);
+      if (!b.tail.hidden) dot(b.tail.x, b.tail.y, '#00e5ff');
+      dot(b.cx + b.rx, b.cy + b.ry, '#ffc107');
+      dot(b.cx, b.cy, '#ffffff');
+    }
+    ctx.restore();
+  }
+
+  // ---- Biblioteca de retículas/padrões do usuário (complemento 3.1) ----
+  // Servidor: pasta patterns/ do usuário (/api/patterns, espelho da
+  // biblioteca de pontas); sem servidor, reserva em localStorage.
+  // Lazy: só carrega ao abrir o diálogo da retícula. Importar reduz
+  // ao tile (512px/512KB) na hora — a biblioteca nunca guarda o
+  // original gigante. Editor de imagens apenas (animação/vídeo/3D
+  // fora: modelo de keyframes/UV próprio, declarado).
+  const TONE_LIB_LS = 'bt_tone_patterns_v1';
+  let _toneLib = null; // {items:[{id,name,w,h,png}], serverOk}
+  function toneLibNewId() {
+    return 'p' + Date.now().toString(36) +
+      Math.random().toString(36).slice(2, 8);
+  }
+  async function toneLibLoad(force) {
+    if (_toneLib && !force) return _toneLib;
+    let items = [], serverOk = true;
+    try {
+      const r = await fetch('/api/patterns', { cache: 'no-store' });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      const j = await r.json();
+      items = j.patterns || [];
+    } catch (e) {
+      serverOk = false;
+      try { items = JSON.parse(localStorage.getItem(TONE_LIB_LS) || '[]'); }
+      catch (e2) { items = []; }
+    }
+    items = (Array.isArray(items) ? items : []).slice(0, TONE_LIB_MAX)
+      .filter(it => it && normalizeToneCustom(
+        { id: it.id, name: it.name, w: it.w, h: it.h, tile: it.png }))
+      .map(it => ({ id: String(it.id), name: String(it.name || it.id).slice(0, 60),
+                    w: it.w, h: it.h, png: it.png }));
+    _toneLib = { items, serverOk };
+    return _toneLib;
+  }
+  async function toneLibPersistAll() {
+    if (!_toneLib || _toneLib.serverOk) return;
+    try {
+      localStorage.setItem(TONE_LIB_LS, JSON.stringify(_toneLib.items));
+    } catch (e) {
+      throw new Error('Sem espaço no navegador para a biblioteca de padrões. Reinicie o Studio para salvar na pasta patterns/.');
+    }
+  }
+  async function toneLibSave(item) {
+    const lib = await toneLibLoad();
+    const at = lib.items.findIndex(x => x.id === item.id);
+    if (at < 0 && lib.items.length >= TONE_LIB_MAX) {
+      throw new Error('Biblioteca de padrões cheia (máx. ' + TONE_LIB_MAX + '). Exclua algum antes.');
+    }
+    if (lib.serverOk) {
+      const r = await fetch('/api/patterns/save', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: item.id, name: item.name, png: item.png }) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok || !j.ok) throw new Error(j.message || ('HTTP ' + r.status));
+    }
+    if (at >= 0) lib.items[at] = item; else lib.items.push(item);
+    await toneLibPersistAll();
+    return item;
+  }
+  async function toneLibRemove(id) {
+    const lib = await toneLibLoad();
+    if (lib.serverOk) {
+      const r = await fetch('/api/patterns/delete', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id }) });
+      if (!r.ok && r.status !== 404) throw new Error('Não foi possível excluir o padrão.');
+    }
+    lib.items = lib.items.filter(x => x.id !== id);
+    await toneLibPersistAll();
+  }
+  // Canvas-fonte (qualquer tamanho) -> item da biblioteca já reduzido.
+  async function toneLibAddFromCanvas(srcCanvas, name) {
+    const made = toneTileFromCanvas(srcCanvas);
+    if (!made) throw new Error('Imagem grande demais mesmo reduzida (teto 512 KB). Tente um recorte menor.');
+    const item = { id: toneLibNewId(),
+      name: String(name || 'Padrão').replace(/\.[a-z0-9]+$/i, '').slice(0, 60) || 'Padrão',
+      w: made.w, h: made.h, png: made.tile };
+    await toneLibSave(item);
+    toneTileStore({ id: item.id, name: item.name, w: item.w, h: item.h,
+                    tile: item.png }, made.canvas);
+    return { item, shrunk: made.shrunk };
+  }
+  function toneLibLoadImage(src) {
+    return new Promise((res, rej) => {
+      const im = new Image();
+      im.onload = () => {
+        // Desenha já limitado (1024) p/ não segurar o original gigante.
+        const k = Math.min(1, 1024 / Math.max(im.naturalWidth, im.naturalHeight));
+        const c = makeMaskCanvas(Math.max(1, Math.round(im.naturalWidth * k)),
+                                 Math.max(1, Math.round(im.naturalHeight * k)));
+        c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
+        res(c);
+      };
+      im.onerror = () => rej(new Error('imagem inválida ou formato não suportado'));
+      im.src = src;
+    });
+  }
+  async function toneLibImportSrc(src, name) {
+    const canvas = await toneLibLoadImage(src);
+    return toneLibAddFromCanvas(canvas, name);
+  }
+  // Pacote .bttone.json: levar a biblioteca (ou um padrão) entre máquinas.
+  function toneLibPack(items) {
+    return { format: 'bttone', version: 1,
+      patterns: items.map(it => ({ name: it.name, w: it.w, h: it.h, png: it.png })) };
+  }
+  async function toneLibImportPack(text) {
+    let pack;
+    try { pack = JSON.parse(text); } catch (e) { throw new Error('pacote .bttone.json inválido'); }
+    if (!pack || pack.format !== 'bttone' || !Array.isArray(pack.patterns)) {
+      throw new Error('pacote .bttone.json inválido');
+    }
+    let added = 0, skipped = 0;
+    for (const p of pack.patterns.slice(0, TONE_LIB_MAX)) {
+      const ok = p && normalizeToneCustom(
+        { name: p.name, w: p.w, h: p.h, tile: p.png });
+      if (!ok) { skipped++; continue; }
+      await toneLibSave({ id: toneLibNewId(), name: ok.name,
+                          w: ok.w, h: ok.h, png: ok.tile });
+      added++;
+    }
+    return { added, skipped };
+  }
+
+  // Diálogo sob demanda (balão/retícula/moldura) com prévia ao vivo;
+  // aplicar = um undo; cancelar restaura os parâmetros.
+  function openComicDialog(kind, layer, isNew) {
+    const old = document.getElementById('ed-comic-dialog');
+    if (old) old.remove();
+    const snapshot = JSON.stringify(kind === 'balloon' ? layer.balloon
+      : kind === 'tone' ? layer.tone : { frame: panelFrameOf(layer), overflow: !!layer.panelOverflow, hidden: !!layer.panelHiddenFrame });
+    const ov = document.createElement('div');
+    ov.id = 'ed-comic-dialog';
+    ov.className = 'overlay';
+    ov.style.cssText = 'display:flex;z-index:120';
+    const esc = v => String(v).replace(/[&<>"]/g,
+      c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+    const fonts = (window.BtTextArt && BtTextArt.fontNames)
+      ? BtTextArt.fontNames() : ['Comic Sans MS', 'Arial', 'Impact'];
+    let fields = '';
+    if (kind === 'balloon') {
+      const b = normalizeBalloon(layer.balloon);
+      fields =
+        '<label style="display:block">Texto do balão<textarea data-k="text" rows="3" style="width:100%">' + esc(b.textData.text) + '</textarea></label>' +
+        '<div class="row" style="gap:8px;flex-wrap:wrap">' +
+        '<label>Forma <select data-k="shape">' +
+        [['ellipse', 'Elipse (fala)'], ['roundrect', 'Retângulo arredondado'],
+         ['rect', 'Retângulo (narração)'], ['cloud', 'Nuvem'],
+         ['burst', 'Estouro (grito)'], ['thought', 'Pensamento']]
+          .map(([v, t]) => '<option value="' + v + '"' + (b.shape === v ? ' selected' : '') + '>' + t + '</option>').join('') +
+        '</select></label>' +
+        '<label>Fonte <select data-k="font">' +
+        fonts.map(f => '<option' + (b.textData.font === f ? ' selected' : '') + '>' + esc(f) + '</option>').join('') +
+        '</select></label>' +
+        '<label>Tamanho <input data-k="size" type="number" min="4" max="600" value="' + b.textData.size + '" style="width:64px"></label>' +
+        '<label><input data-k="bold" type="checkbox"' + (b.textData.bold ? ' checked' : '') + '> Negrito</label>' +
+        '<label><input data-k="italic" type="checkbox"' + (b.textData.italic ? ' checked' : '') + '> Itálico</label></div>' +
+        '<div class="row" style="gap:8px;flex-wrap:wrap">' +
+        '<label>Preenchimento <input data-k="fill" type="color" value="' + b.fill + '"></label>' +
+        '<label>Contorno <input data-k="stroke" type="color" value="' + b.stroke + '"></label>' +
+        '<label>Texto <input data-k="color" type="color" value="' + b.textData.color + '"></label>' +
+        '<label>Espessura <input data-k="strokeWidth" type="number" min="0" max="64" step="0.5" value="' + b.strokeWidth + '" style="width:56px"></label>' +
+        '<label><input data-k="tailHidden" type="checkbox"' + (b.tail.hidden ? ' checked' : '') + '> Sem rabinho</label></div>' +
+        '<div data-k="warn" style="color:#ffb74d;font-size:12px"></div>';
+    } else if (kind === 'tone') {
+      const t = normalizeTone(layer.tone);
+      fields =
+        '<div class="row" style="gap:8px;flex-wrap:wrap">' +
+        '<label>Padrão <select data-k="pattern">' +
+        [['dots', 'Pontos'], ['lines', 'Linhas'], ['cross', 'Cruz (X)'], ['grid', 'Grade'], ['custom', '★ Meu padrão (imagem)']]
+          .map(([v, s]) => '<option value="' + v + '"' + (t.pattern === v ? ' selected' : '') + '>' + s + '</option>').join('') +
+        '</select></label>' +
+        '<label>Cor (procedural) <input data-k="color" type="color" value="' + t.color + '"></label></div>' +
+        '<label style="display:block">Ângulo/rotação <span data-k="angle-lbl">' + t.angle + '°</span>' +
+        '<input data-k="angle" type="range" min="-180" max="180" value="' + t.angle + '" style="width:100%"></label>' +
+        '<label style="display:block">Espaçamento (procedural) <span data-k="spacing-lbl">' + t.spacing + 'px</span>' +
+        '<input data-k="spacing" type="range" min="3" max="80" value="' + t.spacing + '" style="width:100%"></label>' +
+        '<label style="display:block">Densidade (procedural) <span data-k="density-lbl">' + t.density + '%</span>' +
+        '<input data-k="density" type="range" min="1" max="95" value="' + t.density + '" style="width:100%"></label>' +
+        '<label style="display:block">Escala do meu padrão <span data-k="scale-lbl">' + (t.scale || 100) + '%</span>' +
+        '<input data-k="scale" type="range" min="5" max="400" value="' + (t.scale || 100) + '" style="width:100%"></label>' +
+        '<label style="display:block">Opacidade da retícula <span data-k="opacity-lbl">' + (t.opacity == null ? 100 : t.opacity) + '%</span>' +
+        '<input data-k="opacity" type="range" min="1" max="100" value="' + (t.opacity == null ? 100 : t.opacity) + '" style="width:100%"></label>' +
+        '<div class="row" style="gap:8px;flex-wrap:wrap">' +
+        '<label>Deslocar X <input data-k="offsetX" type="number" min="-8192" max="8192" value="' + t.offsetX + '" style="width:72px"></label>' +
+        '<label>Deslocar Y <input data-k="offsetY" type="number" min="-8192" max="8192" value="' + t.offsetY + '" style="width:72px"></label></div>' +
+        '<fieldset style="border:1px solid var(--border,#444);border-radius:8px;padding:8px">' +
+        '<legend style="font-size:12px">★ Minha biblioteca de padrões</legend>' +
+        '<div class="row" style="gap:8px;align-items:flex-start">' +
+        '<select data-k="lib-list" size="5" style="flex:1;min-width:160px" aria-label="Padrões salvos"></select>' +
+        '<img data-k="lib-preview" alt="" style="width:72px;height:72px;object-fit:contain;background:repeating-conic-gradient(#888 0% 25%,#555 0% 50%) 0 0/16px 16px;border-radius:6px"></div>' +
+        '<div class="row" style="gap:6px;flex-wrap:wrap;margin-top:6px">' +
+        '<input data-k="lib-name" type="text" maxlength="60" placeholder="Nome do padrão" style="flex:1;min-width:120px" aria-label="Nome do padrão">' +
+        '<button type="button" class="mini-btn" data-lib="use">✔ Usar nesta retícula</button></div>' +
+        '<div class="row" style="gap:6px;flex-wrap:wrap;margin-top:6px">' +
+        '<button type="button" class="mini-btn" data-lib="import-file">📂 Importar imagem…</button>' +
+        '<button type="button" class="mini-btn" data-lib="gallery">🖼 Da Galeria…</button>' +
+        '<button type="button" class="mini-btn" data-lib="project">📁 Do projeto…</button>' +
+        '<button type="button" class="mini-btn" data-lib="rename">✎ Renomear</button>' +
+        '<button type="button" class="mini-btn" data-lib="duplicate">⧉ Duplicar</button>' +
+        '<button type="button" class="mini-btn" data-lib="delete">🗑 Excluir</button>' +
+        '<button type="button" class="mini-btn" data-lib="export">⬇ Exportar pacote</button>' +
+        '<button type="button" class="mini-btn" data-lib="import-pack">⬆ Importar pacote…</button></div>' +
+        '<div data-k="lib-source" class="row" style="gap:6px;margin-top:6px" hidden>' +
+        '<select data-k="lib-source-list" size="5" style="flex:1" aria-label="Imagens da fonte"></select>' +
+        '<button type="button" class="mini-btn" data-lib="source-choose">Importar escolhida</button></div>' +
+        '<input data-k="lib-file" type="file" accept="image/*" multiple hidden>' +
+        '<input data-k="lib-pack" type="file" accept=".json,application/json" hidden>' +
+        '<div data-k="lib-status" style="font-size:12px;opacity:.85;margin-top:4px">Carregando biblioteca…</div>' +
+        '<div style="font-size:11.5px;opacity:.75">A imagem é reduzida ao importar (máx. 512×512 px / 512 KB) e repetida como tile. No .btpic o tile reduzido vai embutido: abre e continua editável em outra máquina, mesmo sem a biblioteca.</div>' +
+        '</fieldset>' +
+        (hasSelection()
+          ? '<label style="display:block"><input data-k="limit-sel" type="checkbox"> Limitar à seleção atual (vira máscara 🎭 da camada ao aplicar' + (layer.mask ? ', substituindo a máscara atual' : '') + ')</label>'
+          : '') +
+        '<div style="font-size:12px;opacity:.8">Para aplicar só numa região: seleção (acima), máscara 🎭, recorte ↳ pela camada de baixo ou dentro de um quadro ▭.</div>';
+    } else {
+      const f = panelFrameOf(layer);
+      fields =
+        '<div class="row" style="gap:8px;flex-wrap:wrap">' +
+        '<label>Espessura da moldura <input data-k="width" type="number" min="0" max="64" step="0.5" value="' + f.width + '" style="width:64px"></label>' +
+        '<label>Cor <input data-k="color" type="color" value="' + f.color + '"></label>' +
+        '<label><input data-k="overflow" type="checkbox"' + (layer.panelOverflow ? ' checked' : '') + '> Vazar do quadro</label>' +
+        '<label><input data-k="hidden" type="checkbox"' + (layer.panelHiddenFrame ? ' checked' : '') + '> Ocultar moldura</label></div>';
+    }
+    const titles = { balloon: '💬 Balão', tone: '▒ Retícula (screentone)', panel: '▭ Moldura do quadro' };
+    ov.innerHTML = '<div class="login-box" style="width:min(560px,96vw);max-height:92vh;overflow:auto;gap:8px" role="dialog" aria-label="' + titles[kind] + '">' +
+      '<div class="row" style="justify-content:space-between"><strong>' + titles[kind] +
+      ' <span style="font-weight:400;opacity:.7;font-size:11.5px">(editável, salvo no .btpic)</span></strong>' +
+      '<button class="mini-btn" data-act="cancel">✕</button></div>' + fields +
+      '<div class="row" style="justify-content:flex-end;gap:6px">' +
+      '<button class="mini-btn" data-act="cancel">Cancelar</button>' +
+      '<button class="mini-btn key-save" data-act="apply">✔ Aplicar</button></div></div>';
+    document.body.appendChild(ov);
+    const q = k => ov.querySelector('[data-k="' + k + '"]');
+    // Estado da biblioteca no diálogo da retícula (lazy, sob demanda).
+    const toneDlg = kind === 'tone' ? {
+      selectedCustom: (normalizeTone(layer.tone) || {}).custom || null,
+      sourceKind: null, sourceItems: [],
+    } : null;
+    function toneLibStatus(msg) {
+      const el = q('lib-status'); if (el) el.textContent = msg;
+    }
+    function toneLibSelectedItem() {
+      const sel = q('lib-list');
+      if (!sel || !_toneLib) return null;
+      return _toneLib.items.find(x => x.id === sel.value) || null;
+    }
+    function toneLibRefresh(selectId) {
+      const sel = q('lib-list');
+      if (!sel || !_toneLib) return;
+      sel.innerHTML = '';
+      _toneLib.items.forEach(it => {
+        const op = document.createElement('option');
+        op.value = it.id;
+        op.textContent = it.name + ' (' + it.w + '×' + it.h + ')';
+        sel.appendChild(op);
+      });
+      if (selectId) sel.value = selectId;
+      else if (toneDlg.selectedCustom && toneDlg.selectedCustom.id) {
+        sel.value = toneDlg.selectedCustom.id;
+      }
+      toneLibSyncSelection();
+      toneLibStatus(_toneLib.items.length
+        ? _toneLib.items.length + ' padrão(ões) na biblioteca' +
+          (_toneLib.serverOk ? ' (pasta patterns/ do servidor).'
+                             : ' (neste navegador — servidor sem /api/patterns).')
+        : 'Biblioteca vazia: importe uma imagem (arquivo, Galeria ou projeto) para virar retícula reutilizável.');
+    }
+    function toneLibSyncSelection() {
+      const it = toneLibSelectedItem();
+      const img = q('lib-preview'), name = q('lib-name');
+      if (img) img.src = it ? it.png : '';
+      if (name && it) name.value = it.name;
+    }
+    function toneUseItem(it) {
+      if (!it) { toneLibStatus('Escolha um padrão da biblioteca primeiro.'); return; }
+      toneDlg.selectedCustom = { id: it.id, name: it.name, w: it.w, h: it.h, tile: it.png };
+      q('pattern').value = 'custom';
+      ensureToneTile(toneDlg.selectedCustom, () => preview());
+      preview();
+      toneLibStatus('★ "' + it.name + '" em uso nesta retícula (escala/rotação/opacidade/deslocamento acima).');
+    }
+    async function toneLibAction(act) {
+      try {
+        if (act === 'use') { toneUseItem(toneLibSelectedItem()); return; }
+        if (act === 'import-file') { q('lib-file').click(); return; }
+        if (act === 'import-pack') { q('lib-pack').click(); return; }
+        if (act === 'gallery' || act === 'project') {
+          toneDlg.sourceKind = act;
+          toneLibStatus('Carregando lista…');
+          toneDlg.sourceItems = await refNavFetchList(act);
+          const box = q('lib-source'), sel = q('lib-source-list');
+          sel.innerHTML = '';
+          toneDlg.sourceItems.slice(0, 200).forEach(it => {
+            const op = document.createElement('option');
+            op.value = it.id; op.textContent = it.label;
+            sel.appendChild(op);
+          });
+          box.hidden = false;
+          toneLibStatus(toneDlg.sourceItems.length + ' imagem(ns)' +
+            (toneDlg.sourceItems.length > 200 ? ' (mostrando 200)' : '') +
+            ' — escolha e clique Importar escolhida.');
+          return;
+        }
+        if (act === 'source-choose') {
+          const sel = q('lib-source-list');
+          const it = toneDlg.sourceItems.find(x => x.id === sel.value);
+          if (!it) { toneLibStatus('Escolha uma imagem da lista.'); return; }
+          toneLibStatus('Importando…');
+          let src = it.url, name = it.label;
+          if (toneDlg.sourceKind === 'project') {
+            const d = await fetch('/api/project/thumb?w=512&h=512&path=' +
+              encodeURIComponent(it.path)).then(r => r.json());
+            if (!d.ok || !d.data_url) throw new Error(d.message || 'sem prévia');
+            src = d.data_url; name = it.name || it.label;
+          }
+          const got = await toneLibImportSrc(src, name);
+          q('lib-source').hidden = true;
+          toneLibRefresh(got.item.id);
+          toneUseItem(got.item);
+          if (got.shrunk) toneLibStatus('★ "' + got.item.name + '" importado reduzido para ' + got.item.w + '×' + got.item.h + ' (teto do tile) e em uso.');
+          return;
+        }
+        const it = toneLibSelectedItem();
+        if (act === 'rename') {
+          if (!it) { toneLibStatus('Escolha um padrão para renomear.'); return; }
+          const name = String(q('lib-name').value || '').trim().slice(0, 60);
+          if (!name) { toneLibStatus('Escreva o novo nome.'); return; }
+          await toneLibSave({ ...it, name });
+          if (toneDlg.selectedCustom && toneDlg.selectedCustom.id === it.id) {
+            toneDlg.selectedCustom.name = name;
+          }
+          toneLibRefresh(it.id);
+          toneLibStatus('Renomeado para "' + name + '".');
+          return;
+        }
+        if (act === 'duplicate') {
+          if (!it) { toneLibStatus('Escolha um padrão para duplicar.'); return; }
+          const copy = { ...it, id: toneLibNewId(),
+                         name: (it.name + ' cópia').slice(0, 60) };
+          await toneLibSave(copy);
+          toneLibRefresh(copy.id);
+          toneLibStatus('Duplicado como "' + copy.name + '".');
+          return;
+        }
+        if (act === 'delete') {
+          if (!it) { toneLibStatus('Escolha um padrão para excluir.'); return; }
+          if (!window.confirm('Excluir "' + it.name + '" da biblioteca de padrões?\nRetículas já aplicadas em arquivos .btpic continuam (tile embutido).')) return;
+          await toneLibRemove(it.id);
+          toneLibRefresh();
+          toneLibStatus('"' + it.name + '" excluído da biblioteca (arquivos .btpic não mudam).');
+          return;
+        }
+        if (act === 'export') {
+          const items = it ? [it] : (_toneLib ? _toneLib.items : []);
+          if (!items.length) { toneLibStatus('Nada para exportar.'); return; }
+          const blob = new Blob([JSON.stringify(toneLibPack(items))],
+                                { type: 'application/json' });
+          const a = document.createElement('a');
+          a.href = URL.createObjectURL(blob);
+          a.download = (items.length === 1
+            ? items[0].name.replace(/[^\w-]+/g, '_') : 'padroes') + '.bttone.json';
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+          toneLibStatus('Pacote exportado (' + items.length + ' padrão(ões)).');
+          return;
+        }
+      } catch (e) {
+        toneLibStatus('⚠ ' + e.message);
+      }
+    }
+    if (kind === 'tone') {
+      ov.querySelectorAll('[data-lib]').forEach(btn => {
+        btn.onclick = () => toneLibAction(btn.dataset.lib);
+      });
+      q('lib-list').addEventListener('change', toneLibSyncSelection);
+      q('lib-list').addEventListener('dblclick', () => toneUseItem(toneLibSelectedItem()));
+      q('lib-file').addEventListener('change', async ev => {
+        const files = [...(ev.target.files || [])];
+        ev.target.value = '';
+        let last = null, shrunkAny = false;
+        for (const f of files) {
+          try {
+            if (!/^image\//.test(f.type)) throw new Error(f.name + ': não é imagem');
+            if (f.size > 20 * 1024 * 1024) throw new Error(f.name + ': maior que 20 MB');
+            const url = URL.createObjectURL(f);
+            try {
+              const got = await toneLibImportSrc(url, f.name);
+              last = got.item; shrunkAny = shrunkAny || got.shrunk;
+            } finally { URL.revokeObjectURL(url); }
+          } catch (e) { toneLibStatus('⚠ ' + e.message); }
+        }
+        if (last) {
+          toneLibRefresh(last.id);
+          toneUseItem(last);
+          if (shrunkAny) toneLibStatus('★ Importado reduzido ao teto do tile (512×512 / 512 KB) e em uso.');
+        }
+      });
+      q('lib-pack').addEventListener('change', async ev => {
+        const f = (ev.target.files || [])[0];
+        ev.target.value = '';
+        if (!f) return;
+        try {
+          const got = await toneLibImportPack(await f.text());
+          toneLibRefresh();
+          toneLibStatus('Pacote importado: ' + got.added + ' padrão(ões)' +
+            (got.skipped ? ', ' + got.skipped + ' ignorado(s) fora dos tetos' : '') + '.');
+        } catch (e) { toneLibStatus('⚠ ' + e.message); }
+      });
+      toneLibLoad().then(() => toneLibRefresh())
+        .catch(e => toneLibStatus('⚠ ' + e.message));
+      if (toneDlg.selectedCustom) {
+        ensureToneTile(toneDlg.selectedCustom, () => preview());
+      }
+    }
+
+    const readParams = () => {
+      if (kind === 'balloon') {
+        const b = normalizeBalloon(layer.balloon);
+        b.shape = q('shape').value;
+        b.fill = q('fill').value; b.stroke = q('stroke').value;
+        b.strokeWidth = Number(q('strokeWidth').value) || 0;
+        b.tail.hidden = q('tailHidden').checked;
+        b.textData = normalizeBalloonText({
+          text: q('text').value, font: q('font').value,
+          size: Number(q('size').value) || 28, bold: q('bold').checked,
+          italic: q('italic').checked, color: q('color').value,
+          lineHeight: b.textData.lineHeight,
+        });
+        return normalizeBalloon(b);
+      }
+      if (kind === 'tone') {
+        const t = normalizeTone(layer.tone) || toneDefaults();
+        t.pattern = q('pattern').value; t.color = q('color').value;
+        t.angle = Number(q('angle').value); t.spacing = Number(q('spacing').value);
+        t.density = Number(q('density').value);
+        t.scale = Number(q('scale').value); t.opacity = Number(q('opacity').value);
+        t.offsetX = Number(q('offsetX').value) || 0;
+        t.offsetY = Number(q('offsetY').value) || 0;
+        if (t.pattern === 'custom') {
+          if (!toneDlg.selectedCustom) {
+            // Sem padrão escolhido ainda: mantém procedural e avisa
+            // (nunca camada quebrada).
+            toneLibStatus('Escolha/importe um padrão da biblioteca para usar "★ Meu padrão".');
+            t.pattern = 'dots';
+          } else t.custom = toneDlg.selectedCustom;
+        } else if (toneDlg.selectedCustom) {
+          t.custom = toneDlg.selectedCustom; // lembra p/ voltar ao custom
+        }
+        return normalizeTone(t) || toneDefaults();
+      }
+      return normalizePanelFrame({ width: Number(q('width').value),
+        color: q('color').value });
+    };
+    const preview = () => {
+      if (kind === 'balloon') {
+        layer.balloon = readParams(); touchComic(layer);
+        const layout = renderBalloonLayer(layer);
+        const warn = q('warn');
+        if (warn) warn.textContent = layout.overflow
+          ? '⚠ O texto não cabe neste balão nem na fonte mínima (' + layout.size +
+            'px): nada foi cortado — ele transborda. Aumente o balão (arraste o canto) ou encurte o texto.'
+          : (layout.size < layout.wanted
+            ? 'Fonte ajustada para ' + layout.size + 'px para caber (pedida: ' + layout.wanted + 'px).' : '');
+      } else if (kind === 'tone') {
+        layer.tone = readParams(); touchComic(layer); renderToneLayer(layer);
+        ['angle', 'spacing', 'density', 'scale', 'opacity'].forEach(k => {
+          const lbl = q(k + '-lbl');
+          if (lbl) lbl.textContent = q(k).value + (k === 'angle' ? '°' : k === 'spacing' ? 'px' : '%');
+        });
+      } else {
+        layer.panelFrame = readParams();
+        layer.panelOverflow = q('overflow').checked;
+        layer.panelHiddenFrame = q('hidden').checked;
+      }
+      renderAll();
+    };
+    ov.addEventListener('input', preview);
+    ov.addEventListener('change', preview);
+    const close = apply => {
+      if (apply) {
+        // Um undo só: restaura o snapshot, empilha, reaplica.
+        const finalParams = readParams();
+        const finalOverflow = kind === 'panel' ? q('overflow').checked : null;
+        const finalHidden = kind === 'panel' ? q('hidden').checked : null;
+        if (kind === 'balloon') layer.balloon = JSON.parse(snapshot);
+        else if (kind === 'tone') layer.tone = JSON.parse(snapshot);
+        else { const s0=JSON.parse(snapshot); layer.panelFrame=s0.frame; layer.panelOverflow=s0.overflow; layer.panelHiddenFrame=s0.hidden; }
+        pushUndo();
+        if (kind === 'balloon') {
+          layer.balloon = finalParams; touchComic(layer);
+          const layout = renderBalloonLayer(layer);
+          if (layout.overflow) {
+            comicStatus('⚠ Balão "' + layer.name + '": o texto não cabe nem na fonte mínima — nada foi cortado, ele transborda do balão. Aumente o balão ou encurte o texto.');
+          } else comicStatus('💬 Balão "' + layer.name + '" atualizado (continua editável; arraste corpo/rabinho/canto no palco).');
+          window.edSetTool('balloon');
+        } else if (kind === 'tone') {
+          layer.tone = finalParams; touchComic(layer); renderToneLayer(layer);
+          const limitSel = q('limit-sel');
+          if (limitSel && limitSel.checked && hasSelection()) {
+            const mc = makeMaskCanvas(state.w, state.h, '#000000');
+            mc.getContext('2d').drawImage(selectionAlphaCanvas(), 0, 0);
+            attachMask(layer, mc, true);
+          }
+          comicStatus('▒ Retícula "' + layer.name + '" atualizada (' +
+            (finalParams.pattern === 'custom'
+              ? 'padrão "' + finalParams.custom.name + '", tile embutido no .btpic'
+              : 'procedural') +
+            ', editável). Seleção/máscara 🎭/recorte ↳/quadro ▭ limitam onde ela aparece.');
+        } else {
+          layer.panelFrame = finalParams;
+          layer.panelOverflow = finalOverflow;
+          layer.panelHiddenFrame = finalHidden;
+          comicStatus('▭ Moldura de "' + layer.name + '" atualizada.');
+        }
+      } else {
+        if (kind === 'balloon') { layer.balloon = JSON.parse(snapshot); touchComic(layer); renderBalloonLayer(layer); }
+        else if (kind === 'tone') { layer.tone = JSON.parse(snapshot); touchComic(layer); renderToneLayer(layer); }
+        else { const s0=JSON.parse(snapshot); layer.panelFrame=s0.frame; layer.panelOverflow=s0.overflow; layer.panelHiddenFrame=s0.hidden; }
+        if (isNew) comicStatus('Criado com os parâmetros padrão — duplo clique na camada reabre a edição.');
+      }
+      ov.remove();
+      state._thumbDirty = true;
+      renderLayersList(); renderAll();
+    };
+    ov.querySelectorAll('[data-act]').forEach(btn => {
+      btn.onclick = () => close(btn.dataset.act === 'apply');
+    });
+    ov.addEventListener('keydown', e => {
+      if (e.key === 'Escape') { e.preventDefault(); close(false); }
+    });
+    preview();
+    const first = ov.querySelector('textarea, select, input');
+    if (first) first.focus();
+  }
+
+
+  // ---- Operações de máscara/clipping (Fase 1.1) ----
+  window.edAddLayerMask = function (mode, idx) {
+    const i = idx != null ? idx : state.activeLayer;
+    const l = state.layers[i];
+    if (!layerCanMask(l)) return;
+    if (l.mask) { window.edEditMask(i, true); return; }
+    const hasSel = hasSelection();
+    if ((mode === 'selection' || mode === 'selection-inverted') && !hasSel) {
+      if (window.setStatus) setStatus('🎭 Faça uma seleção (⬚, 🧲 Laço, cor ou Q) primeiro para criar a máscara dela.');
+      return;
+    }
+    pushUndo();
+    const mc = makeMaskCanvas(state.w, state.h, mode === 'black' || mode === 'selection' ? '#000000' : '#ffffff');
+    if (mode === 'selection' || mode === 'selection-inverted') {
+      // Alfa exato da seleção (feather vira cinza na máscara).
+      const g = mc.getContext('2d');
+      const selC = selectionAlphaCanvas();
+      if (mode === 'selection') {
+        g.drawImage(selC, 0, 0);
+      } else {
+        g.globalCompositeOperation = 'destination-out';
+        g.drawImage(selC, 0, 0);
+        g.globalCompositeOperation = 'source-over';
+      }
+    }
+    attachMask(l, mc, true);
+    state.activeLayer = i;
+    state.editTarget = 'mask';
+    state.maskViewLayerId = null;
+    state._thumbDirty = true;
+    renderLayersList(); renderAll();
+    if (window.setStatus) setStatus('🎭 Máscara criada em "' + l.name + '" e selecionada para edição: pinte de BRANCO para revelar, PRETO ou borracha para ocultar (sem apagar a camada). Clique em 🖼 Camada para voltar.');
+  };
+  window.edEditMask = function (idx, on) {
+    const i = idx != null ? idx : state.activeLayer;
+    const l = state.layers[i];
+    if (!l || !l.mask) return;
+    state.activeLayer = i;
+    state.editTarget = on === false ? 'layer' : 'mask';
+    state.maskViewLayerId = null;
+    renderLayersList(); renderAll();
+    if (window.setStatus) setStatus(state.editTarget === 'mask'
+      ? '🎭 Editando a MÁSCARA de "' + l.name + '": branco revela, preto/borracha oculta, gradiente faz transição.'
+      : '🖼 Editando a camada "' + l.name + '".');
+  };
+  window.edToggleMaskView = function (idx) {
+    const i = idx != null ? idx : state.activeLayer;
+    const l = state.layers[i];
+    if (!l || !l.mask) return;
+    state.activeLayer = i;
+    state.maskViewLayerId = state.maskViewLayerId === l.id ? null : l.id;
+    renderLayersList(); renderAll();
+    if (window.setStatus) setStatus(state.maskViewLayerId
+      ? '🎭 Vendo a máscara de "' + l.name + '" no palco (Alt+clique na miniatura volta). A exportação não muda.'
+      : '🖼 Voltou à vista normal.');
+  };
+  window.edToggleMaskEnabled = function (idx) {
+    const i = idx != null ? idx : state.activeLayer;
+    const l = state.layers[i];
+    if (!l || !l.mask) return;
+    pushUndo();
+    l.mask.enabled = l.mask.enabled === false;
+    touchMask(l);
+    state._thumbDirty = true;
+    renderLayersList(); renderAll();
+    if (window.setStatus) setStatus(l.mask.enabled ? '🎭 Máscara de "' + l.name + '" ativada.' : '🎭 Máscara de "' + l.name + '" desativada (guardada, sem efeito).');
+  };
+  window.edInvertLayerMask = function (idx) {
+    const i = idx != null ? idx : state.activeLayer;
+    const l = state.layers[i];
+    if (!l || !l.mask) return;
+    pushUndo();
+    const img = l.mask.ctx.getImageData(0, 0, l.mask.canvas.width, l.mask.canvas.height);
+    img.data.set(invertMaskRgba(img.data));
+    l.mask.ctx.putImageData(img, 0, 0);
+    touchMask(l);
+    state._thumbDirty = true;
+    renderLayersList(); renderAll();
+    if (window.setStatus) setStatus('◐ Máscara de "' + l.name + '" invertida.');
+  };
+  window.edApplyLayerMask = function (idx) {
+    const i = idx != null ? idx : state.activeLayer;
+    const l = state.layers[i];
+    if (!l || !l.mask) return;
+    if (isVectorLayer(l)) {
+      if (window.setStatus) setStatus('✒ Aplicar a máscara queimaria o alfa no raster e dessincronizaria os traços — descarte a máscara, ou rasterize a camada vetorial (menu de contexto) e aplique depois.');
+      return;
+    }
+    if (isLinkedLayer(l)) {
+      if (window.setStatus) setStatus('🧩 Aplicar a máscara queimaria o alfa e a próxima atualização da fonte o traria de volta — descarte a máscara, ou desvincule (vira raster) e aplique depois.');
+      return;
+    }
+    if (!confirm('Aplicar a máscara de "' + l.name + '"? Ela é queimada na transparência da camada e deixa de ser editável (Ctrl+Z desfaz).')) return;
+    pushUndo();
+    const baked = maskedCanvas(l);
+    l.ctx.clearRect(0, 0, state.w, state.h);
+    l.ctx.drawImage(baked, 0, 0);
+    delete l.mask;
+    l._maskedCache = null; l._clippedCache = null;
+    if (state.editTarget === 'mask') state.editTarget = 'layer';
+    if (state.maskViewLayerId === l.id) state.maskViewLayerId = null;
+    state._thumbDirty = true;
+    renderLayersList(); renderAll();
+    if (window.setStatus) setStatus('✓ Máscara aplicada em "' + l.name + '" (alfa queimado).');
+  };
+  window.edDiscardLayerMask = function (idx) {
+    const i = idx != null ? idx : state.activeLayer;
+    const l = state.layers[i];
+    if (!l || !l.mask) return;
+    if (!confirm('Descartar a máscara de "' + l.name + '"? A camada volta a aparecer inteira (Ctrl+Z desfaz).')) return;
+    pushUndo();
+    delete l.mask;
+    l._maskedCache = null; l._clippedCache = null;
+    if (state.editTarget === 'mask') state.editTarget = 'layer';
+    if (state.maskViewLayerId === l.id) state.maskViewLayerId = null;
+    state._thumbDirty = true;
+    renderLayersList(); renderAll();
+    if (window.setStatus) setStatus('🗑 Máscara de "' + l.name + '" descartada.');
+  };
+  window.edToggleClipToBelow = function (idx) {
+    const i = idx != null ? idx : state.activeLayer;
+    const l = state.layers[i];
+    if (!layerCanMask(l)) return;
+    const below = state.layers[i - 1];
+    if (!l.clipToBelow && (!below || below.isGroup || below.isGuide3D || below.kind === 'bleed-marks' || isAdjustmentLayer(below))) {
+      if (window.setStatus) setStatus('↳ Clipping precisa de uma camada de desenho logo abaixo (ajuste não tem alfa para recortar).');
+      return;
+    }
+    pushUndo();
+    l.clipToBelow = !l.clipToBelow;
+    state._thumbDirty = true;
+    renderLayersList(); renderAll();
+    if (window.setStatus) setStatus(l.clipToBelow
+      ? '↳ "' + l.name + '" recortada pela camada de baixo: só aparece onde ela é opaca (sequência de recortadas usa a mesma base).'
+      : '↳ "' + l.name + '" solta do recorte.');
+  };
+  // ---- UI das camadas de ajuste (Fase 1.2) ----
+  // Criar pelo menu de contexto ou pelo botão ◐+ nas ações da camada
+  // (painel sob demanda, sem botão novo na toolbar/ribbon). Diálogo com
+  // prévia ao vivo (reduzida no arraste), histograma do composto abaixo
+  // e avançado recolhido. Cancelar restaura parâmetros/opacidade/blend/
+  // clipping e retira o undo empurrado na primeira mudança.
+  window.edAddAdjustmentLayer = function (type, idx, opts) {
+    // opts.params/opacity/blend/noEdit: reprodução de ação (4.2) cria
+    // o ajuste já parametrizado, sem abrir o diálogo.
+    const norm = normalizeAdjustment(
+      { type, params: (opts && opts.params) || {} });
+    if (!norm) return;
+    const at = idx != null ? idx : state.activeLayer;
+    pushUndo();
+    const count = state.layers.filter(l =>
+      isAdjustmentLayer(l) && l.adjustment.type === type).length + 1;
+    const l = createLayer(ADJUSTMENT_TYPES[type].label + ' ' + count, state.w, state.h);
+    l.kind = 'adjustment';
+    l.adjustment = norm;
+    if (opts && opts.opacity != null) {
+      l.opacity = Math.max(0, Math.min(1, Number(opts.opacity) || 0));
+    }
+    if (opts && opts.blend) l.blend = opts.blend;
+    if (opts && opts.maskFromSelection && hasSelection()) {
+      // Ajuste só na seleção: máscara com o alfa exato (feather incluso).
+      const mc = makeMaskCanvas(state.w, state.h, '#000000');
+      mc.getContext('2d').drawImage(selectionAlphaCanvas(), 0, 0);
+      attachMask(l, mc, true);
+    }
+    state.layers.splice(Math.min(at + 1, state.layers.length), 0, l);
+    state.activeLayer = state.layers.indexOf(l);
+    state.editTarget = 'layer';
+    state.maskViewLayerId = null;
+    state._thumbDirty = true;
+    renderLayersList();
+    renderAll();
+    if (window.setStatus) setStatus('◐ Camada de ajuste "' + l.name +
+      '" criada acima da ativa: afeta tudo abaixo sem queimar pixel. ' +
+      'Recorte (↳) para afetar só a camada de baixo; máscara (🎭) para afetar só uma região.');
+    // Gravação (4.2): o passo entra já; ao aplicar o diálogo, os
+    // parâmetros finais substituem os padrões neste mesmo passo.
+    const recStep = actRecord('adjustment', {
+      type, params: norm.params, opacity: Math.round(l.opacity * 100),
+      blend: l.blend || 'source-over',
+      maskFromSelection: !!(opts && opts.maskFromSelection) });
+    if (recStep) actPanel.pendingAdjStep = recStep;
+    if (!(opts && opts.noEdit)) window.edEditAdjustment(state.activeLayer);
+  };
+  window.edOpenAdjustmentPicker = function (idx) {
+    const at = idx != null ? idx : state.activeLayer;
+    closeLayerContextMenu(false);
+    const old = $('ed-adj-picker-modal');
+    if (old) old.remove();
+    const ov = document.createElement('div');
+    ov.id = 'ed-adj-picker-modal';
+    ov.className = 'overlay';
+    ov.style.display = 'flex';
+    const box = document.createElement('div');
+    box.className = 'modal-box';
+    box.setAttribute('role', 'dialog');
+    box.setAttribute('aria-modal', 'true');
+    box.setAttribute('aria-label', 'Nova camada de ajuste');
+    box.style.cssText = 'min-width:280px;max-width:min(92vw,420px)';
+    box.innerHTML = '<h3 style="margin:0 0 4px">◐ Nova camada de ajuste</h3>' +
+      '<p style="margin:0 0 10px;font-size:12px;opacity:.85">Não destrutiva: ' +
+      'guarda parâmetros, afeta o que está abaixo e pode ser editada, ' +
+      'desligada, mascarada ou recortada para a camada de baixo.</p>';
+    let maskSelChk = null;
+    if (hasSelection()) {
+      const lab = document.createElement('label');
+      lab.style.cssText = 'display:flex;gap:6px;align-items:center;font-size:12px;margin:0 0 10px';
+      maskSelChk = document.createElement('input');
+      maskSelChk.type = 'checkbox';
+      maskSelChk.checked = true;
+      lab.append(maskSelChk, document.createTextNode('Mascarar pela seleção atual (só afeta dentro dela)'));
+      box.appendChild(lab);
+    }
+    const grid = document.createElement('div');
+    grid.className = 'ed-adj-picker-grid';
+    Object.keys(ADJUSTMENT_TYPES).forEach(type => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'mini-btn ed-adj-picker-btn';
+      b.textContent = ADJUSTMENT_TYPES[type].icon + ' ' + ADJUSTMENT_TYPES[type].label;
+      b.onclick = () => { const m = !!(maskSelChk && maskSelChk.checked); ov.remove(); window.edAddAdjustmentLayer(type, at, { maskFromSelection: m }); };
+      grid.appendChild(b);
+    });
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'mini-btn';
+    cancel.textContent = 'Cancelar';
+    cancel.style.marginTop = '10px';
+    cancel.onclick = () => ov.remove();
+    box.append(grid, cancel);
+    ov.appendChild(box);
+    document.body.appendChild(ov);
+    ov.addEventListener('pointerdown', ev => { if (ev.target === ov) ov.remove(); });
+    ov.addEventListener('keydown', ev => {
+      if (ev.key === 'Escape') { ev.preventDefault(); ov.remove(); }
+    });
+    const first = grid.querySelector('button');
+    if (first) first.focus();
+  };
+  window.edEditAdjustment = function (idx) {
+    const i = idx != null ? idx : state.activeLayer;
+    const l = state.layers[i];
+    if (!isAdjustmentLayer(l)) return;
+    closeLayerContextMenu(false);
+    state.activeLayer = i;
+    const old = $('ed-adj-modal');
+    if (old) old.remove();
+    const snapshot = {
+      adjustment: JSON.parse(JSON.stringify(l.adjustment)),
+      opacity: l.opacity, blend: l.blend || 'source-over',
+      clipToBelow: !!l.clipToBelow, visible: !!l.visible,
+    };
+    let pushed = false;
+    const ensureUndo = () => { if (!pushed) { pushUndo(); pushed = true; } };
+    const live = reduced => {
+      ensureUndo();
+      l.adjustment = normalizeAdjustment(l.adjustment);
+      state._adjPreviewReduced = !!reduced;
+      state._thumbDirty = true;
+      renderAll();
+      state._adjPreviewReduced = false;
+    };
+    const ov = document.createElement('div');
+    ov.id = 'ed-adj-modal';
+    ov.className = 'overlay';
+    ov.style.display = 'flex';
+    const box = document.createElement('div');
+    box.className = 'modal-box ed-adj-box';
+    box.setAttribute('role', 'dialog');
+    box.setAttribute('aria-modal', 'true');
+    const meta = ADJUSTMENT_TYPES[l.adjustment.type];
+    box.setAttribute('aria-label', 'Ajuste ' + meta.label + ' — ' + l.name);
+    const title = document.createElement('h3');
+    title.style.margin = '0';
+    title.textContent = meta.icon + ' ' + meta.label + ' — ' + l.name;
+    const hint = document.createElement('p');
+    hint.className = 'ed-adj-hint';
+    hint.textContent = 'Prévia ao vivo no palco (reduzida ao arrastar). ' +
+      'Nada é queimado nos pixels: dá para reabrir e mudar depois.';
+    const histWrap = document.createElement('div');
+    const histCanvas = document.createElement('canvas');
+    histCanvas.width = 256; histCanvas.height = 64;
+    histCanvas.className = 'ed-adj-hist';
+    histCanvas.setAttribute('role', 'img');
+    histCanvas.setAttribute('aria-label', 'Histograma do composto abaixo do ajuste');
+    histWrap.appendChild(histCanvas);
+    const controls = document.createElement('div');
+    controls.className = 'ed-adj-controls';
+    const advanced = document.createElement('details');
+    advanced.className = 'ed-adj-advanced';
+    const advSummary = document.createElement('summary');
+    advSummary.textContent = 'Avançado (camada, histograma)';
+    const advBody = document.createElement('div');
+    advanced.append(advSummary, advBody);
+    const footer = document.createElement('div');
+    footer.className = 'ed-adj-footer';
+    const maskBtn = document.createElement('button');
+    maskBtn.type = 'button';
+    maskBtn.className = 'mini-btn';
+    maskBtn.textContent = l.mask ? '🎭 Editar máscara' : '🎭 Adicionar máscara';
+    maskBtn.onclick = () => {
+      close(false);
+      if (l.mask) window.edEditMask(i, true);
+      else window.edAddLayerMask('white', i);
+    };
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'mini-btn';
+    cancelBtn.textContent = 'Cancelar';
+    const applyBtn = document.createElement('button');
+    applyBtn.type = 'button';
+    applyBtn.className = 'mini-btn key-save';
+    applyBtn.textContent = 'Aplicar';
+    footer.append(maskBtn, cancelBtn, applyBtn);
+    box.append(title, hint, controls, advanced, footer);
+    ov.appendChild(box);
+    document.body.appendChild(ov);
+
+    // Histograma do composto abaixo (reduzido, uma vez na abertura).
+    let hist = null;
+    try {
+      const included = state.layers.map(x =>
+        !x.isGroup && resolveLayerProps(x).visible && !resolveLayerProps(x).isRef);
+      const scale = adjustmentPreviewScale(state.w, state.h, 400000, 800);
+      const below = composeLayersToCanvas(state.layers, state.w, state.h, {
+        scale, included, upto: i, useCache: false, tag: 'adj-hist',
+      });
+      const data = below.getContext('2d')
+        .getImageData(0, 0, below.width, below.height).data;
+      hist = histogramRgba(data, 1);
+      const hg = histCanvas.getContext('2d');
+      const max = Math.max(1, ...hist.lum);
+      hg.fillStyle = 'rgba(128,128,128,0.25)';
+      hg.fillRect(0, 0, 256, 64);
+      const drawHist = (arr, color) => {
+        hg.fillStyle = color;
+        for (let x = 0; x < 256; x++) {
+          const hh = Math.sqrt(arr[x] / max) * 62;
+          if (hh > 0) hg.fillRect(x, 64 - hh, 1, hh);
+        }
+      };
+      drawHist(hist.r, 'rgba(255,80,80,0.45)');
+      drawHist(hist.g, 'rgba(80,255,80,0.35)');
+      drawHist(hist.b, 'rgba(80,120,255,0.45)');
+      drawHist(hist.lum, 'rgba(230,230,230,0.55)');
+    } catch (e) { hist = null; }
+    if (['levels', 'curves'].includes(l.adjustment.type)) {
+      controls.appendChild(histWrap);
+    } else {
+      const lab = document.createElement('div');
+      lab.className = 'ed-adj-hint';
+      lab.textContent = 'Histograma do composto abaixo:';
+      advBody.append(lab, histWrap);
+    }
+
+    const sliderRow = (label, min, max, step, get, set, fmt) => {
+      const row = document.createElement('label');
+      row.className = 'ed-adj-row';
+      const name = document.createElement('span');
+      name.textContent = label;
+      const range = document.createElement('input');
+      range.type = 'range';
+      range.min = min; range.max = max; range.step = step;
+      range.value = get();
+      range.setAttribute('aria-label', label);
+      const num = document.createElement('input');
+      num.type = 'number';
+      num.min = min; num.max = max; num.step = step;
+      num.value = fmt ? fmt(get()) : get();
+      num.setAttribute('aria-label', label + ' (número)');
+      range.oninput = () => {
+        set(Number(range.value));
+        num.value = fmt ? fmt(Number(range.value)) : range.value;
+        live(true);
+      };
+      range.onchange = () => live(false);
+      num.onchange = () => {
+        const v = clampNum(num.value, min, max, get());
+        set(v);
+        range.value = v;
+        num.value = fmt ? fmt(v) : v;
+        live(false);
+      };
+      row.append(name, range, num);
+      return row;
+    };
+    const checkRow = (label, get, set) => {
+      const row = document.createElement('label');
+      row.className = 'chk ed-adj-check';
+      const inp = document.createElement('input');
+      inp.type = 'checkbox';
+      inp.checked = !!get();
+      inp.onchange = () => { set(inp.checked); live(false); };
+      row.append(inp, document.createTextNode(label));
+      return row;
+    };
+    const channelRow = () => {
+      const row = document.createElement('label');
+      row.className = 'ed-adj-row';
+      const name = document.createElement('span');
+      name.textContent = 'Canal';
+      const sel = document.createElement('select');
+      sel.setAttribute('aria-label', 'Canal');
+      [['rgb', 'RGB (mestre)'], ['r', 'Vermelho'], ['g', 'Verde'], ['b', 'Azul']]
+        .forEach(([v, t]) => {
+          const op = document.createElement('option');
+          op.value = v; op.textContent = t;
+          sel.appendChild(op);
+        });
+      sel.value = l.adjustment.params.channel || 'rgb';
+      sel.onchange = () => {
+        ensureUndo();
+        l.adjustment.params.channel = sel.value;
+        buildControls();
+      };
+      row.append(name, sel);
+      return row;
+    };
+
+    function buildControls() {
+      // Mantém o histograma (levels/curves) e reconstrói o resto.
+      [...controls.children].forEach(c => { if (c !== histWrap) c.remove(); });
+      const p = l.adjustment.params;
+      const type = l.adjustment.type;
+      if (type === 'levels') {
+        controls.appendChild(channelRow());
+        const ch = p.channel || 'rgb';
+        const c = p.channels[ch];
+        controls.append(
+          sliderRow('Entrada preta', 0, 254, 1, () => c.inBlack, v => { c.inBlack = v; }),
+          sliderRow('Entrada branca', 1, 255, 1, () => c.inWhite, v => { c.inWhite = v; }),
+          sliderRow('Gama (meios-tons)', 0.1, 9.99, 0.01, () => c.gamma, v => { c.gamma = v; }),
+          sliderRow('Saída preta', 0, 255, 1, () => c.outBlack, v => { c.outBlack = v; }),
+          sliderRow('Saída branca', 0, 255, 1, () => c.outWhite, v => { c.outWhite = v; }));
+      } else if (type === 'curves') {
+        controls.appendChild(channelRow());
+        const ch = p.channel || 'rgb';
+        const cv = document.createElement('canvas');
+        cv.width = 256; cv.height = 256;
+        cv.className = 'ed-adj-curve';
+        cv.setAttribute('role', 'img');
+        cv.setAttribute('aria-label',
+          'Editor de curva: clique para adicionar ponto, arraste para mover, duplo clique remove. Pontos também editáveis em Avançado.');
+        controls.appendChild(cv);
+        const drawCurve = () => {
+          const g = cv.getContext('2d');
+          g.fillStyle = '#181c24'; g.fillRect(0, 0, 256, 256);
+          if (hist) {
+            const max = Math.max(1, ...hist.lum);
+            g.fillStyle = 'rgba(200,200,200,0.18)';
+            for (let x = 0; x < 256; x++) {
+              const hh = Math.sqrt(hist.lum[x] / max) * 250;
+              if (hh > 0) g.fillRect(x, 256 - hh, 1, hh);
+            }
+          }
+          g.strokeStyle = 'rgba(255,255,255,0.15)';
+          for (let k = 1; k < 4; k++) {
+            g.beginPath(); g.moveTo(k * 64, 0); g.lineTo(k * 64, 256); g.stroke();
+            g.beginPath(); g.moveTo(0, k * 64); g.lineTo(256, k * 64); g.stroke();
+          }
+          g.strokeStyle = 'rgba(255,255,255,0.35)';
+          g.beginPath(); g.moveTo(0, 256); g.lineTo(256, 0); g.stroke();
+          const lut = curveLut(p.points[ch]);
+          g.strokeStyle = ch === 'rgb' ? '#ffffff'
+            : ch === 'r' ? '#ff6060' : ch === 'g' ? '#60ff60' : '#6090ff';
+          g.lineWidth = 2;
+          g.beginPath();
+          for (let x = 0; x < 256; x++) {
+            if (x === 0) g.moveTo(x, 255 - lut[x]);
+            else g.lineTo(x, 255 - lut[x]);
+          }
+          g.stroke();
+          g.fillStyle = '#ffc107';
+          p.points[ch].forEach(pt => {
+            g.beginPath();
+            g.arc(pt[0], 255 - pt[1], 5, 0, Math.PI * 2);
+            g.fill();
+          });
+        };
+        drawCurve();
+        let dragPt = -1;
+        const posOf = ev => {
+          const r = cv.getBoundingClientRect();
+          return [
+            Math.round(clampNum((ev.clientX - r.left) / r.width * 255, 0, 255, 0)),
+            Math.round(clampNum(255 - (ev.clientY - r.top) / r.height * 255, 0, 255, 0)),
+          ];
+        };
+        cv.addEventListener('pointerdown', ev => {
+          const [x, y] = posOf(ev);
+          const pts = p.points[ch];
+          dragPt = pts.findIndex(pt => Math.hypot(pt[0] - x, pt[1] - y) <= 10);
+          if (dragPt < 0 && pts.length < 16) {
+            pts.push([x, y]);
+            p.points[ch] = normalizeCurvePoints(pts);
+            dragPt = p.points[ch].findIndex(pt => pt[0] === x);
+          }
+          if (dragPt >= 0) {
+            cv.setPointerCapture(ev.pointerId);
+            ensureUndo();
+          }
+        });
+        cv.addEventListener('pointermove', ev => {
+          if (dragPt < 0) return;
+          const [x, y] = posOf(ev);
+          const pts = p.points[ch];
+          const isEnd = dragPt === 0 || dragPt === pts.length - 1;
+          pts[dragPt] = [isEnd ? pts[dragPt][0] : x, y];
+          p.points[ch] = normalizeCurvePoints(pts);
+          dragPt = p.points[ch].findIndex(pt =>
+            pt[0] === (isEnd ? pts[dragPt][0] : x));
+          drawCurve();
+          live(true);
+        });
+        const endDrag = () => {
+          if (dragPt >= 0) { dragPt = -1; buildControls(); live(false); }
+        };
+        cv.addEventListener('pointerup', endDrag);
+        cv.addEventListener('pointercancel', endDrag);
+        cv.addEventListener('dblclick', ev => {
+          const [x, y] = posOf(ev);
+          const pts = p.points[ch];
+          const at = pts.findIndex((pt, k) =>
+            k > 0 && k < pts.length - 1 && Math.hypot(pt[0] - x, pt[1] - y) <= 10);
+          if (at > 0) {
+            ensureUndo();
+            pts.splice(at, 1);
+            buildControls();
+            live(false);
+          }
+        });
+        const ptsBox = document.createElement('div');
+        const ptsLab = document.createElement('div');
+        ptsLab.className = 'ed-adj-hint';
+        ptsLab.textContent = 'Pontos da curva (entrada → saída):';
+        ptsBox.appendChild(ptsLab);
+        p.points[ch].forEach((pt, k) => {
+          const row = document.createElement('div');
+          row.className = 'ed-adj-point-row';
+          const mkNum = (val, set) => {
+            const inp = document.createElement('input');
+            inp.type = 'number'; inp.min = 0; inp.max = 255; inp.value = val;
+            inp.setAttribute('aria-label', 'Ponto ' + (k + 1));
+            inp.onchange = () => { set(clampNum(inp.value, 0, 255, val)); buildControls(); live(false); };
+            return inp;
+          };
+          row.append(
+            mkNum(pt[0], v => { p.points[ch][k][0] = v; p.points[ch] = normalizeCurvePoints(p.points[ch]); }),
+            document.createTextNode('→'),
+            mkNum(pt[1], v => { p.points[ch][k][1] = v; }));
+          if (k > 0 && k < p.points[ch].length - 1) {
+            const del = document.createElement('button');
+            del.type = 'button';
+            del.className = 'mini-btn';
+            del.textContent = '✕';
+            del.title = 'Remover ponto';
+            del.onclick = () => {
+              ensureUndo();
+              p.points[ch].splice(k, 1);
+              buildControls();
+              live(false);
+            };
+            row.appendChild(del);
+          }
+          ptsBox.appendChild(row);
+        });
+        advBody.querySelectorAll('.ed-adj-points').forEach(el => el.remove());
+        ptsBox.className = 'ed-adj-points';
+        advBody.appendChild(ptsBox);
+      } else if (type === 'hue-saturation') {
+        controls.append(
+          sliderRow('Matiz', -180, 180, 1, () => p.hue, v => { p.hue = v; }),
+          sliderRow('Saturação', -100, 100, 1, () => p.saturation, v => { p.saturation = v; }),
+          sliderRow('Luminosidade', -100, 100, 1, () => p.lightness, v => { p.lightness = v; }),
+          checkRow('Colorir (matiz única)', () => p.colorize, v => {
+            p.colorize = v;
+            if (v && p.saturation === 0) p.saturation = 25;
+            buildControls();
+          }));
+      } else if (type === 'color-balance') {
+        [['shadows', 'Sombras'], ['midtones', 'Meios-tons'], ['highlights', 'Realces']]
+          .forEach(([key, label]) => {
+            const head = document.createElement('div');
+            head.className = 'ed-adj-group-label';
+            head.textContent = label;
+            controls.appendChild(head);
+            [['Ciano ↔ Vermelho', 0], ['Magenta ↔ Verde', 1], ['Amarelo ↔ Azul', 2]]
+              .forEach(([lab, c]) => {
+                controls.appendChild(sliderRow(lab, -100, 100, 1,
+                  () => p[key][c], v => { p[key][c] = v; }));
+              });
+          });
+        advBody.appendChild(checkRow('Preservar luminosidade',
+          () => p.preserveLuminosity, v => { p.preserveLuminosity = v; }));
+      } else if (type === 'black-white') {
+        [['reds', 'Vermelhos'], ['yellows', 'Amarelos'], ['greens', 'Verdes'],
+         ['cyans', 'Cianos'], ['blues', 'Azuis'], ['magentas', 'Magentas']]
+          .forEach(([key, label]) => {
+            controls.appendChild(sliderRow(label, -200, 300, 1,
+              () => p[key], v => { p[key] = v; }));
+          });
+      } else if (type === 'gradient-map') {
+        p.stops.forEach((stop, k) => {
+          const row = document.createElement('div');
+          row.className = 'ed-adj-stop-row';
+          const col = document.createElement('input');
+          col.type = 'color';
+          col.value = stop[1];
+          col.setAttribute('aria-label', 'Cor da parada ' + (k + 1));
+          col.oninput = () => { stop[1] = col.value; live(true); };
+          col.onchange = () => live(false);
+          const pos = document.createElement('input');
+          pos.type = 'range';
+          pos.min = 0; pos.max = 100; pos.value = Math.round(stop[0] * 100);
+          pos.setAttribute('aria-label', 'Posição da parada ' + (k + 1));
+          pos.oninput = () => { stop[0] = Number(pos.value) / 100; live(true); };
+          pos.onchange = () => { buildControls(); live(false); };
+          row.append(col, pos);
+          if (p.stops.length > 2) {
+            const del = document.createElement('button');
+            del.type = 'button';
+            del.className = 'mini-btn';
+            del.textContent = '✕';
+            del.title = 'Remover parada';
+            del.onclick = () => {
+              ensureUndo();
+              p.stops.splice(k, 1);
+              buildControls();
+              live(false);
+            };
+            row.appendChild(del);
+          }
+          controls.appendChild(row);
+        });
+        const addStop = document.createElement('button');
+        addStop.type = 'button';
+        addStop.className = 'mini-btn';
+        addStop.textContent = '+ Parada';
+        addStop.onclick = () => {
+          ensureUndo();
+          p.stops.push([0.5, '#808080']);
+          l.adjustment = normalizeAdjustment(l.adjustment);
+          buildControls();
+          live(false);
+        };
+        controls.append(addStop,
+          checkRow('Inverter gradiente', () => p.reverse, v => { p.reverse = v; }));
+      } else if (type === 'posterize') {
+        controls.appendChild(sliderRow('Níveis', 2, 255, 1,
+          () => p.levels, v => { p.levels = v; }));
+      } else if (type === 'invert') {
+        const note = document.createElement('p');
+        note.className = 'ed-adj-hint';
+        note.textContent = 'Inverte as cores do composto abaixo. ' +
+          'Use opacidade/máscara/recorte (Avançado) para dosar o efeito.';
+        controls.appendChild(note);
+      }
+    }
+    buildControls();
+
+    // Avançado: camada (opacidade/blend/recorte/visível).
+    const below = state.layers[i - 1];
+    const canClip = !!below && !below.isGroup && !below.isGuide3D &&
+      below.kind !== 'bleed-marks' && !isAdjustmentLayer(below);
+    advBody.append(
+      sliderRow('Opacidade do ajuste', 0, 100, 1,
+        () => Math.round(l.opacity * 100), v => { l.opacity = v / 100; }),
+      checkRow('Visível (ligado)', () => l.visible, v => { l.visible = v; }));
+    const blendRow = document.createElement('label');
+    blendRow.className = 'ed-adj-row';
+    const blendName = document.createElement('span');
+    blendName.textContent = 'Mesclagem';
+    const blendSel = document.createElement('select');
+    blendSel.setAttribute('aria-label', 'Mesclagem do ajuste');
+    [...($('ed-blend') ? $('ed-blend').options : [])].forEach(o => {
+      const op = document.createElement('option');
+      op.value = o.value; op.textContent = o.textContent;
+      blendSel.appendChild(op);
+    });
+    if (!blendSel.options.length) {
+      const op = document.createElement('option');
+      op.value = 'source-over'; op.textContent = 'Normal';
+      blendSel.appendChild(op);
+    }
+    blendSel.value = l.blend || 'source-over';
+    blendSel.onchange = () => { ensureUndo(); l.blend = blendSel.value; live(false); };
+    blendRow.append(blendName, blendSel);
+    advBody.appendChild(blendRow);
+    const clipCheck = checkRow('Recortar para a camada de baixo (clipping)',
+      () => l.clipToBelow, v => { l.clipToBelow = v; });
+    if (!canClip && !l.clipToBelow) {
+      clipCheck.querySelector('input').disabled = true;
+      clipCheck.title = 'Precisa de uma camada de desenho logo abaixo.';
+    }
+    advBody.appendChild(clipCheck);
+
+    let closed = false;
+    function close(apply) {
+      if (closed) return;
+      closed = true;
+      ov.remove();
+      state._adjPreviewReduced = false;
+      if (!apply && pushed) {
+        l.adjustment = snapshot.adjustment;
+        l.opacity = snapshot.opacity;
+        l.blend = snapshot.blend;
+        l.clipToBelow = snapshot.clipToBelow;
+        l.visible = snapshot.visible;
+        state.undoStack.pop(); // o undo da 1ª mudança sai junto
+      }
+      if (apply) l.adjustment = normalizeAdjustment(l.adjustment);
+      if (apply && actPanel.pendingAdjStep && actPanel.recording &&
+          !actPanel.applying) {
+        // Ações (4.2): parâmetros finais do diálogo no passo gravado.
+        const step = normalizeActionStep({ cmd: 'adjustment', params: {
+          type: l.adjustment.type, params: l.adjustment.params,
+          opacity: Math.round(l.opacity * 100),
+          blend: l.blend || 'source-over',
+          maskFromSelection:
+            !!actPanel.pendingAdjStep.params.maskFromSelection } });
+        if (step) actPanel.pendingAdjStep.params = step.params;
+        actPanel.pendingAdjStep = null;
+        actSaveStore(); actRenderPanel();
+      }
+      state._thumbDirty = true;
+      renderLayersList();
+      renderAll();
+      const el = document.querySelector(
+        '#ed-layers-list .ed-layer-name[aria-selected="true"]');
+      if (el) el.focus();
+    }
+    cancelBtn.onclick = () => close(false);
+    applyBtn.onclick = () => close(true);
+    ov.addEventListener('pointerdown', ev => { if (ev.target === ov) close(false); });
+    ov.addEventListener('keydown', ev => {
+      if (ev.key === 'Escape') { ev.preventDefault(); close(false); }
+    });
+    renderLayersList();
+    const first = controls.querySelector('input, select, button');
+    if (first) first.focus();
+  };
+
   function closeLayerContextMenu(returnFocus) {
     const m = $('ed-layer-context-menu');
     if (m) m.remove();
@@ -4056,7 +13725,7 @@
       case 'properties': openLayerPropertiesDialog(idx); break;
       case 'rename': {
         const nn = prompt('Nome da camada:', l.name);
-        if (nn && nn.trim() && nn.trim() !== l.name) { pushUndo(); l.name = nn.trim(); renderLayersList(); }
+        if (nn && nn.trim() && nn.trim() !== l.name) { pushUndo(); l.name = nn.trim(); renderLayersList(); actRecord('rename_layer', { name: l.name }); }
         break;
       }
       case 'toggle-visible':
@@ -4076,6 +13745,33 @@
       case 'down2': moveLayerUnit(idx, -2); break;
       case 'back': moveLayerUnit(idx, 'back'); break;
       case 'duplicate': duplicateLayerAt(idx); break;
+      case 'edit-adjustment': window.edEditAdjustment(idx); break;
+      case 'adjust-add': window.edOpenAdjustmentPicker(idx); break;
+      case 'vector-add': window.edAddVectorLayer(idx); break;
+      case 'panel-add': window.edAddPanel(idx); break;
+      case 'balloon-add': window.edAddBalloon(idx); break;
+      case 'tone-add': window.edAddTone(idx); break;
+      case 'balloon-edit': state.activeLayer = idx; openComicDialog('balloon', l); break;
+      case 'linked-panel': window.edEditLinked(idx); break;
+      case 'linked-update': state.activeLayer = idx; window.edUpdateLinked(idx); break;
+      case 'linked-edit-source': state.activeLayer = idx; window.edEditLinkedSource(idx); break;
+      case 'linked-relink': state.activeLayer = idx; window.edRelinkLinked(idx); break;
+      case 'linked-placement': state.activeLayer = idx; window.edLinkedPlacement(idx); break;
+      case 'linked-unlink': state.activeLayer = idx; window.edUnlinkLayer(idx); break;
+      case 'linked-new': window.edAddLinked(idx); break;
+      case 'balloon-drag': window.edEditBalloon(idx); break;
+      case 'tone-edit': window.edEditTone(idx); break;
+      case 'comic-rasterize':
+        if (confirm('Rasterizar "' + l.name + '"? Vira pixels e deixa de ser editável (Ctrl+Z desfaz).')) window.edRasterizeComicLayer(idx);
+        break;
+      case 'panel-edit': window.edEditPanel(idx); break;
+      case 'panel-split-down': window.edSplitPanelDiagonal(idx, 'down'); break;
+      case 'panel-split-up': window.edSplitPanelDiagonal(idx, 'up'); break;
+      case 'panel-frame': { const o = panelOwnerLayer(l); if (o) openComicDialog('panel', o); break; }
+      case 'vector-edit': window.edEditVectorPoints(idx); break;
+      case 'vector-rasterize':
+        if (confirm('Rasterizar "' + l.name + '"? Os traços viram pixels e deixam de ser editáveis (Ctrl+Z desfaz).')) window.edRasterizeVectorLayer(idx);
+        break;
       case 'merge-down': window.edMergeDown(); break;
       case 'merge-visible': window.edMergeVisible(); break;
       case 'merge-linked': window.edMergeLinked(); break;
@@ -4089,6 +13785,17 @@
         renderLayersList(); renderAll();
         break;
       }
+      case 'mask-add-white': window.edAddLayerMask('white', idx); break;
+      case 'mask-add-black': window.edAddLayerMask('black', idx); break;
+      case 'mask-add-selection': window.edAddLayerMask('selection', idx); break;
+      case 'mask-add-selection-inverted': window.edAddLayerMask('selection-inverted', idx); break;
+      case 'mask-edit-toggle': window.edEditMask(idx, !editingMask(l)); break;
+      case 'mask-view-toggle': window.edToggleMaskView(idx); break;
+      case 'mask-toggle-enabled': window.edToggleMaskEnabled(idx); break;
+      case 'mask-invert': window.edInvertLayerMask(idx); break;
+      case 'mask-apply': window.edApplyLayerMask(idx); break;
+      case 'mask-discard': window.edDiscardLayerMask(idx); break;
+      case 'clip-toggle': window.edToggleClipToBelow(idx); break;
       case 'toggle-nest': window.edToggleNest(idx); break;
       case 'toggle-linked': pushUndo(); l.linked = !l.linked; renderLayersList(); renderAll(); break;
       case 'toggle-ref':
@@ -4388,8 +14095,10 @@
       return;
     }
     pushUndo();
+    if (state.maskViewLayerId === l.id) state.maskViewLayerId = null;
     state.layers.splice(idx, 1);
     state.activeLayer = Math.max(0, Math.min(state.activeLayer, state.layers.length - 1));
+    if (state.editTarget === 'mask' && !editingMask(curLayer())) state.editTarget = 'layer';
     renderLayersList();
     renderAll();
   }
@@ -4423,6 +14132,7 @@
     if (keepView) { if (state.w !== prevW || state.h !== prevH) edFitView(); else renderAll(); }
     else edFitView();
     renderPagesStrip();
+    if (histPanel.open) histRenderPanel(); // snapshots são por página (4.1)
   }
 
   window.edSwitchPage = async function (idx) {
@@ -4485,6 +14195,7 @@
       bleed: { ...(cur.bleed || {}) },
       marks: { ...(cur.marks || {}) },
       symmetry: normalizeSymmetryMeta(cur.symmetry),
+      rulers: normalizeRulersMeta(cur.rulers),
       layout_id: cur.layout_id,
     });
     // Página nova do miolo entra depois da ativa — salvo quando a ativa
@@ -4514,6 +14225,7 @@
     // uma segunda capa/alerta/lombada (o .btpic v2 só admite uma de cada).
     // A cópia nasce como página do miolo.
     meta.alt_panels = pageAltPanels(src.meta); // cópia própria, sem compartilhar a lista
+    meta.rulers = normalizeRulersMeta(src.meta.rulers); // idem: réguas próprias
     meta.is_cover_front = false; meta.is_cover_back = false;
     meta.is_alert = false; meta.is_spine = false;
     meta.btmask = null; // cópia não herda vínculo de humor: duplicado não sobrescreve o slot
@@ -4538,6 +14250,7 @@
     if (!confirm(`Apagar a página ${n} ("${(curPageMeta() || {}).title || ''}")? Esta ação não pode ser desfeita.`)) return;
     // Apagar uma página de uma dupla fixa desfaz a dupla: a parceira volta ao normal.
     const partner = spreadPairPartner(state.pages.map(e => e.meta), state.activePage);
+    histReleaseEntry(curPageEntry()); // libera snapshots da página (4.1)
     state.pages.splice(state.activePage, 1);
     if (partner != null) {
       const pIdx = partner > state.activePage ? partner - 1 : partner;
@@ -5351,6 +15064,7 @@
     state.activeLayer += 1;
     renderLayersList();
     renderAll();
+    actRecord('add_layer', { name: '' }); // ações/macros (4.2)
   };
 
   window.edDupLayer = function () {
@@ -5360,13 +15074,42 @@
 
   window.edMergeDown = function () {
     if (state.activeLayer <= 0) return;
+    if ((isVectorLayer(state.layers[state.activeLayer]) ||
+         isVectorLayer(state.layers[state.activeLayer - 1])) &&
+        !confirm('✒ Mesclar rasteriza a camada vetorial: os traços viram pixels e deixam de ser editáveis (Ctrl+Z desfaz). Mesclar assim mesmo?')) {
+      return;
+    }
+    if ((isComicLayer(state.layers[state.activeLayer]) ||
+         isComicLayer(state.layers[state.activeLayer - 1])) &&
+        !confirm('💬 Mesclar rasteriza o balão/retícula: vira pixels e deixa de ser editável (Ctrl+Z desfaz). Mesclar assim mesmo?')) {
+      return;
+    }
+    if ((isLinkedLayer(state.layers[state.activeLayer]) ||
+         isLinkedLayer(state.layers[state.activeLayer - 1])) &&
+        !confirm('🧩 Mesclar desvincula o objeto inteligente: vira pixels e para de acompanhar a fonte (Ctrl+Z desfaz). Mesclar assim mesmo?')) {
+      return;
+    }
+    if (isAdjustmentLayer(state.layers[state.activeLayer]) ||
+        isAdjustmentLayer(state.layers[state.activeLayer - 1])) {
+      if (window.setStatus) setStatus('◐ Mesclar com a de baixo não vale para camada de ajuste (o efeito é sobre o composto) — use Mesclar visíveis para queimar o ajuste, ou exclua/desligue o ajuste.');
+      return;
+    }
     pushUndo();
     const top = state.layers[state.activeLayer];
     const bot = state.layers[state.activeLayer - 1];
+    detachCowLayer(bot); // mesclar desenha na de baixo (snapshot 4.1)
+    const plan = clipBasePlan(state.layers);
+    const src = plan[state.activeLayer] === state.activeLayer - 1
+      ? clippedCanvas(top, bot) : maskedCanvas(top);
     bot.ctx.save();
     bot.ctx.globalAlpha = top.opacity;
-    bot.ctx.drawImage(top.canvas, 0, 0);
+    bot.ctx.globalCompositeOperation = top.blend || 'source-over';
+    bot.ctx.drawImage(src, 0, 0);
     bot.ctx.restore();
+    if (isVectorLayer(bot)) { delete bot.kind; delete bot.vector; }
+    if (isComicLayer(bot)) { delete bot.kind; delete bot.balloon; delete bot.tone; }
+    if (isLinkedLayer(bot)) { delete bot.kind; delete bot.linkSource; }
+    touchLayerPixels(bot);
     state.layers.splice(state.activeLayer, 1);
     state.activeLayer -= 1;
     renderLayersList();
@@ -5379,6 +15122,28 @@
       alert('É necessário pelo menos 2 camadas correspondentes para mesclar.');
       return;
     }
+    if (picked.some(l => isVectorLayer(l)) &&
+        !confirm('✒ Mesclar rasteriza a(s) camada(s) vetorial(is): os traços viram pixels e deixam de ser editáveis (Ctrl+Z desfaz). Mesclar assim mesmo?')) {
+      return;
+    }
+    if (picked.some(l => isComicLayer(l)) &&
+        !confirm('💬 Mesclar rasteriza balão(ões)/retícula(s): viram pixels e deixam de ser editáveis (Ctrl+Z desfaz). Mesclar assim mesmo?')) {
+      return;
+    }
+    if (picked.some(l => isLinkedLayer(l)) &&
+        !confirm('🧩 Mesclar desvincula o(s) objeto(s) inteligente(s): viram pixels e param de acompanhar a fonte (Ctrl+Z desfaz). Mesclar assim mesmo?')) {
+      return;
+    }
+    if (picked.some(l => isAdjustmentLayer(l))) {
+      const adjIdx0 = state.layers.findIndex(l => picked.includes(l) && isAdjustmentLayer(l));
+      const belowOutside0 = state.layers.slice(0, adjIdx0).some(l =>
+        !l.isGroup && !picked.includes(l) && resolveLayerProps(l).visible &&
+        !resolveLayerProps(l).isRef);
+      if (belowOutside0) {
+        alert('◐ O ajuste afeta camadas abaixo que não entraram na mescla. Use "Mesclar visíveis" para queimar o ajuste sem mudar a aparência.');
+        return;
+      }
+    }
     pushUndo();
     const out = createLayer(mergedName, state.w, state.h);
     const panelOwner = picked.find(l => l.panelPoly);
@@ -5386,8 +15151,33 @@
       out.panelPoly = panelOwner.panelPoly.map(p => [p[0], p[1]]);
       out.panelOverflow = !!panelOwner.panelOverflow;
       out.panelHiddenFrame = !!panelOwner.panelHiddenFrame;
+      if (panelOwner.panelFrame) out.panelFrame = JSON.parse(JSON.stringify(panelOwner.panelFrame));
     }
+    if (picked.some(l => isAdjustmentLayer(l))) {
+      // Ajuste no subconjunto: compõe só o que entrou, em ordem. Se há
+      // camada visível abaixo do ajuste fora do subconjunto, o efeito
+      // sobre ela se perderia — bloqueia em vez de mudar a aparência.
+      const included = state.layers.map(l => picked.includes(l));
+      const comp = composeLayersToCanvas(state.layers, state.w, state.h, {
+        included, useCache: false, drawPanelFrames: true, tag: 'merge',
+      });
+      out.ctx.drawImage(comp, 0, 0);
+      const firstIdx2 = state.layers.findIndex(l => picked.includes(l));
+      const remaining2 = state.layers.filter(l => !picked.includes(l));
+      remaining2.splice(Math.min(firstIdx2, remaining2.length), 0, out);
+      state.layers = remaining2;
+      state.activeLayer = state.layers.indexOf(out);
+      renderLayersList();
+      renderAll();
+      return;
+    }
+    const plan = clipBasePlan(state.layers);
     picked.forEach(l => {
+      const baseIdx = plan[state.layers.indexOf(l)];
+      const base = baseIdx >= 0 ? state.layers[baseIdx] : null;
+      // Recortada cuja base não entra na mescla: a aparência dela
+      // depende da base, então fica fora em vez de vazar inteira.
+      if (base && !picked.includes(base)) return;
       const rp = resolveLayerProps(l);
       out.ctx.save();
       out.ctx.globalAlpha = rp.opacity;
@@ -5398,7 +15188,7 @@
         out.ctx.closePath();
         out.ctx.clip();
       }
-      out.ctx.drawImage(l.canvas, 0, 0);
+      out.ctx.drawImage(base ? clippedCanvas(l, base) : maskedCanvas(l), 0, 0);
       out.ctx.restore();
     });
     const firstIdx = state.layers.findIndex(l => picked.includes(l));
@@ -5428,6 +15218,8 @@
     const badge = document.querySelector(`.ed-layer-op[data-layer-idx="${state.activeLayer}"]`);
     if (badge) badge.textContent = pct;
     renderAll();
+    actRecord('layer_opacity',
+      { value: Math.round(cur.opacity * 100) }); // coalesce (4.2)
   };
 
   window.edSetLayerBlend = function (val) {
@@ -5436,6 +15228,7 @@
     cur.blend = val || 'source-over';
     state._thumbDirty = true;
     renderAll();
+    actRecord('layer_blend', { mode: cur.blend }); // ações (4.2)
   };
 
   // ---------------- Desenho & Remoção de Fundo ----------------
@@ -5468,7 +15261,62 @@
   // Um ponto do traço: respeita o espaçamento da ponta e depois aplica as simetrias do editor.
   function paintStrokePoint(ctx, x, y, col) {
     if (window.BtBrush && !window.BtBrush.gate(state.brushStroke, x, y, brushOpts(state.tool, state.size, col))) return;
-    applySymmetry(x, y, (px, py) => drawStamp(ctx, px, py, state.tool, state.size, col));
+    const l = curLayer();
+    if (quickMaskOn()) {
+      // Máscara rápida: branco inclui, preto/borracha exclui. Simetria
+      // e pressão (brushOpts) valem iguais; cor vira branco/remoção.
+      ensureSelMaskWritable();
+      const qctx = state.selMask.getContext('2d', { willReadFrequently: true });
+      const rgb = hexToRgba(col || '#ffffff');
+      const lum = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
+      const remove = state.tool === 'eraser' || state.paintTransparent || lum < 128;
+      const wasTransp = state.paintTransparent;
+      state.paintTransparent = false;
+      applySymmetry(x, y, (px, py) => {
+        drawStamp(qctx, px, py, remove ? 'eraser' : 'brush', state.size, '#ffffff');
+      });
+      state.paintTransparent = wasTransp;
+      touchSelMask();
+      return;
+    }
+    applySymmetry(x, y, (px, py) => {
+      if (state.selMask && ctx !== state.selMask.getContext('2d')) {
+        // Seleção raster limita o pincel (feather = força parcial):
+        // carimba num recorte do tamanho da ponta e compõe pelo alfa.
+        const r = Math.ceil(state.size || 1) + (state.tool === 'spray' ? 72 : 4);
+        const tmp = makeMaskCanvas(2 * r + 1, 2 * r + 1);
+        const tg = tmp.getContext('2d');
+        if (state.tool === 'eraser' || state.paintTransparent) {
+          // Borracha no recorte transparente não marcaria nada: carimba
+          // preto opaco e apaga no alvo com destination-out.
+          const wasT = state.paintTransparent;
+          state.paintTransparent = false;
+          drawStamp(tg, r, r, 'brush', state.size, '#000000');
+          state.paintTransparent = wasT;
+        } else {
+          drawStamp(tg, r, r, state.tool, state.size, col);
+        }
+        tg.globalCompositeOperation = 'destination-in';
+        tg.drawImage(state.selMask, px - r, py - r, 2 * r + 1, 2 * r + 1, 0, 0, 2 * r + 1, 2 * r + 1);
+        if (state.tool === 'eraser' || state.paintTransparent) {
+          ctx.save();
+          ctx.globalCompositeOperation = 'destination-out';
+          ctx.drawImage(tmp, px - r, py - r);
+          ctx.restore();
+        } else {
+          ctx.drawImage(tmp, px - r, py - r);
+        }
+      } else {
+        drawStamp(ctx, px, py, state.tool, state.size, col);
+      }
+      // Simetria/Junta/pressão valem igual na máscara: só o retângulo
+      // sujo do cache mascarado/recortado é refeito durante o traço.
+      markLayerDirtyRect(l, px, py, (state.size || 1) + 2);
+      const plan = clipBasePlan(state.layers);
+      state.layers.forEach((m, mi) => {
+        if (plan[mi] >= 0 && state.layers[plan[mi]] === l) markLayerDirtyRect(m, px, py, (state.size || 1) + 2);
+      });
+    });
   }
 
   // ---------------- Carimbo de clonagem ----------------
@@ -5479,7 +15327,7 @@
     if (!aligned || !state.cloneOffset) state.cloneOffset = { x: state.cloneSrc.x - pt.x, y: state.cloneSrc.y - pt.y };
     const all = ($('ed-clone-sample')?.value || 'layer') === 'all';
     const l = curLayer();
-    const src = all ? flattenToCanvas() : (() => { const c = document.createElement('canvas'); c.width = state.w; c.height = state.h; c.getContext('2d').drawImage(l.canvas, 0, 0); return c; })();
+    const src = all ? flattenToCanvas() : (() => { const c = document.createElement('canvas'); c.width = state.w; c.height = state.h; c.getContext('2d').drawImage(maskedCanvas(l), 0, 0); return c; })();
     state.cloneJob = { src, ox: state.cloneOffset.x, oy: state.cloneOffset.y };
     return true;
   }
@@ -5530,16 +15378,38 @@
     }
   }
 
+  // Estabilizador (Fase 2.1): pixel art = página livre pequena (sem papel,
+  // lado <= 512, os presets de sprite) — ali ele é ignorado para o pixel
+  // cair onde a mão mandou. Papel/mangá/ilustração grande estabiliza.
+  // scale = px do canvas por px de tela (1/zoom): a corda tem o mesmo
+  // tamanho na tela em qualquer zoom.
+  function stabPixelArt() {
+    const m = curPageMeta();
+    return (!m || !m.paper || m.paper === 'custom') && Math.max(state.w, state.h) <= 512;
+  }
+  function stabPoint(pt) {
+    if (!window.BtBrush || !window.BtBrush.stabilizePoint || !state.brushStroke) return { x: pt.x, y: pt.y };
+    const sp = window.BtBrush.stabilizePoint(state.brushStroke, pt.x, pt.y,
+      { pixelArt: stabPixelArt(), scale: 1 / Math.max(0.05, state.zoom || 1) });
+    return { x: Math.round(sp.x), y: Math.round(sp.y) };
+  }
+  function stabFinishPoints(rawPt) {
+    if (!window.BtBrush || !window.BtBrush.finishStabilizer || !state.brushStroke || !rawPt) return [];
+    return window.BtBrush.finishStabilizer(state.brushStroke, rawPt)
+      .map(q => ({ x: Math.round(q.x), y: Math.round(q.y) }));
+  }
+
   function colorDist(d, idx, r, g, b, a) {
     return Math.abs(d[idx] - r) + Math.abs(d[idx + 1] - g) + Math.abs(d[idx + 2] - b) + Math.abs(d[idx + 3] - a);
   }
 
-  function floodAction(startX, startY, eraseMode) {
+  function floodAction(startX, startY, eraseMode, targetCtx) {
     const l = curLayer();
     if (!l) return;
     const w = state.w, h = state.h;
     if (startX < 0 || startY < 0 || startX >= w || startY >= h) return;
-    const img = l.ctx.getImageData(0, 0, w, h);
+    const fctx = targetCtx || l.ctx;
+    const img = fctx.getImageData(0, 0, w, h);
     const d = img.data;
     const i0 = (startY * w + startX) * 4;
     const sr = d[i0], sg = d[i0 + 1], sb = d[i0 + 2], sa = d[i0 + 3];
@@ -5548,6 +15418,9 @@
     if (eraseMode && sa === 0) return;
 
     const tol = state.tol * 3;
+    // Seleção limita o balde/varinha; feather mistura proporcional.
+    const selPlane = (!quickMaskOn() && hasSelection()) ? selectionAlphaPlane() : null;
+    if (selPlane && selPlane[startY * w + startX] === 0) return;
     const visited = new Uint8Array(w * h);
     const stack = [startX, startY];
     while (stack.length) {
@@ -5557,24 +15430,42 @@
       if (visited[p]) continue;
       const idx = p * 4;
       if (colorDist(d, idx, sr, sg, sb, sa) > tol) continue;
+      if (selPlane && selPlane[p] === 0) continue;
       visited[p] = 1;
-      d[idx] = tr; d[idx + 1] = tg; d[idx + 2] = tb; d[idx + 3] = ta;
+      if (selPlane && selPlane[p] < 255) {
+        const a = selPlane[p] / 255;
+        d[idx] = Math.round(d[idx] * (1 - a) + tr * a);
+        d[idx + 1] = Math.round(d[idx + 1] * (1 - a) + tg * a);
+        d[idx + 2] = Math.round(d[idx + 2] * (1 - a) + tb * a);
+        d[idx + 3] = Math.round(d[idx + 3] * (1 - a) + ta * a);
+      } else {
+        d[idx] = tr; d[idx + 1] = tg; d[idx + 2] = tb; d[idx + 3] = ta;
+      }
       if (x > 0) stack.push(x - 1, y);
       if (x + 1 < w) stack.push(x + 1, y);
       if (y > 0) stack.push(x, y - 1);
       if (y + 1 < h) stack.push(x, y + 1);
     }
-    l.ctx.putImageData(img, 0, 0);
+    fctx.putImageData(img, 0, 0);
   }
 
   window.edRemoveBgCorners = function () {
     const l = curLayer();
     if (!l) return;
+    if (isLinkedLayer(l) && !editingMask(l)) {
+      if (window.setStatus) setStatus('🧩 Remover fundo é operação raster — na vinculada use a máscara 🎭 ou desvincule antes.');
+      return;
+    }
+    if (isVectorLayer(l) && !editingMask(l)) {
+      if (window.setStatus) setStatus('✒ Remover fundo é operação raster — na camada vetorial use a borracha (apaga trecho) ou rasterize antes.');
+      return;
+    }
     pushUndo();
     [[0, 0], [state.w - 1, 0], [0, state.h - 1], [state.w - 1, state.h - 1]].forEach(([cx, cy]) => {
       floodAction(cx, cy, true);
     });
     renderAll();
+    actRecord('remove_bg_corners', { tolerance: state.tol }); // (4.2)
   };
 
   function clearColorOnLayer(l, hexColor) {
@@ -5593,6 +15484,14 @@
   window.edRemoveSelectedColor = function () {
     const l = curLayer();
     if (!l) return;
+    if (isLinkedLayer(l) && !editingMask(l)) {
+      if (window.setStatus) setStatus('🧩 Remover cor é operação raster — na vinculada use a máscara 🎭 ou desvincule antes.');
+      return;
+    }
+    if (isVectorLayer(l) && !editingMask(l)) {
+      if (window.setStatus) setStatus('✒ Remover cor é operação raster — na camada vetorial apague o trecho/traço ou rasterize antes.');
+      return;
+    }
     pushUndo();
     clearColorOnLayer(l, $('ed-color').value);
     renderAll();
@@ -5638,8 +15537,13 @@
 
   window.edApplyTranspColor = function (allLayers) {
     const keyHex = $('ed-transp-color')?.value || '#ff00ff';
+    const all = allLayers ? state.layers : [curLayer()].filter(Boolean);
+    const targets = all.filter(l => (!isVectorLayer(l) && !isLinkedLayer(l)) || editingMask(l));
+    if (targets.length < all.length && window.setStatus) {
+      setStatus('✒🧩 Camada(s) vetorial(is)/vinculada(s) pulada(s) na cor transparente (operação raster dessincronizaria o editável/fonte).');
+    }
+    if (!targets.length) return;
     pushUndo();
-    const targets = allLayers ? state.layers : [curLayer()].filter(Boolean);
     targets.forEach(l => clearColorOnLayer(l, keyHex));
     renderAll();
   };
@@ -5903,6 +15807,107 @@
   // e às marcações de sangria (isRef). O toggle "Mostrar guias" (ou o modo
   // 'off') esconde as linhas; o ponto central continua arrastável enquanto o
   // modo estiver ligado.
+
+  // Overlay das réguas (Fase 2.3): só no canvas do palco, nunca camada —
+  // achatado/PNG/PDF/PSD/SVG/miniatura não veem. Leque leve: fugas ligadas
+  // aos cantos/meios da página, horizonte, paralelas e círculos espaçados;
+  // alças só da régua ativa e só com o painel aberto (editar sem roubar
+  // o desenho quando o painel está fechado). Na Junta fica suspenso.
+  function drawRulerGuides(ctx, ox, oy, vpW, vpH) {
+    if (state.joined || !state.rulers || !state.rulers.show) return;
+    const m = state.rulers;
+    if (!m.items.length) return;
+    const z = state.zoom;
+    const sx = x => ox + x * z, sy = y => oy + y * z;
+    const diag = Math.hypot(state.w, state.h);
+    ctx.save();
+    ctx.beginPath(); ctx.rect(0, 0, vpW, vpH); ctx.clip();
+    m.items.forEach(item => {
+      if (!item.visible) return;
+      const active = item.id === m.activeId;
+      const snapOn = m.enabled && item.enabled && m.strength > 0;
+      ctx.strokeStyle = !snapOn ? 'rgba(139,148,158,0.45)'
+        : active ? 'rgba(56,189,248,0.55)' : 'rgba(56,189,248,0.30)';
+      ctx.lineWidth = 1;
+      ctx.setLineDash(snapOn ? [] : [4, 4]);
+      if (item.kind === 'perspective') {
+        const anchors = [[0, 0], [state.w / 2, 0], [state.w, 0],
+          [0, state.h / 2], [state.w, state.h / 2],
+          [0, state.h], [state.w / 2, state.h], [state.w, state.h]];
+        ctx.beginPath();
+        item.points.forEach(vp => anchors.forEach(([ax, ay]) => {
+          ctx.moveTo(sx(vp.x), sy(vp.y));
+          ctx.lineTo(sx(ax), sy(ay));
+        }));
+        ctx.stroke();
+        const seg = rulerHorizonSegment(item, { x: state.w / 2, y: state.h / 2 });
+        if (seg) {
+          ctx.strokeStyle = snapOn ? 'rgba(255,193,7,0.85)' : 'rgba(139,148,158,0.6)';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(sx(seg[0].x), sy(seg[0].y));
+          ctx.lineTo(sx(seg[1].x), sy(seg[1].y));
+          ctx.stroke();
+        }
+      } else if (item.kind === 'parallel') {
+        const c = item.center || { x: state.w / 2, y: state.h / 2 };
+        const th = (item.angle * Math.PI) / 180;
+        const dx = Math.cos(th), dy = Math.sin(th);
+        const step = Math.max(16, diag / 10);
+        ctx.beginPath();
+        for (let k = -6; k <= 6; k++) {
+          const px = c.x - dy * step * k, py = c.y + dx * step * k;
+          ctx.moveTo(sx(px - dx * diag), sy(py - dy * diag));
+          ctx.lineTo(sx(px + dx * diag), sy(py + dy * diag));
+        }
+        ctx.stroke();
+      } else if (item.kind === 'concentric') {
+        const c = item.center || { x: state.w / 2, y: state.h / 2 };
+        const step = Math.max(16, diag / 12);
+        ctx.beginPath();
+        for (let r = step; r <= diag * 0.75; r += step) {
+          ctx.moveTo(sx(c.x) + r * z, sy(c.y));
+          ctx.arc(sx(c.x), sy(c.y), r * z, 0, Math.PI * 2);
+        }
+        ctx.stroke();
+      }
+      ctx.setLineDash([]);
+      if (!active || !state.rulerPanelOpen) return;
+      const handle = (x, y, label) => {
+        ctx.beginPath();
+        ctx.arc(sx(x), sy(y), 7, 0, Math.PI * 2);
+        ctx.fillStyle = '#38bdf8';
+        ctx.fill();
+        ctx.strokeStyle = '#0f1115';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        if (label) {
+          ctx.fillStyle = '#0f1115';
+          ctx.font = 'bold 9px sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(label, sx(x), sy(y) + 0.5);
+        }
+      };
+      if (item.kind === 'perspective') {
+        const seg = rulerHorizonSegment(item, { x: state.w / 2, y: state.h / 2 });
+        if (seg) {
+          const mx = (seg[0].x + seg[1].x) / 2, my = (seg[0].y + seg[1].y) / 2;
+          ctx.fillStyle = '#ffc107';
+          ctx.strokeStyle = '#0f1115';
+          ctx.lineWidth = 1.5;
+          ctx.fillRect(sx(mx) - 10, sy(my) - 4, 20, 8);
+          ctx.strokeRect(sx(mx) - 10, sy(my) - 4, 20, 8);
+        }
+        item.points.forEach((vp, i) => handle(vp.x, vp.y, String(i + 1)));
+      } else {
+        const c = item.center || { x: state.w / 2, y: state.h / 2 };
+        handle(c.x, c.y, '+');
+      }
+    });
+    ctx.restore();
+  }
+
   function drawSymmetryGuides(ctx, ox, oy, vpW, vpH) {
     if (state.joined) return; // suspensa na Junta, como o espelho (ver mirrorShapePoint)
     if (!state.sym || state.sym.mode === 'off') return;
@@ -5935,44 +15940,149 @@
 
   // Achatado de um payload de página que NÃO é a ativa (para o spread): cria
   // um canvas temporário sem tocar em state.layers. Devolve Promise<canvas>.
-  async function flattenPayloadToCanvas(payload) {
+  async function flattenPayloadToCanvas(payload, opts) {
     const w = Math.max(1, payload.w || 32), h = Math.max(1, payload.h || 32);
     const out = document.createElement('canvas');
     out.width = w; out.height = h;
     const octx = out.getContext('2d');
-    octx.fillStyle = '#ffffff'; octx.fillRect(0, 0, w, h);
+    if (!(opts && opts.transparent)) { octx.fillStyle = '#ffffff'; octx.fillRect(0, 0, w, h); }
     octx.imageSmoothingEnabled = false;
-    for (const ld of payload.layers || []) {
-      if (ld.visible === false) continue;
-      if (ld.isRef) continue;
+    const loadImg = url => new Promise(res => {
+      if (!url) { res(null); return; }
+      const im = new Image();
+      im.onload = () => res(im);
+      im.onerror = () => res(null);
+      im.src = url;
+    });
+    const layers = payload.layers || [];
+    const imgs = await Promise.all(layers.map(ld => loadImg(ld.data_url)));
+    const masks = await Promise.all(layers.map(ld => loadImg(ld.mask_data_url)));
+    // Página parceira com ajuste: compõe a pilha inteira (fundo branco,
+    // como o achatado do spread) com o mesmo compositor do palco.
+    if (layers.some(ld => normalizeAdjustment(ld.adjustment))) {
+      const pseudo = layers.map((ld, i) => {
+        const nl = createLayer(ld.name || 'Camada', w, h);
+        nl.id = ld.id || nl.id;
+        nl.visible = ld.visible !== false;
+        nl.opacity = ld.opacity != null ? ld.opacity : 1;
+        nl.blend = ld.blend || 'source-over';
+        if (ld.isGroup) nl.isGroup = true;
+        if (ld.groupId) nl.groupId = ld.groupId;
+        if (ld.isRef) nl.isRef = true;
+        if (ld.isGuide3D) nl.isGuide3D = true;
+        if (ld.exportable) nl.exportable = true;
+        if (ld.guide3d) nl.guide3d = ld.guide3d;
+        if (ld.panelPoly) nl.panelPoly = normalizePanelPoly(ld.panelPoly);
+        if (ld.panelOverflow) nl.panelOverflow = true;
+        if (ld.panelHiddenFrame) nl.panelHiddenFrame = true;
+        if (ld.panelFrame) nl.panelFrame = normalizePanelFrame(ld.panelFrame);
+        if (ld.clipToBelow) nl.clipToBelow = true;
+        const adj = normalizeAdjustment(ld.adjustment);
+        if (adj && !nl.isGroup) { nl.kind = 'adjustment'; nl.adjustment = adj; }
+        if (imgs[i] && !nl.isGroup && !isAdjustmentLayer(nl)) nl.ctx.drawImage(imgs[i], 0, 0, w, h);
+        if (masks[i] && !nl.isGroup) {
+          const mc = makeMaskCanvas(w, h, '#ffffff');
+          mc.getContext('2d').drawImage(masks[i], 0, 0, w, h);
+          attachMask(nl, mc, ld.maskEnabled !== false);
+        }
+        return nl;
+      });
+      const groupOf = id => pseudo.find(x => x.id === id && x.isGroup);
+      const propsOf = l => {
+        const grp = l.groupId ? groupOf(l.groupId) : null;
+        return {
+          visible: !!l.visible && (grp ? !!grp.visible : true),
+          opacity: grp ? l.opacity * grp.opacity : l.opacity,
+          isRef: !!l.isRef || (grp ? !!grp.isRef : false),
+          panelPoly: l.panelPoly || (grp ? grp.panelPoly : null),
+          panelOverflow: !!(l.panelOverflow || (grp && grp.panelOverflow)),
+          panelHiddenFrame: !!(l.panelHiddenFrame || (grp && grp.panelHiddenFrame)),
+          panelFrame: panelFrameOf(l.panelPoly ? l : (grp || l)),
+        };
+      };
+      const included = pseudo.map(l => {
+        const rp = propsOf(l);
+        if (!rp.visible || rp.isRef || l.isGroup) return false;
+        if (l.isGuide3D) return !!(l.exportable && l.guide3d);
+        return true;
+      });
+      return composeLayersToCanvas(pseudo, w, h, {
+        included, propsOf, background: (opts && opts.transparent) ? '' : '#ffffff', useCache: false,
+        drawPanelFrames: true, tag: 'payload',
+      });
+    }
+    const plan = clipBasePlan(layers);
+    // Canvas de cada camada já com máscara (e recorte) aplicados.
+    const sources = layers.map((ld, i) => {
+      if (ld.isGroup || !imgs[i]) return null;
+      let src = imgs[i];
+      if (masks[i] && ld.maskEnabled !== false) {
+        const tmp = makeMaskCanvas(w, h);
+        const tg = tmp.getContext('2d', { willReadFrequently: true });
+        tg.drawImage(imgs[i], 0, 0, w, h);
+        const mt = makeMaskCanvas(w, h, '#ffffff');
+        mt.getContext('2d').drawImage(masks[i], 0, 0, w, h);
+        const img = tg.getImageData(0, 0, w, h);
+        img.data.set(applyMaskToRgba(img.data, mt.getContext('2d').getImageData(0, 0, w, h).data));
+        tg.putImageData(img, 0, 0);
+        src = tmp;
+      }
+      return src;
+    });
+    layers.forEach((ld, i) => {
+      if (ld.visible === false) return;
+      if (ld.isRef) return;
       if (ld.isGuide3D) {
-        if (!ld.exportable || !ld.guide3d || !window.EdGuide3D) continue;
+        if (!ld.exportable || !ld.guide3d || !window.EdGuide3D) return;
         octx.save();
         octx.globalAlpha = ld.opacity != null ? ld.opacity : 1;
         window.EdGuide3D.render(octx, ld.guide3d, w, h, { hideHandles: true });
         octx.restore();
-        continue;
+        return;
       }
-      if (ld.isGroup || !ld.data_url) continue;
-      await new Promise(res => {
-        const im = new Image();
-        im.onload = () => {
-          octx.save();
-          octx.globalAlpha = ld.opacity != null ? ld.opacity : 1;
-          octx.globalCompositeOperation = ld.blend || 'source-over';
-          if (ld.panelPoly && !ld.panelOverflow) {
-            octx.beginPath();
-            ld.panelPoly.forEach(([px, py], k) => { if (k === 0) octx.moveTo(px, py); else octx.lineTo(px, py); });
-            octx.closePath(); octx.clip();
-          }
-          octx.drawImage(im, 0, 0, w, h);
-          octx.restore();
-          res();
-        };
-        im.onerror = res;
-        im.src = ld.data_url;
-      });
-    }
+      if (ld.isGroup || !sources[i]) return;
+      let src = sources[i];
+      const baseIdx = plan[i];
+      if (baseIdx >= 0) {
+        const base = layers[baseIdx];
+        if (base.visible === false || base.isRef || !sources[baseIdx]) return;
+        const tmp = makeMaskCanvas(w, h);
+        const tg = tmp.getContext('2d');
+        tg.drawImage(src, 0, 0, w, h);
+        tg.globalCompositeOperation = 'destination-in';
+        tg.drawImage(sources[baseIdx], 0, 0, w, h);
+        src = tmp;
+      }
+      const grpLd = ld.groupId
+        ? layers.find(x => x.id === ld.groupId && x.isGroup) : null;
+      const polyLd = ld.panelPoly || (grpLd ? grpLd.panelPoly : null);
+      const overflowLd = ld.panelPoly ? ld.panelOverflow
+        : (grpLd ? grpLd.panelOverflow : false);
+      octx.save();
+      octx.globalAlpha = ld.opacity != null ? ld.opacity : 1;
+      octx.globalCompositeOperation = ld.blend || 'source-over';
+      if (polyLd && !overflowLd) {
+        octx.beginPath();
+        polyLd.forEach(([px, py], k) => { if (k === 0) octx.moveTo(px, py); else octx.lineTo(px, py); });
+        octx.closePath(); octx.clip();
+      }
+      octx.drawImage(src, 0, 0, w, h);
+      octx.restore();
+    });
+    // Molduras dos quadros da página parceira (pasta ou camada).
+    layers.forEach(ld => {
+      if (!ld.panelPoly || ld.panelHiddenFrame || ld.visible === false) return;
+      const fr = normalizePanelFrame(ld.panelFrame) || { width: 2, color: '#000000' };
+      if (fr.width <= 0) return;
+      octx.save();
+      octx.beginPath();
+      ld.panelPoly.forEach(([px, py], k) => { if (k === 0) octx.moveTo(px, py); else octx.lineTo(px, py); });
+      octx.closePath();
+      octx.strokeStyle = fr.color;
+      octx.lineWidth = fr.width;
+      octx.stroke();
+      octx.restore();
+    });
     return out;
   }
   // Desenha a página seguinte do spread (achatada) + dobra. A página seguinte
@@ -6072,10 +16182,76 @@
       ctx.fillRect(ox, oy, drawW, drawH);
     }
 
-    // Camadas
+    // Camadas (Alt+clique na miniatura: a máscara sozinha no palco)
+    const maskViewLayer = state.maskViewLayerId
+      ? state.layers.find(x => x.id === state.maskViewLayerId && x.mask) : null;
+    if (maskViewLayer) {
+      ctx.save();
+      ctx.imageSmoothingEnabled = false;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(ox, oy, drawW, drawH);
+      ctx.drawImage(maskViewLayer.mask.canvas, ox, oy, drawW, drawH);
+      ctx.strokeStyle = '#ff5c8a';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(ox + 1, oy + 1, drawW - 2, drawH - 2);
+      ctx.restore();
+    }
+    const clipPlan = clipBasePlan(state.layers);
+    // Com ajuste visível, o palco mostra o composto da pilha (cache por
+    // trecho; prévia reduzida durante traço/arraste de slider). Prévia
+    // flutuante/forma/transformação entra por cima do composto, como a
+    // prévia sem máscara da 1.1 — declarado, não fingido.
+    const _adjIncluded = state.layers.map(l =>
+      !l.isGroup && resolveLayerProps(l).visible);
+    if (!maskViewLayer && stackHasAdjustment(state.layers, _adjIncluded)) {
+      const _reduced = state.drawing || state._adjPreviewReduced;
+      const _scale = _reduced
+        ? adjustmentPreviewScale(state.w, state.h) : 1;
+      const _comp = composeLayersToCanvas(state.layers, state.w, state.h, {
+        scale: _scale, included: _adjIncluded,
+        cacheFinal: _scale === 1, tag: 'stage',
+      });
+      ctx.save();
+      ctx.imageSmoothingEnabled = _scale < 1;
+      ctx.drawImage(_comp, ox, oy, drawW, drawH);
+      ctx.restore();
+      ctx.save();
+      ctx.imageSmoothingEnabled = false;
+      if (state.floatingSel && !state.selDrag) {
+        ctx.drawImage(state.floatingSel.canvas,
+          ox + state.floatingSel.x * state.zoom,
+          oy + state.floatingSel.y * state.zoom,
+          state.floatingSel.canvas.width * state.zoom,
+          state.floatingSel.canvas.height * state.zoom);
+      }
+      if (state.selDrag) {
+        ctx.drawImage(state.selDrag.canvas,
+          ox + (state.selDrag.origX + state.selDrag.dx) * state.zoom,
+          oy + (state.selDrag.origY + state.selDrag.dy) * state.zoom,
+          state.selDrag.canvas.width * state.zoom,
+          state.selDrag.canvas.height * state.zoom);
+      }
+      if (state.freeTransform) renderFreeTransformPreview(ctx, ox, oy);
+      if (state.shapePreview) ctx.drawImage(state.shapePreview, ox, oy, drawW, drawH);
+      state.layers.forEach((l, idx) => {
+        if (l.panelPoly && !l.panelHiddenFrame && resolveLayerProps(l).visible) {
+          ctx.beginPath();
+          l.panelPoly.forEach(([px, py], k) => {
+            const sx = ox + px * state.zoom, sy = oy + py * state.zoom;
+            if (k === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
+          });
+          ctx.closePath();
+          ctx.strokeStyle = idx === state.activeLayer ? '#ffc107' : panelFrameOf(l).color;
+          ctx.lineWidth = idx === state.activeLayer ? 2 : Math.max(0.5, panelFrameOf(l).width * state.zoom);
+          ctx.stroke();
+        }
+      });
+      ctx.restore();
+    } else {
     ctx.save();
     ctx.imageSmoothingEnabled = false;
     state.layers.forEach((l, idx) => {
+      if (maskViewLayer) return;
       const rp = resolveLayerProps(l);
       if (!rp.visible) return;
       if (!l.isGroup) {
@@ -6099,8 +16275,12 @@
           ctx.translate(ox, oy);
           window.EdGuide3D.render(ctx, l.guide3d, drawW, drawH, { hideHandles: idx !== state.activeLayer });
           ctx.restore();
+        } else if (clipPlan[idx] >= 0 && !resolveLayerProps(state.layers[clipPlan[idx]]).visible) {
+          // Base oculta: a recortada some junto (como no Photoshop).
         } else {
-          ctx.drawImage(l.canvas, ox, oy, drawW, drawH);
+          const src = clipPlan[idx] >= 0
+            ? clippedCanvas(l, state.layers[clipPlan[idx]]) : maskedCanvas(l);
+          ctx.drawImage(src, ox, oy, drawW, drawH);
         }
         if (idx === state.activeLayer && state.floatingSel && !state.selDrag) {
           ctx.save();
@@ -6142,13 +16322,14 @@
           if (k === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
         });
         ctx.closePath();
-        ctx.strokeStyle = idx === state.activeLayer ? '#ffc107' : '#000000';
-        ctx.lineWidth = idx === state.activeLayer ? 2 : 1.5;
+        ctx.strokeStyle = idx === state.activeLayer ? '#ffc107' : panelFrameOf(l).color;
+        ctx.lineWidth = idx === state.activeLayer ? 2 : Math.max(0.5, panelFrameOf(l).width * state.zoom);
         ctx.stroke();
         ctx.restore();
       }
     });
     ctx.restore();
+    }
 
     // Grade
     if (state.opts.grid) {
@@ -6185,6 +16366,9 @@
 
     // Guias de simetria (overlay do palco, nunca viram camada nem exportação)
     drawSymmetryGuides(ctx, ox, oy, vpW, vpH);
+    drawRulerGuides(ctx, ox, oy, vpW, vpH);
+    drawComicHandles(ctx, ox, oy);
+    drawLinkedHandles(ctx, ox, oy);
 
     // Retangulo de selecao ativo
     if (state.selection) {
@@ -6249,6 +16433,22 @@
       ctx.restore();
     }
 
+    // Seleção raster: contorno ciano; máscara rápida: véu vermelho.
+    if (state.selMask && (state.selMask.width !== state.w || state.selMask.height !== state.h)) {
+      clearSelectionState(); // página mudou de tamanho: seleção velha não vale
+    }
+    if (state.selMask) {
+      const ovC = selectionOverlayCanvas();
+      if (ovC) {
+        ctx.save();
+        ctx.imageSmoothingEnabled = false;
+        const dox = state.selDrag && state.selDrag.origSelMask ? state.selDrag.dx : 0;
+        const doy = state.selDrag && state.selDrag.origSelMask ? state.selDrag.dy : 0;
+        ctx.drawImage(ovC, ox + dox * state.zoom, oy + doy * state.zoom, drawW, drawH);
+        ctx.restore();
+      }
+    }
+
     // Alças da transformação livre / distorção
     if (state.freeTransform) {
       renderFreeTransformHandles(ctx, ox, oy);
@@ -6291,6 +16491,8 @@
       ctx.restore();
     }
 
+    drawVectorNodes(ctx, ox, oy);
+
     // Retícula (eixos centrais + mira do cursor + área do pincel)
     if (state.opts.reticle) {
       ctx.save();
@@ -6319,6 +16521,27 @@
         ctx.beginPath(); ctx.arc(sx, sy, rr, 0, Math.PI * 2);
         ctx.moveTo(sx - rr - 5, sy); ctx.lineTo(sx + rr + 5, sy);
         ctx.moveTo(sx, sy - rr - 5); ctx.lineTo(sx, sy + rr + 5);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Prévia da corda do estabilizador: ponto real (cruz) vs desenhado
+      // (círculo), só durante o traço e se a prévia estiver ligada.
+      const stabPv = window.BtBrush && window.BtBrush.stabilizerPreview
+        ? window.BtBrush.stabilizerPreview(state.brushStroke) : null;
+      if (stabPv && state.drawing) {
+        const rx = ox + (stabPv.raw.x + 0.5) * state.zoom, ry = oy + (stabPv.raw.y + 0.5) * state.zoom;
+        const dx2 = ox + (stabPv.drawn.x + 0.5) * state.zoom, dy2 = oy + (stabPv.drawn.y + 0.5) * state.zoom;
+        ctx.save();
+        ctx.setLineDash([3, 3]);
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.9)';
+        ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.moveTo(dx2, dy2); ctx.lineTo(rx, ry); ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.beginPath(); ctx.arc(dx2, dy2, 4, 0, Math.PI * 2); ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(rx - 5, ry); ctx.lineTo(rx + 5, ry);
+        ctx.moveTo(rx, ry - 5); ctx.lineTo(rx, ry + 5);
         ctx.stroke();
         ctx.restore();
       }
@@ -6378,6 +16601,7 @@
     drawRulers(vpW, vpH);
     syncGuide3DBar();
     scheduleThumbRefresh();
+    refNavOnRender(); // Sub View/Navigator (3.2): no-op com painel fechado
     const hud = $('ed-hud');
     if (hud) {
       const _metas = state.pages.map(e => e.meta);
@@ -6387,7 +16611,9 @@
         ? ` | Dupla ${_mioloPos(_layout.items[0].index) || (_layout.items[0].index + 1)}–${_mioloPos(_layout.items[1].index) || (_layout.items[1].index + 1)} de ${_miolo.length || state.pages.length}`
         : ` | ${pageNumberLabel(_metas, state.activePage) || pageDisplayName(_metas, state.activePage)}`;
       hud.textContent = (state.cursor.inside ? `X: ${state.cursor.x}, Y: ${state.cursor.y}` : 'Fora da tela') +
-        ` | ${state.w}×${state.h} | ${Math.round(state.zoom * 100)}%` + spreadTxt;
+        ` | ${state.w}×${state.h} | ${Math.round(state.zoom * 100)}%` + spreadTxt +
+        ((state.rulers && state.rulers.enabled && state.rulers.strength > 0 && state.rulers.items.some(x => x.enabled) && !state.joined) ? ' | 📐 régua' : '') +
+        (quickMaskOn() ? ' | 🔴 máscara rápida (Q sai)' : (maskViewLayer ? ' | 🎭 vendo a máscara' : (editingMask(curLayer()) ? ' | 🎭 editando a máscara' : (isVectorLayer(curLayer()) ? ' | ✒ vetorial' : ''))));
     }
   }
 
@@ -6650,6 +16876,10 @@
 
   window.edAnchorShape = function () {
     if (!state.pendingShape) return;
+    if (isVectorLayer(curLayer()) && !editingMask(curLayer())) {
+      if (window.setStatus) setStatus('✒ Forma ancorada é raster — selecione uma camada raster para ancorar, ou desenhe o contorno com pincel na vetorial.');
+      return;
+    }
     pushUndo();
     const l = curLayer();
     if (l) {
@@ -6780,7 +17010,9 @@
   function commitPolygon() {
     if (state.polyPts.length >= 3) {
       const l = curLayer();
-      if (l) {
+      if (isVectorLayer(l) && !editingMask(l)) {
+        if (window.setStatus) setStatus('✒ Polígono ancorado é raster — selecione uma camada raster para fechar o polígono.');
+      } else if (l) {
         pushUndo();
         const style = $('ed-shape-style')?.value || 'outline';
         const col = state.paintTransparent ? 'transparent' : ($('ed-color')?.value || '#ffffff');
@@ -6797,6 +17029,7 @@
   // snapshot empurrado no pointerdown), sem marca parcial.
   function cancelTouchStroke() {
     if (state.artStroke) { cancelArtStroke(); return; }
+    if (state.vecStroke || state.vecErase || state.vecDrag) { cancelVectorStroke(); return; }
     const hadWork = state.drawing || state.panning || state.textDrag || state.selDrag || state.shapeDrag || state.g3dDrag;
     if (!hadWork) return;
     if ((state.drawing || state.textDrag || state.selDrag) &&
@@ -6810,21 +17043,25 @@
     state.shapeDrag = null;
     state.g3dDrag = null;
     if (state.sym) state.sym.dragging = false;
+    state.rulerDrag = null;
+    state.rulerStroke = null;
     state.shapePreview = null;
     state.shapeStart = null;
     state.lassoPts = [];
     state.freePts = [];
     state.lastPt = null;
     state.cloneJob = null;
+    if (window.BtBrush && window.BtBrush.cancelStabilizer) window.BtBrush.cancelStabilizer(state.brushStroke);
     state.brushStroke = null;
     state.penSample = null;
+    state.stabLast = null;
     renderAll();
   }
   function touchEyedropper(clientX, clientY) {
     const pt = screenToPixel(clientX, clientY);
     const l = curLayer();
     if (l && pt.x >= 0 && pt.y >= 0 && pt.x < state.w && pt.y < state.h) {
-      const d = l.ctx.getImageData(pt.x, pt.y, 1, 1).data;
+      const d = editTargetCtx(l).getImageData(pt.x, pt.y, 1, 1).data;
       if (d[3] > 0) { $('ed-color').value = rgbaToHex(d[0], d[1], d[2]); edSyncHexFromColor(); }
     }
   }
@@ -6906,7 +17143,16 @@
         if (!requireVisibleLayer()) return;
         if (handleFreeTransformDown(pt)) return;
       }
-      if (e.button === 0 && !state.spaceDown && (state.selection || state.polySelection)) {
+      if (e.button === 0 && state.selColorPick) {
+        const pick = state.selColorPick;
+        state.selColorPick = null;
+        if (pt.x >= 0 && pt.y >= 0 && pt.x < state.w && pt.y < state.h) {
+          selectByColorAt(pt.x, pt.y, pick);
+        }
+        return;
+      }
+      if (e.button === 0 && !state.spaceDown && !quickMaskOn() && hasSelection() &&
+          !isVectorLayer(curLayer())) {
         const isSelTool = state.tool === 'select' || state.tool === 'lasso' || state.tool === 'lasso_free';
         if (state.tool === 'pan' || (isSelTool && isPointInSelection(pt.x, pt.y))) {
           if (state.tool !== 'pan' && !requireVisibleLayer()) return;
@@ -6924,8 +17170,12 @@
       }
       if (e.button !== 0) return;
 
+      if (quickMaskOn() && !['pencil', 'brush', 'eraser', 'spray', 'eyedropper'].includes(state.tool)) {
+        if (window.setStatus) setStatus('🔴 Máscara rápida: pinte com pincel (branco inclui, preto exclui) ou borracha — Q volta a ser seleção.');
+        return;
+      }
       // A camada de Marcações é paramétrica (sem raster): não aceita pintura.
-      if (curLayer() && curLayer().kind === 'bleed-marks') {
+      if (!quickMaskOn() && curLayer() && curLayer().kind === 'bleed-marks') {
         if (window.setStatus) setStatus('📐 Esta é a camada de Marcações (paramétrica) — selecione uma camada de desenho para pintar.');
         return;
       }
@@ -6938,6 +17188,21 @@
         if (window.setStatus) setStatus(`🎯 Origem do carimbo em X: ${pt.x}, Y: ${pt.y}. Agora pinte onde quer a cópia.`);
         renderAll();
         return;
+      }
+
+      // Arraste de alça de régua (fuga/horizonte/centro): só com o painel
+      // aberto — fechado, o clique desenha por cima da guia normalmente.
+      if (state.rulerPanelOpen && state.rulers && !state.joined) {
+        const _or = activePageOrigin();
+        const fxr = (pt.sx - _or.x) / state.zoom;
+        const fyr = (pt.sy - _or.y) / state.zoom;
+        const hit = rulerHitHandle(state.rulers, { x: fxr, y: fyr },
+          12 / Math.max(0.05, state.zoom), { x: state.w / 2, y: state.h / 2 });
+        if (hit) {
+          state.rulerDrag = hit;
+          renderAll();
+          return;
+        }
       }
 
       // Arraste da alça central da barra de simetria
@@ -6968,12 +17233,133 @@
       }
 
       const l = curLayer();
-      if (l && l.visible === false) {
+      if (!quickMaskOn() && l && l.visible === false) {
         if (window.setStatus) setStatus('🔒 Camada oculta — ative o olho (👁) para editar ou apagar.');
         return;
       }
-      if (l && l.textData && !TEXT_SAFE_TOOLS.has(state.tool) && !textLayerGuard(l)) return;
-      if (l && l.isGuide3D && l.guide3d && window.EdGuide3D) {
+      if (state.editTarget === 'mask' && !editingMask(l)) state.editTarget = 'layer';
+      if (editingMask(l) && ['clone', 'artbrush', 'text', 'polygon', 'freeform',
+          'line', 'rect', 'ellipse', 'tri_iso', 'tri_eq', 'tri_right', 'diamond', 'star', 'arrow'].includes(state.tool)) {
+        if (window.setStatus) setStatus('🎭 Editando a máscara: use pincel, borracha, spray, balde ou gradiente — ou volte para 🖼 Camada para usar esta ferramenta.');
+        return;
+      }
+      if (!quickMaskOn() && isAdjustmentLayer(l) && !editingMask(l) &&
+          !['pan', 'eyedropper', 'select', 'lasso', 'lasso_free'].includes(state.tool)) {
+        if (window.setStatus) setStatus('◐ Camada de ajuste não tem pixels — edite os parâmetros (duplo clique na camada) ou pinte a máscara dela (🎭).');
+        return;
+      }
+      if (!quickMaskOn() && isVectorLayer(l) && !editingMask(l) &&
+          !['pencil', 'brush', 'eraser', 'vector', 'eyedropper', 'pan',
+            'select', 'lasso', 'lasso_free'].includes(state.tool)) {
+        if (window.setStatus) setStatus('✒ Camada vetorial: desenhe com pincel/lápis, apague trecho com a borracha, ou edite os pontos (menu de contexto da camada). Spray/clone/forma/texto/balde/gradiente/pincel de arte não viram vetor — rasterize a camada ou use outra camada para eles.');
+        return;
+      }
+      if (state.tool === 'vector' && e.button === 0 && !state.spaceDown) {
+        if (!isVectorLayer(l) || editingMask(l) || quickMaskOn()) {
+          if (window.setStatus) setStatus('✒ Edição de pontos é da camada vetorial ativa — selecione uma camada ✒ ou volte ao pincel.');
+          window.edSetTool('pencil');
+          return;
+        }
+        const tol = Math.max(4 / Math.max(0.05, state.zoom), 3);
+        const hitPt = vectorHitPoint(l.vector.strokes, pt.x + 0.5, pt.y + 0.5, tol);
+        const hit = hitPt || vectorHitStroke(l.vector.strokes, pt.x + 0.5, pt.y + 0.5, tol);
+        if (hit) {
+          state.vecSel = { layerId: l.id, strokeIdx: hit.strokeIdx, pointIdx: hit.pointIdx };
+          state.vecDrag = { layerId: l.id, strokeIdx: hit.strokeIdx,
+                            pointIdx: hit.pointIdx, moved: false, pushed: false,
+                            before: vectorStrokeBounds(l.vector.strokes[hit.strokeIdx], 16) };
+          state.drawing = true;
+          state.lastPt = pt;
+        } else {
+          state.vecSel = null;
+        }
+        syncVectorPanel();
+        renderAll();
+        return;
+      }
+      if (!quickMaskOn() && isLinkedLayer(l) && !editingMask(l) &&
+          !['pan', 'eyedropper', 'select', 'lasso', 'lasso_free', 'linked'].includes(state.tool)) {
+        if (window.setStatus) setStatus('🧩 Camada vinculada: arraste pelo painel 🧩 Vinculada (menu/ações da camada), pinte a máscara 🎭, edite a fonte — ou desvincule para pintar pixels.');
+        return;
+      }
+      if (!quickMaskOn() && isComicLayer(l) && !editingMask(l) &&
+          !['pan', 'eyedropper', 'select', 'lasso', 'lasso_free', 'panel', 'balloon'].includes(state.tool)) {
+        if (window.setStatus) setStatus(isBalloonLayer(l)
+          ? '💬 Balão editável: duplo clique edita texto/forma, "💬 Balão" nas ações arrasta corpo/rabinho/canto. Pintar pixels exige rasterizar (menu de contexto) — a máscara 🎭 continua pintável.'
+          : '▒ Retícula procedural: duplo clique edita padrão/ângulo/densidade. Pintar pixels exige rasterizar (menu de contexto) — a máscara 🎭 continua pintável para limitar a região.');
+        return;
+      }
+      if (state.tool === 'linked' && e.button === 0 && !state.spaceDown) {
+        if (!isLinkedLayer(l) || editingMask(l) || quickMaskOn()) {
+          window.edSetTool('pencil'); return;
+        }
+        const fx = pt.x + 0.5, fy = pt.y + 0.5;
+        const tol = Math.max(10 / Math.max(0.05, state.zoom), 4);
+        const ls = l.linkSource;
+        const cx = ls.x + ls.w / 2, cy = ls.y + ls.h / 2;
+        const rad = -((ls.rotation || 0) * Math.PI) / 180;
+        const dx = fx - cx, dy = fy - cy;
+        const lx = dx * Math.cos(rad) - dy * Math.sin(rad);
+        const ly = dx * Math.sin(rad) + dy * Math.cos(rad);
+        let mode = null;
+        if (Math.hypot(lx - ls.w / 2, ly - ls.h / 2) <= tol) mode = 'linked-resize';
+        else if (Math.abs(lx) <= ls.w / 2 && Math.abs(ly) <= ls.h / 2) mode = 'linked-move';
+        if (!mode) return;
+        state.comicDrag = { mode, layerId: l.id, sx: fx, sy: fy,
+          orig: JSON.parse(JSON.stringify(ls)), pushed: false,
+          // Sem fonte em cache (quebrada), o fallback acompanha o
+          // arraste a partir desta cópia — nunca fica para trás.
+          fallback: linkedCacheGet(ls) ? null
+            : (() => { const c = makeMaskCanvas(state.w, state.h);
+                c.getContext('2d').drawImage(l.canvas, 0, 0); return c; })() };
+        state.drawing = true; state.lastPt = pt;
+        renderAll();
+        return;
+      }
+      if ((state.tool === 'panel' || state.tool === 'balloon') && e.button === 0 && !state.spaceDown) {
+        const fx = pt.x + 0.5, fy = pt.y + 0.5;
+        const tol = Math.max(10 / Math.max(0.05, state.zoom), 4);
+        if (state.tool === 'panel') {
+          const owner = panelOwnerLayer(l);
+          if (!owner) { window.edSetTool('pencil'); return; }
+          const pts = normalizePanelPoly(owner.panelPoly) || [];
+          const vi = panelHitVertex(pts, fx, fy, tol);
+          if (vi >= 0 && e.altKey) {
+            if (pts.length <= 3) { comicStatus('▭ O quadro precisa de pelo menos 3 vértices.'); return; }
+            pushUndo();
+            pts.splice(vi, 1);
+            owner.panelPoly = pts;
+            state._thumbDirty = true;
+            renderLayersList(); renderAll();
+            return;
+          }
+          if (vi >= 0) {
+            state.comicDrag = { mode: 'panel-vertex', layerId: owner.id, vertex: vi, pushed: false };
+          } else if (panelPointInPoly(pts, fx, fy)) {
+            state.comicDrag = { mode: 'panel-move', layerId: owner.id,
+              sx: fx, sy: fy, orig: pts.map(q => [q[0], q[1]]), pushed: false };
+          } else return;
+          state.drawing = true; state.lastPt = pt;
+          renderAll();
+          return;
+        }
+        if (!isBalloonLayer(l) || editingMask(l) || quickMaskOn()) {
+          window.edSetTool('pencil'); return;
+        }
+        const b = normalizeBalloon(l.balloon);
+        let mode = null;
+        if (!b.tail.hidden && Math.hypot(b.tail.x - fx, b.tail.y - fy) <= tol) mode = 'balloon-tail';
+        else if (Math.hypot(b.cx + b.rx - fx, b.cy + b.ry - fy) <= tol) mode = 'balloon-resize';
+        else if (Math.abs(fx - b.cx) <= b.rx && Math.abs(fy - b.cy) <= b.ry) mode = 'balloon-move';
+        if (!mode) return;
+        state.comicDrag = { mode, layerId: l.id, sx: fx, sy: fy,
+          orig: JSON.parse(JSON.stringify(b)), pushed: false };
+        state.drawing = true; state.lastPt = pt;
+        renderAll();
+        return;
+      }
+      if (!quickMaskOn() && l && l.textData && !editingMask(l) && !TEXT_SAFE_TOOLS.has(state.tool) && !textLayerGuard(l)) return;
+      if (!quickMaskOn() && l && l.isGuide3D && l.guide3d && window.EdGuide3D) {
         const _og = activePageOrigin(); const lx = pt.sx - _og.x, ly = pt.sy - _og.y;
         if (l.guide3d.sketchMode && window.EdGuide3D.hitTestSurface) {
           const sHit = window.EdGuide3D.hitTestSurface(l.guide3d, lx, ly);
@@ -7034,27 +17420,30 @@
       if (state.tool === 'eyedropper') {
         const l = curLayer();
         if (l && pt.x >= 0 && pt.y >= 0 && pt.x < state.w && pt.y < state.h) {
-          const d = l.ctx.getImageData(pt.x, pt.y, 1, 1).data;
+          const d = editTargetCtx(l).getImageData(pt.x, pt.y, 1, 1).data;
           if (d[3] > 0) { $('ed-color').value = rgbaToHex(d[0], d[1], d[2]); edSyncHexFromColor(); }
         }
         return;
       }
 
       if (state.tool === 'fill' || state.tool === 'wand') {
+        if (quickMaskOn()) {
+          if (window.setStatus) setStatus('🔴 Máscara rápida: balde/varinha não pintam a seleção — use pincel branco/preto ou borracha (Q sai).');
+          return;
+        }
         pushUndo();
         const eraseMode = state.tool === 'wand' || state.paintTransparent;
         // Balde/varinha também espelham: cada ponto simétrico preenche a sua
         // própria região (região já preenchida vira no-op pelo early-return).
-        mirrorShapePoint(pt.x, pt.y).forEach(([fx, fy]) => floodAction(fx, fy, eraseMode));
+        mirrorShapePoint(pt.x, pt.y).forEach(([fx, fy]) => floodAction(fx, fy, eraseMode, editTargetCtx(curLayer())));
+        if (editingMask(curLayer())) renderLayersList();
         renderAll();
         return;
       }
 
       if (state.tool === 'lasso_free') {
         state.lassoPts = [{ x: pt.x, y: pt.y }];
-        state.polySelection = null;
-        state.selection = null;
-        state.selInverted = false;
+        clearSelectionState();
         state.drawing = true;
         renderAll();
         return;
@@ -7068,6 +17457,7 @@
             state.lassoPts = [];
             state.selection = null;
             state.selInverted = false;
+            state.selMask = null; touchSelMask();
             renderAll();
             return;
           }
@@ -7116,7 +17506,25 @@
         return;
       }
 
-      if (state.tool === 'artbrush') {
+      if (!quickMaskOn() && isVectorLayer(l) && !editingMask(l) &&
+          ['pencil', 'brush', 'eraser'].includes(state.tool)) {
+        pushUndo();
+        state.drawing = true;
+        state.lastPt = pt;
+        state.brushStroke = window.BtBrush ? window.BtBrush.newStroke() : null;
+        state.penSample = window.BtBrush ? window.BtBrush.sampleEvent(e, state.brushStroke) : null;
+        const sp0 = stabPoint(pt);
+        state.stabLast = sp0;
+        rulerBeginStroke(sp0);
+        if (state.tool === 'eraser' || state.paintTransparent) {
+          state.vecErase = { layerId: l.id, changed: false };
+          vecEraseAtPoint(l, sp0);
+        } else {
+          state.vecStroke = { layerId: l.id, tool: state.tool,
+                              points: [vecCapturePoint(sp0, state.tool)] };
+          renderVectorPreview();
+        }
+      } else if (state.tool === 'artbrush') {
         if (!edArtTip()) {
           if (window.setStatus) setStatus('🎨 Nenhum pincel de arte selecionado — crie da seleção/camada ou escolha um com selo Arte na biblioteca.');
           window.edOpenBrushLibrary();
@@ -7128,6 +17536,9 @@
         state.brushStroke = window.BtBrush ? window.BtBrush.newStroke() : null;
         state.penSample = window.BtBrush ? window.BtBrush.sampleEvent(e, state.brushStroke) : null;
         const smp = state.penSample || {};
+        stabPoint(pt); // 1º ponto do estabilizador nasce no ponto real
+        state.stabLast = { x: pt.x, y: pt.y };
+        rulerBeginStroke(pt);
         state.artStroke = { pts: [{ x: pt.x, y: pt.y, pointerType: smp.pointerType, pressure: smp.pressure }], start: { x: pt.x, y: pt.y, pointerType: smp.pointerType, pressure: smp.pressure } };
         renderArtPreview();
       } else if (SHAPE_TOOLS.has(state.tool) || state.tool === 'frame' || state.tool === 'select' || state.tool === 'gradient') {
@@ -7148,7 +17559,10 @@
         const l = curLayer();
         if (l) {
           const col = $('ed-color').value;
-          paintStrokePoint(l.ctx, pt.x, pt.y, col);
+          const sp0 = stabPoint(pt);
+          state.stabLast = sp0;
+          rulerBeginStroke(sp0);
+          paintStrokePoint(editTargetCtx(l), sp0.x, sp0.y, col);
         }
       }
       renderAll();
@@ -7164,6 +17578,16 @@
         d.l.textData.cy = Math.round(d.cy + (pt.y - d.sy));
         d.moved = true;
         renderTextLayer(d.l);
+        renderAll();
+        return;
+      }
+      if (state.rulerDrag) {
+        const _or2 = activePageOrigin();
+        const fxr = (pt.sx - _or2.x) / state.zoom;
+        const fyr = (pt.sy - _or2.y) / state.zoom;
+        state.rulers = rulerMoveHandle(state.rulers, state.rulerDrag,
+          { x: fxr, y: fyr });
+        saveRulersToPage();
         renderAll();
         return;
       }
@@ -7199,7 +17623,7 @@
       }
       if (!state.drawing && !state.panning) {
         const isSelTool = state.tool === 'select' || state.tool === 'lasso' || state.tool === 'lasso_free' || state.tool === 'pan';
-        if ((state.selection || state.polySelection) && isSelTool && isPointInSelection(pt.x, pt.y)) {
+        if (hasSelection() && !quickMaskOn() && isSelTool && isPointInSelection(pt.x, pt.y)) {
           vp.style.cursor = 'move';
         } else if (!state.spaceDown) {
           vp.style.cursor = state.tool === 'pan' ? 'grab' : 'crosshair';
@@ -7320,13 +17744,153 @@
         return;
       }
       if (state.drawing) {
-        if (state.artStroke) {
+        if (state.comicDrag) {
+          const cd = state.comicDrag;
+          const layer = state.layers.find(x => x.id === cd.layerId);
+          if (layer) {
+            if (!cd.pushed) { pushUndo(); cd.pushed = true; }
+            const fx = pt.x + 0.5, fy = pt.y + 0.5;
+            if (cd.mode === 'panel-vertex') {
+              const pts = normalizePanelPoly(layer.panelPoly) || [];
+              if (pts[cd.vertex]) {
+                pts[cd.vertex] = [comicRound(fx), comicRound(fy)];
+                layer.panelPoly = pts;
+              }
+            } else if (cd.mode === 'panel-move') {
+              layer.panelPoly = cd.orig.map(q =>
+                [comicRound(q[0] + fx - cd.sx), comicRound(q[1] + fy - cd.sy)]);
+            } else if (isLinkedLayer(layer) &&
+                (cd.mode === 'linked-move' || cd.mode === 'linked-resize')) {
+              const ls = JSON.parse(JSON.stringify(cd.orig));
+              if (cd.mode === 'linked-move') {
+                ls.x = Math.round(cd.orig.x + fx - cd.sx);
+                ls.y = Math.round(cd.orig.y + fy - cd.sy);
+              } else {
+                const cx = cd.orig.x + cd.orig.w / 2;
+                const cy = cd.orig.y + cd.orig.h / 2;
+                const d0 = Math.max(1, Math.hypot(cd.sx - cx, cd.sy - cy));
+                const d1 = Math.max(1, Math.hypot(fx - cx, fy - cy));
+                const sc = d1 / d0;
+                ls.w = Math.max(1, Math.round(cd.orig.w * sc));
+                ls.h = Math.max(1, Math.round(cd.orig.h * sc));
+                ls.x = Math.round(cx - ls.w / 2);
+                ls.y = Math.round(cy - ls.h / 2);
+              }
+              layer.linkSource = normalizeLinkSource(ls) || layer.linkSource;
+              touchLinked(layer);
+              if (!renderLinkedLayer(layer)) {
+                if (cd.fallback) {
+                  detachCowLayer(layer);
+                  const g = layer.ctx;
+                  g.save();
+                  g.clearRect(0, 0, layer.canvas.width, layer.canvas.height);
+                  if (cd.mode === 'linked-move') {
+                    g.translate(Math.round(fx - cd.sx),
+                      Math.round(fy - cd.sy));
+                  } else {
+                    const cx = cd.orig.x + cd.orig.w / 2;
+                    const cy = cd.orig.y + cd.orig.h / 2;
+                    const sc = layer.linkSource.w / Math.max(1, cd.orig.w);
+                    g.translate(cx, cy); g.scale(sc, sc);
+                    g.translate(-cx, -cy);
+                  }
+                  g.drawImage(cd.fallback, 0, 0);
+                  g.restore();
+                  touchLayerPixels(layer);
+                }
+                layer._linkCacheVer = layer._linkVer || 0;
+              }
+              syncLinkedPanel();
+            } else if (isBalloonLayer(layer)) {
+              const b = normalizeBalloon(JSON.parse(JSON.stringify(cd.orig)));
+              if (cd.mode === 'balloon-move') {
+                b.cx += fx - cd.sx; b.cy += fy - cd.sy;
+                b.tail.x += fx - cd.sx; b.tail.y += fy - cd.sy;
+              } else if (cd.mode === 'balloon-tail') {
+                b.tail.x = fx; b.tail.y = fy;
+              } else if (cd.mode === 'balloon-resize') {
+                b.rx = Math.max(12, Math.abs(fx - b.cx));
+                b.ry = Math.max(10, Math.abs(fy - b.cy));
+              }
+              layer.balloon = normalizeBalloon(b);
+              touchComic(layer);
+              renderBalloonLayer(layer);
+            }
+            state._thumbDirty = true;
+            syncComicPanels();
+          }
+          state.lastPt = pt;
+          renderAll();
+          return;
+        }
+        if (state.vecDrag) {
+          const vd = state.vecDrag;
+          const l = state.layers.find(x => x.id === vd.layerId);
+          if (isVectorLayer(l)) {
+            if (!vd.pushed) { pushUndo(); vd.pushed = true; }
+            vectorMovePoint(l.vector.strokes, vd.strokeIdx, vd.pointIdx,
+                            pt.x + 0.5, pt.y + 0.5);
+            vd.moved = true;
+            const after = vectorStrokeBounds(l.vector.strokes[vd.strokeIdx], 16);
+            const dirty = vd.before && after
+              ? { x0: Math.min(vd.before.x0, after.x0), y0: Math.min(vd.before.y0, after.y0),
+                  x1: Math.max(vd.before.x1, after.x1), y1: Math.max(vd.before.y1, after.y1) }
+              : after;
+            touchVector(l, dirty);
+            renderVectorLayer(l, false);
+            syncVectorPanel();
+          }
+          state.lastPt = pt;
+        } else if (state.vecStroke) {
+          const events = window.BtBrush ? window.BtBrush.coalesced(e) : [e];
+          for (const ev of events) {
+            const p2 = ev === e ? pt : screenToPixel(ev.clientX, ev.clientY);
+            state.penSample = window.BtBrush ? window.BtBrush.sampleEvent(ev, state.brushStroke) : null;
+            const sp2 = ev.shiftKey ? p2 : rulerGuidePoint(stabPoint(p2)); // Shift = reto até o ponto real (sem régua)
+            const np = vecCapturePoint(sp2, state.vecStroke.tool);
+            if (ev.shiftKey) {
+              state.vecStroke.points = [state.vecStroke.points[0], np];
+            } else {
+              const last = state.vecStroke.points[state.vecStroke.points.length - 1];
+              if (!last || Math.hypot(np[0] - last[0], np[1] - last[1]) >= 0.5) {
+                state.vecStroke.points.push(np);
+              } else {
+                state.vecStroke.points[state.vecStroke.points.length - 1] = np;
+              }
+            }
+            state.stabLast = sp2;
+          }
+          state.lastPt = pt;
+          renderVectorPreview();
+        } else if (state.vecErase) {
+          const l = state.layers.find(x => x.id === state.vecErase.layerId);
+          const events = window.BtBrush ? window.BtBrush.coalesced(e) : [e];
+          let from = state.stabLast || state.lastPt || pt;
+          for (const ev of events) {
+            const p2 = ev === e ? pt : screenToPixel(ev.clientX, ev.clientY);
+            state.penSample = window.BtBrush ? window.BtBrush.sampleEvent(ev, state.brushStroke) : null;
+            const sp2 = rulerGuidePoint(stabPoint(p2));
+            if (isVectorLayer(l)) {
+              const dist = Math.hypot(sp2.x - from.x, sp2.y - from.y);
+              const steps = Math.max(1, Math.min(64,
+                Math.ceil(dist / Math.max(1, (state.size || 1) * 0.375))));
+              for (let k = 1; k <= steps; k++) {
+                vecEraseAtPoint(l, { x: from.x + (sp2.x - from.x) * k / steps,
+                                     y: from.y + (sp2.y - from.y) * k / steps });
+              }
+            }
+            from = sp2;
+          }
+          state.stabLast = from;
+          state.lastPt = pt;
+        } else if (state.artStroke) {
           const events = window.BtBrush ? window.BtBrush.coalesced(e) : [e];
           for (const ev of events) {
             const p2 = ev === e ? pt : screenToPixel(ev.clientX, ev.clientY);
             state.penSample = window.BtBrush ? window.BtBrush.sampleEvent(ev, state.brushStroke) : null;
             const smp = state.penSample || {};
-            const np = { x: p2.x, y: p2.y, pointerType: smp.pointerType, pressure: smp.pressure };
+            const spA = ev.shiftKey ? p2 : rulerGuidePoint(stabPoint(p2)); // Shift = reto até o ponto real (sem régua)
+            const np = { x: spA.x, y: spA.y, pointerType: smp.pointerType, pressure: smp.pressure };
             if (ev.shiftKey) state.artStroke.pts = [state.artStroke.start, np];
             else {
               const last = state.artStroke.pts[state.artStroke.pts.length - 1];
@@ -7343,23 +17907,31 @@
             renderPolyPreview(state.freePts, false);
           }
         } else if (SHAPE_TOOLS.has(state.tool) || state.tool === 'frame' || state.tool === 'select' || state.tool === 'gradient') {
-          renderShapePreview(state.shapeStart.x, state.shapeStart.y, pt.x, pt.y);
-          state.lastPt = pt;
+          // Linha reta também segue a régua: ponta projetada na guia.
+          const endPt = (state.tool === 'line' && state.rulers && !state.joined)
+            ? (() => { const q = rulerLineEnd(state.rulers, state.shapeStart, pt,
+                { x: state.w / 2, y: state.h / 2 });
+              return { ...pt, x: Math.round(q.x), y: Math.round(q.y) }; })()
+            : pt;
+          renderShapePreview(state.shapeStart.x, state.shapeStart.y, endPt.x, endPt.y);
+          state.lastPt = endPt;
         } else {
           const l = curLayer();
           if (l && state.lastPt) {
             const col = $('ed-color').value;
             // Eventos coalescidos: cada subponto da caneta entra com a própria pressão.
             const events = window.BtBrush ? window.BtBrush.coalesced(e) : [e];
-            let from = state.lastPt;
+            let from = state.stabLast || state.lastPt;
             for (const ev of events) {
               const p2 = ev === e ? pt : screenToPixel(ev.clientX, ev.clientY);
               state.penSample = window.BtBrush ? window.BtBrush.sampleEvent(ev, state.brushStroke) : null;
-              drawLinePoints(from.x, from.y, p2.x, p2.y, (x, y) => {
-                paintStrokePoint(l.ctx, x, y, col);
+              const sp2 = rulerGuidePoint(stabPoint(p2));
+              drawLinePoints(from.x, from.y, sp2.x, sp2.y, (x, y) => {
+                paintStrokePoint(editTargetCtx(l), x, y, col);
               });
-              from = p2;
+              from = sp2;
             }
+            state.stabLast = from;
           }
           state.lastPt = pt;
         }
@@ -7373,6 +17945,13 @@
         state.textDrag = null;
         if (!moved) state.undoStack.pop(); // só clicou: não deixa um passo vazio no Ctrl+Z
         else if (window.setStatus) setStatus('✥ Texto movido (continua editável).');
+        renderAll();
+        return;
+      }
+      if (state.rulerDrag) {
+        state.rulerDrag = null;
+        saveRulersToPage();
+        syncRulerPanel();
         renderAll();
         return;
       }
@@ -7393,6 +17972,12 @@
           if (l) {
             l.ctx.drawImage(state.selDrag.canvas, state.selDrag.origX + state.selDrag.dx, state.selDrag.origY + state.selDrag.dy);
           }
+          if (state.selDrag.origSelMask) {
+            const st = makeMaskCanvas(state.w, state.h);
+            st.getContext('2d').drawImage(state.selDrag.origSelMask,
+              state.selDrag.dx, state.selDrag.dy);
+            setSelMaskCanvas(st);
+          }
           renderLayersList();
         }
         state.selDrag = null;
@@ -7408,9 +17993,51 @@
         renderAll();
         return;
       }
-      if (state.artStroke) {
+      if (state.comicDrag) {
+        state.comicDrag = null;
+        renderLayersList();
+      }
+      if (state.vecDrag) {
+        state.vecDrag = null;
+        syncVectorPanel();
+        renderLayersList();
+      } else if (state.vecStroke) {
+        // Compensação do estabilizador dentro do mesmo traço/undo.
+        stabFinishPoints(state.lastPt).forEach(q0 => {
+          const q = rulerGuidePoint(q0);
+          const np = vecCapturePoint(q, state.vecStroke.tool);
+          const last = state.vecStroke.points[state.vecStroke.points.length - 1];
+          if (!last || Math.hypot(np[0] - last[0], np[1] - last[1]) >= 0.5) {
+            state.vecStroke.points.push(np);
+          }
+        });
+        commitVectorStroke();
+        state.brushStroke = null;
+        state.stabLast = null;
+      } else if (state.vecErase) {
+        const l = state.layers.find(x => x.id === state.vecErase.layerId);
+        if (isVectorLayer(l)) {
+          stabFinishPoints(state.lastPt).forEach(q => vecEraseAtPoint(l, rulerGuidePoint(q)));
+        }
+        if (!state.vecErase.changed &&
+            state._touchUndoLen != null && state.undoStack.length > state._touchUndoLen) {
+          state.undoStack.pop(); // borracha no vazio: sem passo vazio no Ctrl+Z
+        }
+        state.vecErase = null;
+        state.brushStroke = null;
+        state.stabLast = null;
+        renderLayersList();
+      } else if (state.artStroke) {
+        // Compensação: o caminho alcança o ponto real onde soltou.
+        stabFinishPoints(state.lastPt).forEach(q0 => {
+          const q = rulerGuidePoint(q0);
+          const lastQ = state.artStroke.pts[state.artStroke.pts.length - 1];
+          if (!lastQ || Math.hypot(q.x - lastQ.x, q.y - lastQ.y) >= 1) {
+            state.artStroke.pts.push({ ...q, pointerType: state.penSample && state.penSample.pointerType, pressure: state.penSample && state.penSample.pressure });
+          }
+        });
         const l = curLayer();
-        if (l && l.canvas) drawArtStrokeTo(l.ctx, state.artStroke.pts);
+        if (l && l.canvas) { drawArtStrokeTo(l.ctx, state.artStroke.pts); touchLayerPixels(l); }
         state.artStroke = null;
         state.shapePreview = null;
         renderLayersList();
@@ -7434,6 +18061,9 @@
         const sw = Math.min(state.w - sx, Math.abs(end.x - state.shapeStart.x) + 1);
         const sh = Math.min(state.h - sy, Math.abs(end.y - state.shapeStart.y) + 1);
         state.selection = (sw > 0 && sh > 0) ? { x: sx, y: sy, w: sw, h: sh } : null;
+        state.polySelection = null;
+        state.selInverted = false;
+        state.selMask = null; touchSelMask();
         state.shapePreview = null;
         state.shapeStart = null;
       } else if (state.drawing && state.tool === 'frame' && state.shapeStart) {
@@ -7451,6 +18081,7 @@
         if (state.lassoPts.length >= 3) {
           state.polySelection = state.lassoPts.slice();
           state.selection = null;
+          state.selMask = null; touchSelMask();
         }
         state.lassoPts = [];
       } else if (state.drawing && state.tool === 'gradient' && state.shapeStart) {
@@ -7458,21 +18089,29 @@
         const l = curLayer();
         if (l && !l.isGroup && !l.isGuide3D) {
           pushUndo();
-          const ctx = l.ctx;
+          const ctx = editTargetCtx(l);
           const c1 = $('ed-color')?.value || '#000000';
           const c2 = $('ed-color2')?.value || 'rgba(0,0,0,0)';
           const grad = ctx.createLinearGradient(state.shapeStart.x, state.shapeStart.y, end.x, end.y);
           grad.addColorStop(0, c1);
           grad.addColorStop(1, state.paintTransparent ? 'rgba(0,0,0,0)' : c2);
-          ctx.save();
-          if (state.selection) {
-            ctx.beginPath();
-            ctx.rect(state.selection.x, state.selection.y, state.selection.w, state.selection.h);
-            ctx.clip();
+          if (state.selMask && !quickMaskOn()) {
+            const tmp = makeMaskCanvas(state.w, state.h);
+            const tg2 = tmp.getContext('2d');
+            tg2.fillStyle = grad;
+            tg2.fillRect(0, 0, state.w, state.h);
+            tg2.globalCompositeOperation = 'destination-in';
+            tg2.drawImage(state.selMask, 0, 0);
+            ctx.drawImage(tmp, 0, 0);
+          } else {
+            ctx.save();
+            if (state.selection || (state.polySelection && state.polySelection.length >= 3)) {
+              applySelectionClip(ctx);
+            }
+            ctx.fillStyle = grad;
+            ctx.fillRect(0, 0, state.w, state.h);
+            ctx.restore();
           }
-          ctx.fillStyle = grad;
-          ctx.fillRect(0, 0, state.w, state.h);
-          ctx.restore();
         }
         state.shapePreview = null;
         state.shapeStart = null;
@@ -7485,23 +18124,65 @@
         state.shapeStart = null;
         syncPendingPreview();
       }
+      // Compensação do estabilizador (pincel/lápis/borracha/spray/clone,
+      // máscara e máscara rápida pelo mesmo paintStrokePoint): desenha o
+      // trecho final até o ponto real, dentro do mesmo undo do traço.
+      if (state.drawing && state.brushStroke && state.stabLast && state.lastPt &&
+          ['pencil', 'brush', 'eraser', 'spray', 'clone'].includes(state.tool)) {
+        const l2 = curLayer();
+        const fin = stabFinishPoints(state.lastPt);
+        if (l2 && fin.length) {
+          const col2 = $('ed-color').value;
+          let from2 = state.stabLast;
+          fin.forEach(q0 => {
+            const q = rulerGuidePoint(q0);
+            drawLinePoints(from2.x, from2.y, q.x, q.y, (x, y) => paintStrokePoint(editTargetCtx(l2), x, y, col2));
+            from2 = q;
+          });
+        }
+      }
       state.drawing = false;
       state.g3dDrag = null;
       state.lastPt = null;
       state.cloneJob = null;
       state.brushStroke = null;
       state.penSample = null;
+      state.stabLast = null;
+      state.rulerStroke = null;
+      if (editingMask(curLayer())) renderLayersList(); // miniatura da máscara
       renderAll();
     };
     vp.addEventListener('pointerup', endDraw);
     vp.addEventListener('pointercancel', cancelTouchStroke);
-    vp.addEventListener('dblclick', () => {
+    vp.addEventListener('dblclick', e => {
+      if (state.tool === 'balloon' && isBalloonLayer(curLayer())) {
+        openComicDialog('balloon', curLayer()); return;
+      }
+      if (state.tool === 'panel') {
+        const owner = panelOwnerLayer(curLayer());
+        if (owner) {
+          const pt = screenToPixel(e.clientX, e.clientY);
+          const pts = normalizePanelPoly(owner.panelPoly) || [];
+          const hit = panelHitEdge(pts, pt.x + 0.5, pt.y + 0.5,
+            Math.max(10 / Math.max(0.05, state.zoom), 4));
+          if (hit && pts.length < PANEL_MAX_POINTS) {
+            pushUndo();
+            pts.splice(hit.edge + 1, 0, hit.point);
+            owner.panelPoly = pts;
+            state._thumbDirty = true;
+            renderLayersList(); renderAll();
+            comicStatus('▭ Vértice inserido (' + pts.length + ' no quadro) — arraste para moldar a diagonal/curva do painel.');
+          }
+          return;
+        }
+      }
       if (state.tool === 'text' && curLayer() && curLayer().textData) { window.edEditTextLayer(); return; }
       if (state.tool === 'polygon' && state.polyPts.length >= 3) commitPolygon();
       if (state.tool === 'lasso' && state.lassoPts.length >= 3) {
         state.polySelection = state.lassoPts.slice();
         state.lassoPts = [];
         state.selection = null;
+        state.selMask = null; touchSelMask();
         renderAll();
       }
     });
@@ -7529,8 +18210,15 @@
         commonItems: [
           { label: '↶ Desfazer (Ctrl+Z)', action: () => window.edUndo && edUndo() },
           { label: '↷ Refazer (Ctrl+Y)', action: () => window.edRedo && edRedo() },
-          { label: '⬚ Selecionar Tudo (Ctrl+A)', action: () => { state.selection = { x: 0, y: 0, w: state.w, h: state.h }; state.polySelection = null; state.selInverted = false; renderAll(); } },
+          { label: '⬚ Selecionar Tudo (Ctrl+A)', action: () => { state.selection = { x: 0, y: 0, w: state.w, h: state.h }; state.polySelection = null; state.selInverted = false; state.selMask = null; touchSelMask(); renderAll(); } },
           { label: '⇄ Inverter Seleção (Ctrl+Shift+I)', action: () => window.edInvertSelection && edInvertSelection() },
+          { label: '🎯 Refinar Seleção… (expandir/feather/cor)', action: () => window.edOpenSelectionRefine && edOpenSelectionRefine() },
+          { label: '🔴 Máscara Rápida (Q)', action: () => window.edToggleQuickMask && edToggleQuickMask() },
+          { label: '📐 Réguas de Perspectiva…', action: () => window.edToggleRulerPanel && edToggleRulerPanel(true) },
+          { label: '🖼 Sub View + Navigator…', action: () => window.edToggleRefNav && edToggleRefNav(true) },
+          { label: '📷 Histórico / Snapshots…', action: () => window.edToggleHistory && edToggleHistory(true) },
+          { label: '📷 Guardar snapshot agora', action: () => window.edHistSnapshot && edHistSnapshot() },
+          { label: '▶ Ações / Macros e lote…', action: () => window.edToggleActions && edToggleActions(true) },
           { label: '📐 Ajustar Zoom na Tela', action: () => window.edFitView && edFitView() },
         ],
       });
@@ -7550,9 +18238,22 @@
         state.lassoPts = [];
         state.selection = null;
         state.selInverted = false;
+        state.selMask = null; touchSelMask();
         renderAll();
       }
       if (e.key === 'Escape' && state.artStroke) { e.preventDefault(); cancelArtStroke(); return; }
+      if (e.key === 'Escape' && (state.vecStroke || state.vecErase)) { e.preventDefault(); cancelVectorStroke(); return; }
+      if (e.key === 'Escape' && state.rulerPanelOpen && !state.drawing) { e.preventDefault(); window.edToggleRulerPanel(false); return; }
+      if (e.key === 'Escape' && window.BtRefNav && document.getElementById('ed-refnav') && !document.getElementById('ed-refnav').hidden && !state.drawing) { e.preventDefault(); window.edToggleRefNav(false); return; }
+      if (e.key === 'Escape' && window.BtHistory && document.getElementById('ed-hist') && !document.getElementById('ed-hist').hidden && !state.drawing) { e.preventDefault(); window.edToggleHistory(false); return; }
+      if (e.key === 'Escape' && window.BtActions && document.getElementById('ed-act') && !document.getElementById('ed-act').hidden && !state.drawing) { e.preventDefault(); window.edToggleActions(false); return; }
+      if (e.key === 'Escape' && state.tool === 'vector') { e.preventDefault(); window.edSetTool('pencil'); renderAll(); return; }
+      if (e.key === 'Escape' && (state.tool === 'panel' || state.tool === 'balloon' || state.tool === 'linked')) { e.preventDefault(); window.edSetTool('pencil'); renderAll(); return; }
+      if ((e.key === 'Delete' || e.key === 'Backspace') && state.tool === 'vector' && state.vecSel) {
+        e.preventDefault();
+        window.edVectorPanelAction('delete-point');
+        return;
+      }
       if (e.key === 'Escape' && state.tool === 'polygon' && state.polyPts.length) { e.preventDefault(); state.polyPts = []; state.shapePreview = null; renderAll(); }
       if (e.key === 'Escape' && (state.tool === 'lasso' || state.tool === 'lasso_free') && state.lassoPts.length) { e.preventDefault(); state.lassoPts = []; renderAll(); }
       if (e.key === 'Enter' && state.freeTransform) { e.preventDefault(); edCommitFreeTransform(); }
@@ -7564,37 +18265,57 @@
       if (e.ctrlKey && e.key.toLowerCase() === 'x') { e.preventDefault(); window.edCutSelection(); }
       if (e.ctrlKey && e.key.toLowerCase() === 'v') { e.preventDefault(); window.edPasteSelection(); }
       if (e.ctrlKey && e.key.toLowerCase() === 't') { e.preventDefault(); edStartFreeTransform(); }
-      if (e.key === 'Escape' && state.floatingSel) { e.preventDefault(); commitFloatingSel(); state.selection = null; state.polySelection = null; renderAll(); return; }
-      if (e.key === 'Escape' && !state.pendingShape && (state.selection || state.polySelection)) { e.preventDefault(); state.selection = null; state.polySelection = null; state.selInverted = false; renderAll(); }
+      if (e.key === 'Escape' && state.selColorPick) { e.preventDefault(); state.selColorPick = null; if (window.setStatus) setStatus('🎯 Seleção por cor cancelada.'); return; }
+      if (e.key === 'Escape' && quickMaskOn()) { e.preventDefault(); window.edToggleQuickMask(false); return; }
+      if (e.key === 'Escape' && state.floatingSel) { e.preventDefault(); commitFloatingSel(); clearSelectionState(); renderAll(); return; }
+      if (e.key === 'Escape' && !state.pendingShape && hasSelection()) { e.preventDefault(); window.edClearSelection(); }
       if ((e.key === 'Delete' || e.key === 'Backspace') && state.floatingSel) {
         e.preventDefault();
         state.floatingSel = null;
-        state.selection = null;
-        state.polySelection = null;
-        state.selInverted = false;
+        clearSelectionState();
         renderAll();
         return;
       }
-      if ((e.key === 'Delete' || e.key === 'Backspace') && (state.selection || state.polySelection)) {
+      if ((e.key === 'Delete' || e.key === 'Backspace') && hasSelection() && !quickMaskOn()) {
         e.preventDefault();
+        if (isVectorLayer(curLayer()) && !editingMask(curLayer())) {
+          if (window.setStatus) setStatus('✒ Delete de seleção não apaga vetor — use a borracha (apaga trecho) ou Editar pontos.');
+          return;
+        }
         const l = requireVisibleLayer();
         if (l) {
           pushUndo();
-          l.ctx.save();
-          applySelectionClip(l.ctx);
-          l.ctx.clearRect(0, 0, state.w, state.h);
-          l.ctx.restore();
+          const tctx = editTargetCtx(l);
+          if (state.selMask) {
+            tctx.save();
+            tctx.globalCompositeOperation = 'destination-out';
+            tctx.drawImage(state.selMask, 0, 0);
+            tctx.restore();
+          } else {
+            tctx.save();
+            applySelectionClip(tctx);
+            tctx.clearRect(0, 0, state.w, state.h);
+            tctx.restore();
+          }
+          if (editingMask(l)) renderLayersList();
           renderAll();
         }
+      }
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === 'q') {
+        e.preventDefault();
+        window.edToggleQuickMask();
+        return;
       }
       if (e.ctrlKey && e.key.toLowerCase() === 'a') {
         e.preventDefault();
         state.selection = { x: 0, y: 0, w: state.w, h: state.h };
         state.polySelection = null;
         state.selInverted = false;
+        state.selMask = null; touchSelMask();
         renderAll();
         if (window.setStatus) setStatus('Tudo selecionado (Ctrl+A).');
       }
+      if (e.ctrlKey && e.altKey && e.key.toLowerCase() === 'g') { e.preventDefault(); window.edToggleClipToBelow(); }
       if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'i') { e.preventDefault(); window.edInvertSelection(); }
       else if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === 'i') { e.preventDefault(); window.edInvertColors(); }
       if (e.ctrlKey && e.key.toLowerCase() === 'z') { e.preventDefault(); edUndo(); }
@@ -7620,7 +18341,24 @@
     out.height = state.h;
     const octx = out.getContext('2d');
     octx.imageSmoothingEnabled = false;
-    state.layers.forEach(l => {
+    const clipPlan = clipBasePlan(state.layers);
+    const included = state.layers.map(l => {
+      const rp = resolveLayerProps(l);
+      if (!rp.visible) return false;
+      if (l.isGuide3D) return !!(l.exportable || (opts && opts.previewRaster));
+      if (rp.isRef && !(opts && opts.previewRaster && l.kind !== 'bleed-marks')) return false;
+      return !l.isGroup;
+    });
+    if (stackHasAdjustment(state.layers, included)) {
+      const comp = composeLayersToCanvas(state.layers, state.w, state.h, {
+        included, drawPanelFrames: true,
+        tag: 'flat' + (opts && opts.previewRaster ? ':preview' : ''),
+      });
+      octx.drawImage(comp, 0, 0);
+      if (opts && opts.includeMarks && marksLayerWanted()) drawBleedMarksOn(octx, 1);
+      return out;
+    }
+    state.layers.forEach((l, idx) => {
       const rp = resolveLayerProps(l);
       if (!rp.visible) return;
       if (l.isGuide3D) {
@@ -7647,16 +18385,22 @@
           octx.closePath();
           octx.clip();
         }
-        octx.drawImage(l.canvas, 0, 0);
+        if (clipPlan[idx] >= 0 && !included[clipPlan[idx]]) {
+          // Base fora do achatado (oculta/referência): recortada fora também.
+        } else {
+          const src = clipPlan[idx] >= 0
+            ? clippedCanvas(l, state.layers[clipPlan[idx]]) : maskedCanvas(l);
+          octx.drawImage(src, 0, 0);
+        }
         octx.restore();
       }
-      if (l.panelPoly && !l.panelHiddenFrame) {
+      if (l.panelPoly && !l.panelHiddenFrame && panelFrameOf(l).width > 0) {
         octx.save();
         octx.beginPath();
         l.panelPoly.forEach(([px, py], k) => { if (k === 0) octx.moveTo(px, py); else octx.lineTo(px, py); });
         octx.closePath();
-        octx.strokeStyle = '#000000';
-        octx.lineWidth = 2;
+        octx.strokeStyle = panelFrameOf(l).color;
+        octx.lineWidth = panelFrameOf(l).width;
         octx.stroke();
         octx.restore();
       }
@@ -7816,6 +18560,7 @@
     a.download = (state.sourceName || 'pixelart') + '_edit.png';
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    actRecord('export_png', { dest: 'download', suffix: '_edit' }); // (4.2)
   };
 
   // Opt-out + alerta discreto das descrições neste modal. O opt-out
@@ -8151,7 +18896,7 @@
 
   // Precisa do projeto editável? (mais de uma camada ou recursos que se perdem ao achatar)
   function needsBtpic() {
-    return state.layers.length > 1 || state.layers.some(l => l.isGroup || l.isRef || l.isGuide3D || l.panelPoly || l.opacity < 1 || (l.blend && l.blend !== 'source-over'));
+    return state.layers.length > 1 || state.layers.some(l => l.isGroup || l.isRef || l.isGuide3D || l.panelPoly || isVectorLayer(l) || l.mask || isComicLayer(l) || isLinkedLayer(l) || l.clipToBelow || isAdjustmentLayer(l) || l.opacity < 1 || (l.blend && l.blend !== 'source-over'));
   }
 
   window.edSaveBtpic = async function (baseName, dest) {
@@ -8193,18 +18938,76 @@
         if (ld.isGuide3D) nl.isGuide3D = true;
         if (ld.exportable) nl.exportable = true;
         if (ld.guide3d) nl.guide3d = ld.guide3d;
-        if (ld.panelPoly) nl.panelPoly = ld.panelPoly;
+        if (ld.panelPoly) nl.panelPoly = normalizePanelPoly(ld.panelPoly);
         if (ld.panelOverflow) nl.panelOverflow = true;
         if (ld.panelHiddenFrame) nl.panelHiddenFrame = true;
+        if (ld.panelFrame) nl.panelFrame = normalizePanelFrame(ld.panelFrame);
         if (ld.textData && typeof ld.textData === 'object') nl.textData = ld.textData;
         if (ld.psdText && typeof ld.psdText === 'object') nl.psdText = ld.psdText;
         if (ld.btmask && typeof ld.btmask === 'object') nl.btmask = ld.btmask;
-      if (ld.data_url && !nl.isGroup) {
+      if (ld.clipToBelow) nl.clipToBelow = true;
+      // Ajuste: tipo conhecido vira camada de ajuste (sem pixels);
+      // desconhecido/arquivo antigo segue como raster, sem fingir.
+      const _adj = normalizeAdjustment(ld.adjustment);
+      if (_adj && !nl.isGroup) { nl.kind = 'adjustment'; nl.adjustment = _adj; }
+      // Vetor: traços válidos viram camada vetorial; inválido/futuro
+      // segue como raster do data_url, sem fingir (fallback).
+      const _vec = (!_adj && !nl.isGroup) ? normalizeVector(ld.vector) : null;
+      if (_vec && ld.kind === 'vector') { nl.kind = 'vector'; nl.vector = _vec; }
+      // Balão/retícula: parâmetros válidos viram camada editável;
+      // inválido/futuro segue como raster do data_url (fallback).
+      const _bal = (!_adj && !_vec && !nl.isGroup) ? normalizeBalloon(ld.balloon) : null;
+      if (_bal && ld.kind === 'balloon') { nl.kind = 'balloon'; nl.balloon = _bal; }
+      const _tone = (!_adj && !_vec && !_bal && !nl.isGroup) ? normalizeTone(ld.tone) : null;
+      if (_tone && ld.kind === 'tone') { nl.kind = 'tone'; nl.tone = _tone; }
+      // Vinculada: fonte válida vira objeto inteligente; inválida/
+      // futura segue como raster do data_url (fallback portátil).
+      const _link = (!_adj && !_vec && !_bal && !_tone && !nl.isGroup)
+        ? normalizeLinkSource(ld.linkSource) : null;
+      if (_link && ld.kind === 'linked') { nl.kind = 'linked'; nl.linkSource = _link; }
+      if (ld.data_url && !nl.isGroup && !isAdjustmentLayer(nl)) {
         await new Promise(res => {
           const im = new Image();
           im.onload = () => { nl.ctx.drawImage(im, 0, 0, w, h); res(); };
           im.onerror = res;
           im.src = ld.data_url;
+        });
+      }
+      if (isVectorLayer(nl)) {
+        // Cache lazy: com raster no arquivo, ele é o cache válido e
+        // nada re-renderiza até editar; sem raster, renderiza agora.
+        nl._vecVer = 1;
+        if (ld.data_url) nl._vecCacheVer = 1;
+        else renderVectorLayer(nl, true);
+      }
+      if (isLinkedLayer(nl)) {
+        // Fallback do arquivo é o cache válido na abertura; a fonte
+        // é verificada em seguida (lazy, scheduleLinkedCheck).
+        nl._linkVer = 1;
+        nl._linkCacheVer = 1;
+        nl._linkStatus = ld.data_url ? '' : 'broken';
+        nl._linkError = ld.data_url ? '' : 'Sem raster de reserva no arquivo.';
+      }
+      if (isComicLayer(nl)) {
+        nl._comicVer = 1;
+        if (ld.data_url) nl._comicCacheVer = 1;
+        else ensureComicRaster(nl);
+        if (isBalloonLayer(nl)) {
+          nl._balloonOverflow = balloonTextLayout(nl.balloon,
+            balloonMeasure(nl.balloon.textData)).overflow;
+        }
+      }
+      if (ld.mask_data_url && !nl.isGroup) {
+        await new Promise(res => {
+          const im = new Image();
+          im.onload = () => {
+            const mc = makeMaskCanvas(w, h, '#ffffff');
+            mc.getContext('2d').drawImage(im, 0, 0, w, h);
+            attachMask(nl, mc, ld.maskEnabled !== false);
+            res();
+          };
+          im.onerror = res;
+          im.src = ld.mask_data_url;
         });
       }
       loaded.push(nl);
@@ -8231,6 +19034,8 @@
     state.layers = loaded.length ? loaded : [createLayer('Camada 1', w, h)];
     state.layers.forEach(l => { if (l.textData) computeTextBox(l); });
     state.activeLayer = Math.max(0, Math.min(state.layers.length - 1, Number(payload.activeLayer) || 0));
+    state.editTarget = 'layer';
+    state.maskViewLayerId = null;
     if (!opts || opts.clearUndo !== false) {
       state.undoStack.length = 0;
       state.redoStack.length = 0;
@@ -8238,6 +19043,7 @@
     syncMarksLayer();
     syncSymmetryFromPage();
     renderLayersList();
+    scheduleLinkedCheck(); // 4.3: fallback na tela, fonte verifica depois
   }
 
   async function loadBtpicData(data, displayName) {
@@ -8257,6 +19063,7 @@
     if (data && (data.format === 'biazzitech-pic-v2' || data.version === 2)) {
       if (!Array.isArray(data.pages) || !data.pages.length) throw new Error('Arquivo .btpic inválido.');
       state.btpicVersion = 2;
+      histReleaseAllPages(); // abrir outro documento libera (4.1)
       state.title = String(data.title || displayName || 'projeto').replace(/\.[a-z0-9]+$/i, '');
       state.readingDirection = normalizeReadingDirection(data.reading_direction);
       state.pages = data.pages.map((p, i) => {
@@ -8272,6 +19079,7 @@
           bleed: { enabled: !!(p.bleed && p.bleed.enabled), mm: (p.bleed && p.bleed.mm) || DEFAULT_BLEED_MM },
           marks: { enabled: !!(p.marks && p.marks.enabled), include_in_proof: !!(p.marks && p.marks.include_in_proof) },
           symmetry: normalizeSymmetryMeta(p.symmetry),
+          rulers: normalizeRulersMeta(p.rulers),
           layout_id: p.layout_id || null,
           is_cover_front: !!p.is_cover_front,
           is_cover_back: !!p.is_cover_back,
@@ -8302,6 +19110,7 @@
     // Ao salvar, pergunta manter v1 ou atualizar para v2 (ver edSaveBtpic).
     if (!data || !Array.isArray(data.layers)) throw new Error('Arquivo .btpic inválido.');
     state.btpicVersion = 1;
+    histReleaseAllPages(); // idem (4.1)
     state.readingDirection = 'ocidental'; // v1 não tem direção: padrão ocidental
     const meta = defaultPageMeta({
       title: String(displayName || 'projeto').replace(/\.[a-z0-9]+$/i, ''),
@@ -8710,6 +19519,8 @@
   async function edOpenBtmaskData(data, displayName) {
     if (!data || data.format !== 'biazzitech-mask' || (data.version !== 1 && data.version !== 2))
       throw new Error('Arquivo .btmask inválido ou incompatível.');
+    // Lazy load: máscara VTuber + arte da Lizandra só baixam aqui.
+    if (!window.BtVtuberMask && window.btLoadEditor) await btLoadEditor('vtuber');
     const specs = btmaskLayerSpecs(data);
     const title = String(displayName || 'mascara').replace(/\.btmask$/i, '');
     const doc = await btmaskSpecsToBtpic(specs, title);
@@ -8820,6 +19631,7 @@
              z: 0, anchorX: 0.5, anchorY: 0.5 };
   }
   async function buildBtmaskFromEditor() {
+    if (!window.BtVtuberMask && window.btLoadEditor) await btLoadEditor('vtuber');
     const M = window.BtVtuberMask;
     if (!M || !state.btmaskSource)
       throw new Error('Este documento não veio de um .btmask. Abra um .btmask no Editor de Imagens primeiro.');
@@ -9521,6 +20333,7 @@
   }
 
   function layerRgbaForExport(l) {
+    ensureVectorRaster(l); ensureComicRaster(l); ensureLinkedRaster(l);
     const rp = resolveLayerProps(l);
     // Se o quadrinho nao for vazavel (!panelOverflow), faz crop fisico nos pixels fora da moldura!
     if (rp.panelPoly && !rp.panelOverflow) {
@@ -9539,8 +20352,8 @@
         tctx.beginPath();
         rp.panelPoly.forEach(([px, py], k) => { if (k === 0) tctx.moveTo(px, py); else tctx.lineTo(px, py); });
         tctx.closePath();
-        tctx.strokeStyle = '#000000';
-        tctx.lineWidth = 2;
+        tctx.strokeStyle = (rp.panelFrame || panelFrameOf(l)).color;
+        tctx.lineWidth = (rp.panelFrame || panelFrameOf(l)).width;
         tctx.stroke();
         tctx.restore();
       }
@@ -9549,6 +20362,78 @@
     return u8ToBase64(l.ctx.getImageData(0, 0, state.w, state.h).data);
   }
 
+  function maskBytesB64(l) {
+    if (!l.mask) return '';
+    const d = l.mask.ctx.getImageData(0, 0, state.w, state.h).data;
+    const out = new Uint8Array(state.w * state.h);
+    for (let i = 0, j = 0; i < d.length; i += 4, j++) {
+      out[j] = maskValue(d[i], d[i + 1], d[i + 2], d[i + 3]);
+    }
+    return u8ToBase64(out);
+  }
+  function psdLayerFields(l) {
+    return { clipToBelow: !!l.clipToBelow,
+             maskEnabled: l.mask ? l.mask.enabled !== false : true,
+             mask_b64: maskBytesB64(l) };
+  }
+  // Ajuste no PSD: rasterizado com aviso (não fingimos adjustment layer
+  // do Photoshop). A camada raster leva o RGB já ajustado/mesclado do
+  // composto abaixo e alfa = força (opacidade x máscara x clipping) x
+  // alfa de baixo — sobre fundo opaco reproduz a aparência; sobre
+  // transparência/pasta com opacidade é aproximação (o merged do PSD,
+  // achatado aqui, continua exato). Parâmetros não viajam no PSD.
+  function adjustmentRasterRgbaB64(l) {
+    const idx = state.layers.indexOf(l);
+    const included = state.layers.map(x => {
+      const rp = resolveLayerProps(x);
+      if (!rp.visible || rp.isRef || x.isGroup) return false;
+      if (x.isGuide3D) return !!x.exportable;
+      return true;
+    });
+    const below = composeLayersToCanvas(state.layers, state.w, state.h, {
+      included, upto: idx, useCache: false, drawPanelFrames: true,
+      tag: 'psd-adj',
+    });
+    const img = below.getContext('2d')
+      .getImageData(0, 0, state.w, state.h);
+    const belowAlpha = new Uint8Array(state.w * state.h);
+    for (let i = 0, px = 0; i + 3 < img.data.length; i += 4, px++) {
+      belowAlpha[px] = img.data[i + 3];
+    }
+    const rp = resolveLayerProps(l);
+    const plan = clipBasePlan(state.layers);
+    const baseIdx = plan[idx];
+    let clipAlpha = null;
+    if (baseIdx >= 0 || (rp.panelPoly && !rp.panelOverflow)) {
+      clipAlpha = clipAlphaOf(
+        baseIdx >= 0 ? state.layers[baseIdx] : null,
+        baseIdx >= 0 ? resolveLayerProps(state.layers[baseIdx]).opacity : 1,
+        (rp.panelPoly && !rp.panelOverflow) ? rp.panelPoly : null,
+        state.w, state.h, state.w, state.h);
+    }
+    const maskRgba = scaledMaskRgba(l, state.w, state.h);
+    applyAdjustmentRgba(img.data, l.adjustment, {
+      inPlace: true, opacity: 1, blend: l.blend || 'source-over',
+    });
+    for (let i = 0, px = 0; i + 3 < img.data.length; i += 4, px++) {
+      let strength = rp.opacity;
+      if (maskRgba) {
+        strength *= maskValue(maskRgba[i], maskRgba[i + 1],
+          maskRgba[i + 2], maskRgba[i + 3]) / 255;
+      }
+      if (clipAlpha) strength *= clipAlpha[px] / 255;
+      img.data[i + 3] = Math.round(strength * belowAlpha[px]);
+    }
+    return u8ToBase64(img.data);
+  }
+  function psdAdjustmentPayload(l) {
+    return {
+      name: l.name + ' (ajuste rasterizado)', opacity: 1,
+      visible: !!l.visible, blend: 'source-over',
+      rgba_b64: adjustmentRasterRgbaB64(l),
+      clipToBelow: false, maskEnabled: true, mask_b64: '',
+    };
+  }
   function buildPsdLayersPayload() {
     const out = [];
     const emitted = new Set();
@@ -9559,20 +20444,60 @@
         state.layers.forEach(ch => {
           if (ch.groupId === l.id && !ch.isGroup && !resolveLayerProps(ch).isRef) {
             emitted.add(ch.id);
-            out.push({ name: ch.name, opacity: ch.opacity, visible: !!ch.visible, blend: ch.blend || 'source-over', rgba_b64: layerRgbaForExport(ch) });
+            out.push(isAdjustmentLayer(ch) ? psdAdjustmentPayload(ch)
+              : { name: ch.name + (isVectorLayer(ch) ? ' (vetor rasterizado)' : isBalloonLayer(ch) ? ' (balão rasterizado)' : isToneLayer(ch) ? ' (retícula rasterizada)' : isLinkedLayer(ch) ? ' (vinculada rasterizada)' : ''), opacity: ch.opacity, visible: !!ch.visible, blend: ch.blend || 'source-over', rgba_b64: layerRgbaForExport(ch), ...psdLayerFields(ch) });
           }
         });
         out.push({ name: l.name, opacity: l.opacity, visible: !!l.visible, blend: l.blend || 'source-over', section_type: l.collapsed ? 2 : 1, rgba_b64: '' });
         emitted.add(l.id);
       } else if (!findGroup(l.groupId)) {
         emitted.add(l.id);
-        out.push({ name: l.name, opacity: l.opacity, visible: !!l.visible, blend: l.blend || 'source-over', rgba_b64: layerRgbaForExport(l) });
+        out.push(isAdjustmentLayer(l) ? psdAdjustmentPayload(l)
+          : { name: l.name + (isVectorLayer(l) ? ' (vetor rasterizado)' : isBalloonLayer(l) ? ' (balão rasterizado)' : isToneLayer(l) ? ' (retícula rasterizada)' : isLinkedLayer(l) ? ' (vinculada rasterizada)' : ''), opacity: l.opacity, visible: !!l.visible, blend: l.blend || 'source-over', rgba_b64: layerRgbaForExport(l), ...psdLayerFields(l) });
       }
     });
     return out;
   }
 
   window.edExportPsd = async function (baseName, dest) {
+    const vecCount = state.layers.filter(l =>
+      isVectorLayer(l) && !resolveLayerProps(l).isRef).length;
+    if (vecCount && !confirm('✒ Este documento tem ' + vecCount +
+        ' camada(s) vetorial(is). No PSD elas vão RASTERIZADAS ' +
+        '("vetor rasterizado"): aparência e máscara/clipping ' +
+        'preservados, mas os traços não viajam editáveis. No .btpic ' +
+        'o vetor continua editável e no SVG ele vai como caminho.\n\nExportar assim?')) {
+      return;
+    }
+    const comicCount = state.layers.filter(l =>
+      isComicLayer(l) && !resolveLayerProps(l).isRef).length;
+    if (comicCount && !confirm('💬 Este documento tem ' + comicCount +
+        ' camada(s) de balão/retícula. No PSD elas vão RASTERIZADAS ' +
+        '("balão/retícula rasterizado"): aparência, máscara e clipping ' +
+        'preservados, mas forma/texto/padrão não viajam editáveis. ' +
+        'No .btpic continuam editáveis e no SVG vão como caminho/' +
+        'padrão.\n\nExportar assim?')) {
+      return;
+    }
+    const linkedCount = state.layers.filter(l =>
+      isLinkedLayer(l) && !resolveLayerProps(l).isRef).length;
+    if (linkedCount && !confirm('🧩 Este documento tem ' + linkedCount +
+        ' camada(s) vinculada(s) (objeto inteligente). No PSD elas vão ' +
+        'RASTERIZADAS ("vinculada rasterizada"): aparência, máscara e ' +
+        'clipping preservados, mas o vínculo com a fonte não viaja. ' +
+        'No .btpic o vínculo continua vivo.\n\nExportar assim?')) {
+      return;
+    }
+    const adjCount = state.layers.filter(l =>
+      isAdjustmentLayer(l) && !resolveLayerProps(l).isRef).length;
+    if (adjCount && !confirm('◐ Este documento tem ' + adjCount +
+        ' camada(s) de ajuste. No PSD elas vão RASTERIZADAS ' +
+        '("ajuste rasterizado"): a aparência é preservada sobre fundo ' +
+        'opaco e o achatado do PSD é exato, mas os parâmetros não ' +
+        'viajam editáveis (sobre transparência/pasta com opacidade é ' +
+        'aproximação). No .btpic o ajuste continua editável.\n\nExportar assim?')) {
+      return;
+    }
     if (window.showLoading) showLoading('Exportando .PSD com camadas e pastas...', 40, (baseName || state.sourceName || 'pagina') + '.psd');
     try {
       const flat = flattenToCanvas();
@@ -9804,6 +20729,11 @@
   }
 
   function getSelectionBounds() {
+    if (state.selMask) {
+      const plane = selectionAlphaPlane();
+      const bb = plane && selAlphaBbox(plane, state.w, state.h);
+      return bb ? { ...bb, poly: null, raster: true } : null;
+    }
     if (state.selInverted && (state.selection || (state.polySelection && state.polySelection.length >= 3))) {
       return { x: 0, y: 0, w: state.w, h: state.h, poly: null, inverted: true };
     }
@@ -9825,6 +20755,10 @@
 
   window.edCleanSelectionBg = function () {
     const l = curLayer();
+    if (isVectorLayer(l) && !editingMask(l)) {
+      if (window.setStatus) setStatus('✒ Limpar fundo da seleção é raster — na vetorial use a borracha (apaga trecho).');
+      return;
+    }
     const sb = getSelectionBounds();
     if (!l || l.isGroup || !sb) {
       alert('Selecione primeiro o trecho (com ⬚ Seleção ou 🧲 Laço Magnético) na camada desejada.');
@@ -9837,7 +20771,7 @@
     const mask = new Uint8Array(w * h);
     for (let y = 0; y < h; y++) {
       for (let x = 0; x < w; x++) {
-        if (sb.inverted ? isPointInSelection(sb.x + x + 0.5, sb.y + y + 0.5) : (!sb.poly || pointInPoly(sb.x + x + 0.5, sb.y + y + 0.5, sb.poly))) {
+        if (sb.raster ? isPointInSelection(sb.x + x, sb.y + y) : (sb.inverted ? isPointInSelection(sb.x + x + 0.5, sb.y + y + 0.5) : (!sb.poly || pointInPoly(sb.x + x + 0.5, sb.y + y + 0.5, sb.poly)))) {
           mask[y * w + x] = 1;
         }
       }
@@ -9938,6 +20872,118 @@
     }
   };
 
+  // SVG com caminhos reais (Fase 2.2): camada vetorial visível vira
+  // <path> de contorno preenchido (largura variável preservada);
+  // camadas raster entre vetores entram como PNG embutido por trecho
+  // composto. Limites declarados: vetor com máscara/clipping/quadro,
+  // ajuste acima e blend raster contra o que está abaixo rasterizam
+  // no trecho (aparência preservada, caminho não) — os nomes vão no
+  // aviso do modal. Sem camada vetorial, o modal segue traçando o
+  // achatado como antes (Potrace/nativo).
+  function buildVectorDocumentSvg() {
+    const blendCss = { multiply: 'multiply', screen: 'screen',
+      overlay: 'overlay', darken: 'darken', lighten: 'lighten',
+      'color-dodge': 'color-dodge', 'color-burn': 'color-burn',
+      'hard-light': 'hard-light', 'soft-light': 'soft-light',
+      difference: 'difference', exclusion: 'exclusion',
+      hue: 'hue', saturation: 'saturation', color: 'color',
+      luminosity: 'luminosity', lighter: 'plus-lighter' };
+    const includedOf = upto => state.layers.map((l, i) => {
+      if (upto != null && i > upto) return false;
+      const rp = resolveLayerProps(l);
+      if (!rp.visible || rp.isRef || l.isGroup) return false;
+      if (l.isGuide3D) return !!l.exportable;
+      return true;
+    });
+    let parts = [];
+    let segment = [];
+    let vectorLayers = 0;
+    const rasterized = [];
+    const flushSegment = () => {
+      if (!segment.length) return;
+      const included = state.layers.map((l, i) => segment.includes(i));
+      const comp = composeLayersToCanvas(state.layers, state.w, state.h, {
+        included, useCache: false, drawPanelFrames: true, tag: 'svg-seg',
+      });
+      parts.push('<image width="' + state.w + '" height="' + state.h +
+        '" href="' + comp.toDataURL('image/png') + '"/>');
+      segment = [];
+    };
+    const flushAllUpto = idx => {
+      const comp = composeLayersToCanvas(state.layers, state.w, state.h, {
+        included: includedOf(idx), useCache: false,
+        drawPanelFrames: true, tag: 'svg-all',
+      });
+      state.layers.slice(0, idx + 1).forEach(l => {
+        if (isVectorLayer(l) && resolveLayerProps(l).visible &&
+            !rasterized.includes(l.name)) rasterized.push(l.name);
+      });
+      parts = ['<image width="' + state.w + '" height="' + state.h +
+        '" href="' + comp.toDataURL('image/png') + '"/>'];
+      segment = [];
+      vectorLayers = 0;
+    };
+    state.layers.forEach((l, i) => {
+      const rp = resolveLayerProps(l);
+      if (!rp.visible || rp.isRef || l.isGroup) return;
+      if (l.isGuide3D && !l.exportable) return;
+      if (isAdjustmentLayer(l)) { flushAllUpto(i); return; }
+      const comicEligible = isComicLayer(l) &&
+        !(l.mask && l.mask.enabled !== false) && !l.clipToBelow &&
+        !rp.panelPoly;
+      if (comicEligible) {
+        flushSegment();
+        const blend = blendCss[l.blend] ? ' style="mix-blend-mode:' + blendCss[l.blend] + '"' : '';
+        const op = rp.opacity < 1 ? ' opacity="' + vecRound(rp.opacity, 3) + '"' : '';
+        parts.push('<g data-layer="' + escXml(l.name) + '"' + op + blend + '>' +
+          (isBalloonLayer(l) ? balloonSvg(l) : toneSvg(l, l.id)) + '</g>');
+        vectorLayers++;
+        return;
+      }
+      if (isComicLayer(l)) rasterized.push(l.name);
+      if (isLinkedLayer(l)) rasterized.push(l.name + ' (vinculada)');
+      const vecEligible = isVectorLayer(l) && l.vector.strokes.length &&
+        !(l.mask && l.mask.enabled !== false) && !l.clipToBelow &&
+        !rp.panelPoly;
+      if (vecEligible) {
+        flushSegment();
+        const blend = blendCss[l.blend] ? ' style="mix-blend-mode:' + blendCss[l.blend] + '"' : '';
+        const op = rp.opacity < 1 ? ' opacity="' + vecRound(rp.opacity, 3) + '"' : '';
+        parts.push('<g data-layer="' + escXml(l.name) + '"' + op + blend + '>' +
+          vectorLayerSvg(l.vector.strokes) + '</g>');
+        vectorLayers++;
+        return;
+      }
+      if (isVectorLayer(l) && l.vector.strokes.length) rasterized.push(l.name);
+      const clipPlanSvg = clipBasePlan(state.layers);
+      if (clipPlanSvg[i] >= 0 && !segment.includes(clipPlanSvg[i]) && parts.length) {
+        // Recortada cuja base ficou num trecho anterior (vetor):
+        // compõe tudo até aqui para o recorte não sumir no SVG.
+        flushAllUpto(i);
+        return;
+      }
+      if (l.blend && l.blend !== 'source-over' && parts.length) {
+        // Blend raster contra o que já foi emitido (vetor abaixo):
+        // compõe tudo até aqui para não mudar a aparência.
+        flushAllUpto(i);
+        return;
+      }
+      segment.push(i);
+    });
+    flushSegment();
+    const title = escXml(state.sourceName || state.title || 'arte-final');
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + state.w +
+      '" height="' + state.h + '" viewBox="0 0 ' + state.w + ' ' + state.h +
+      '"><title>' + title + '</title>' + parts.join('') + '</svg>';
+    return { svg, vectorLayers, rasterized };
+  }
+  function hasVisibleVectorStrokes() {
+    return state.layers.some(l => ((isVectorLayer(l) &&
+      l.vector.strokes.length) || isComicLayer(l) || isLinkedLayer(l)) &&
+      resolveLayerProps(l).visible &&
+      !resolveLayerProps(l).isRef);
+  }
+
   let _lastVecSvg = '';
   window.edToggleVecMode = function () {
     const m = $('ed-vec-mode')?.value || 'bw';
@@ -9949,6 +20995,14 @@
     const ov = $('ed-vec-modal');
     if (!ov) return;
     ov.style.display = 'flex';
+    const modeSel = $('ed-vec-mode');
+    const vecOpt = $('ed-vec-mode-vector');
+    const hasVec = hasVisibleVectorStrokes();
+    if (vecOpt) vecOpt.style.display = hasVec ? '' : 'none';
+    if (modeSel) {
+      if (hasVec) modeSel.value = 'vector';
+      else if (modeSel.value === 'vector') modeSel.value = 'bw';
+    }
     window.edToggleVecMode();
     window.edRunVectorize();
   };
@@ -9957,6 +21011,28 @@
     const prev = $('ed-vec-preview'), info = $('ed-vec-info'), dl = $('ed-vec-dl');
     if (prev) prev.innerHTML = '<span style="color:#333">Vetorizando...</span>';
     if (dl) dl.disabled = true;
+    if (($('ed-vec-mode')?.value || 'bw') === 'vector') {
+      try {
+        const built = buildVectorDocumentSvg();
+        _lastVecSvg = built.svg;
+        if (prev) {
+          prev.innerHTML = _lastVecSvg;
+          const svgEl = prev.querySelector('svg');
+          if (svgEl) { svgEl.style.maxWidth = '100%'; svgEl.style.maxHeight = '48vh'; svgEl.style.height = 'auto'; }
+        }
+        if (info) {
+          info.textContent = 'Motor: caminhos vetoriais reais | Camadas ✒/💬/▒ como caminho/padrão: ' +
+            built.vectorLayers +
+            (built.rasterized.length
+              ? ' | Rasterizada(s) no SVG (máscara/clipping/quadro/ajuste/blend): ' + built.rasterized.join(', ')
+              : ' | Demais camadas como PNG embutido por trecho');
+        }
+        if (dl) dl.disabled = !_lastVecSvg;
+      } catch (e) {
+        if (prev) prev.innerHTML = `<span style="color:#c62828">Erro: ${e.message}</span>`;
+      }
+      return;
+    }
     try {
       const flat = flattenToCanvas();
       const rgbaB64 = u8ToBase64(flat.getContext('2d').getImageData(0, 0, state.w, state.h).data);
@@ -10037,8 +21113,10 @@
   };
 
   window.edInvertColors = function () {
+    if (editingMask(curLayer())) { window.edInvertLayerMask(); return; }
     let targets = [curLayer()].filter(Boolean);
     if (!targets.length) return;
+    let actScope = 'layer'; // escopo p/ gravação da ação (4.2)
     if (state.layers.length > 1) {
       const choice = prompt(
         `Há ${state.layers.length} camadas no editor.\nDigite:\n1 = Inverter apenas a camada atual (${targets[0].name})\n2 = Inverter TODAS as camadas`,
@@ -10046,11 +21124,29 @@
       );
       if (choice === null) return;
       if (String(choice).trim() === '2') targets = state.layers.slice();
+      actScope = String(choice).trim() === '2' ? 'all' : 'layer';
     }
     const sel = state.selection || { x: 0, y: 0, w: state.w, h: state.h };
     if (sel.w <= 0 || sel.h <= 0) return;
+    const _linkedSkipped = targets.filter(l => isLinkedLayer(l) && !editingMask(l));
+    targets = targets.filter(l => !isLinkedLayer(l) || editingMask(l));
+    if (!targets.length) {
+      if (window.setStatus) setStatus('🧩 Inverter na vinculada seria sobrescrito pela fonte — use ajuste ◐ Inverter acima dela ou desvincule antes.');
+      return;
+    }
     pushUndo();
     targets.forEach(l => {
+      if (isVectorLayer(l)) {
+        // Inverter vetor = inverter a cor de cada ponto (editável).
+        l.vector.strokes.forEach(st => st.points.forEach(pt => {
+          const rgb = hexToRgb(pt[4]);
+          pt[4] = rgbaToHex(255 - rgb[0], 255 - rgb[1], 255 - rgb[2]);
+          st.color = st.points[0][4];
+        }));
+        touchVector(l);
+        renderVectorLayer(l, true);
+        return;
+      }
       const imgData = l.ctx.getImageData(sel.x, sel.y, sel.w, sel.h);
       const d = imgData.data;
       for (let i = 0; i < d.length; i += 4) {
@@ -10062,7 +21158,8 @@
       l.ctx.putImageData(imgData, sel.x, sel.y);
     });
     renderAll();
-    if (window.setStatus) setStatus(`Cores invertidas (${targets.length > 1 ? 'todas as camadas' : targets[0].name}).`);
+    actRecord('invert_colors', { scope: actScope }); // ações (4.2)
+    if (window.setStatus) setStatus(`Cores invertidas (${targets.length > 1 ? 'todas as camadas' : targets[0].name})` + (_linkedSkipped.length ? ` — 🧩 vinculada(s) pulada(s): ${_linkedSkipped.map(l => l.name).join(', ')}.` : '.'));
   };
 
   window.edSwitchRibbon = function (tab, btn) {
@@ -10095,6 +21192,11 @@
   window.edFlattenCanvas = flattenToCanvas;
   // Núcleo puro da simetria, exposto para testes (tests/test_symmetry.py).
   window.BtSymmetry = { ops: symmetryOps, axes: symmetryAxisAngles, points: symmetryPoints };
+  // Núcleo puro das réguas (Fase 2.3), exposto para testes.
+  window.BtRulers = { normalize: normalizeRulersMeta, candidates: rulerCandidates,
+    begin: rulerStrokeBegin, point: rulerStrokePoint, lineEnd: rulerLineEnd,
+    suggestGuide3D: rulerSuggestFromGuide3D, transform: rulerTransformMeta,
+    hitHandle: rulerHitHandle, moveHandle: rulerMoveHandle, defaultRuler };
   window.edLoadImageUrl = loadImageUrlIntoEditor;
   window.edLoadBtpicData = loadBtpicData;
   window.edRender = renderAll;
@@ -10141,6 +21243,17 @@
     bindShapeFlyout();
     bindEvents();
     bindLayersResizer();
+    bindRefNav(); // 3.2: painel recolhido por padrão; fonte salva só carrega ao abrir
+    // 4.3: voltar para a janela re-verifica fontes vinculadas (a
+    // fonte pode ter sido editada em outro programa); throttle p/
+    // não martelar o servidor a cada foco.
+    let _linkFocusAt = 0;
+    window.addEventListener('focus', () => {
+      const now = Date.now();
+      if (now - _linkFocusAt < 5000) return;
+      _linkFocusAt = now;
+      if (state.layers.some(isLinkedLayer)) scheduleLinkedCheck(150);
+    });
     edNewCanvas(32, 32);
     edSetTool(state.tool || 'pencil');
   };
@@ -10151,10 +21264,12 @@
   // Redesenha a camada a partir do texto guardado (centro em textData.cx/cy).
   function renderTextLayer(l) {
     if (!l || !l.textData || !window.BtTextArt) return;
+    detachCowLayer(l); // fonte carregada redesenha sem pushUndo (4.1)
     const r = window.BtTextArt.render(l.textData);
     l.ctx.clearRect(0, 0, l.canvas.width, l.canvas.height);
     const x = Math.round(l.textData.cx - r.w / 2), y = Math.round(l.textData.cy - r.h / 2);
     l.ctx.drawImage(r.canvas, x, y);
+    touchLayerPixels(l);
     l.textBox = { x, y, w: r.w, h: r.h };
   }
   function computeTextBox(l) {
@@ -10166,7 +21281,7 @@
   window.addEventListener('bt-fonts-loaded', e => {
     const fam = e.detail && e.detail.family;
     let any = false;
-    state.layers.forEach(l => { if (l.textData && l.textData.font === fam) { renderTextLayer(l); any = true; } });
+    state.layers.forEach(l => { if (l.textData && l.textData.font === fam) { renderTextLayer(l); any = true; } if (isBalloonLayer(l) && l.balloon.textData.font === fam) { touchComic(l); renderBalloonLayer(l); any = true; } });
     if (any) renderAll();
   });
 
@@ -10331,33 +21446,123 @@
   };
 
   window.edFlip = function (axis) {
+    // Ajuste: virar é virar a máscara dele (parâmetros não têm lado).
+    if (isAdjustmentLayer(curLayer()) && !editingMask(curLayer())) {
+      if (!curLayer().mask) {
+        if (window.setStatus) setStatus('◐ Ajuste sem máscara não tem o que virar — os parâmetros valem para a página inteira.');
+        return;
+      }
+      state.editTarget = 'mask';
+    }
+    if (isLinkedLayer(curLayer()) && !editingMask(curLayer())) {
+      const ll = curLayer();
+      if (ll.visible === false) {
+        if (window.setStatus) setStatus('🔒 Camada oculta — ative o olho (👁) para editar ou apagar.');
+        return;
+      }
+      pushUndo();
+      ll.linkSource = linkedFlipPlacement(ll.linkSource, axis, state.w, state.h);
+      touchLinked(ll);
+      if (!renderLinkedLayer(ll)) {
+        // Sem fonte em cache: espelha o fallback p/ acompanhar a posição.
+        const tmp = makeMaskCanvas(state.w, state.h);
+        const tg = tmp.getContext('2d');
+        tg.save();
+        if (axis === 'h') { tg.translate(state.w, 0); tg.scale(-1, 1); }
+        else { tg.translate(0, state.h); tg.scale(1, -1); }
+        tg.drawImage(ll.canvas, 0, 0);
+        tg.restore();
+        detachCowLayer(ll);
+        ll.ctx.clearRect(0, 0, state.w, state.h);
+        ll.ctx.drawImage(tmp, 0, 0);
+        ll._linkCacheVer = ll._linkVer || 0;
+      }
+      if (ll.mask) {
+        const mt = makeMaskCanvas(state.w, state.h);
+        const mg = mt.getContext('2d');
+        mg.save();
+        if (axis === 'h') { mg.translate(state.w, 0); mg.scale(-1, 1); }
+        else { mg.translate(0, state.h); mg.scale(1, -1); }
+        mg.drawImage(ll.mask.canvas, 0, 0);
+        mg.restore();
+        attachMask(ll, mt, ll.mask.enabled);
+      }
+      state._thumbDirty = true;
+      renderLayersList();
+      renderAll();
+      actRecord('flip_layer', { axis }); // ações/macros (4.2)
+      return;
+    }
     const l = requireVisibleLayer();
     if (!l || l.isGroup || l.isGuide3D) return;
     pushUndo();
-    const tmp = document.createElement('canvas');
-    tmp.width = state.w;
-    tmp.height = state.h;
-    const tctx = tmp.getContext('2d');
-    tctx.save();
-    if (axis === 'h') {
-      tctx.translate(state.w, 0);
-      tctx.scale(-1, 1);
+    if (isComicLayer(l) && !editingMask(l)) {
+      comicTransformParams(l, axis === 'h'
+        ? (x, y) => [state.w - x, y] : (x, y) => [x, state.h - y], 1);
+      if (isToneLayer(l)) l.tone.angle = normalizeTone(
+        { ...l.tone, angle: -l.tone.angle }).angle;
+      ensureComicRaster(l);
+    } else if (isVectorLayer(l)) {
+      // Vetor vira virando os pontos (continua editável, sem reamostrar).
+      l.vector.strokes = vectorTransformStrokes(l.vector.strokes,
+        axis === 'h' ? (x, y) => [state.w - x, y] : (x, y) => [x, state.h - y], 1);
+      touchVector(l);
+      renderVectorLayer(l, true);
     } else {
-      tctx.translate(0, state.h);
-      tctx.scale(1, -1);
+      const tmp = document.createElement('canvas');
+      tmp.width = state.w;
+      tmp.height = state.h;
+      const tctx = tmp.getContext('2d');
+      tctx.save();
+      if (axis === 'h') {
+        tctx.translate(state.w, 0);
+        tctx.scale(-1, 1);
+      } else {
+        tctx.translate(0, state.h);
+        tctx.scale(1, -1);
+      }
+      tctx.drawImage(l.canvas, 0, 0);
+      tctx.restore();
+      l.ctx.clearRect(0, 0, state.w, state.h);
+      l.ctx.drawImage(tmp, 0, 0);
     }
-    tctx.drawImage(l.canvas, 0, 0);
-    tctx.restore();
-    l.ctx.clearRect(0, 0, state.w, state.h);
-    l.ctx.drawImage(tmp, 0, 0);
+    if (l.mask) {
+      const mt = makeMaskCanvas(state.w, state.h);
+      const mg = mt.getContext('2d');
+      mg.save();
+      if (axis === 'h') { mg.translate(state.w, 0); mg.scale(-1, 1); }
+      else { mg.translate(0, state.h); mg.scale(1, -1); }
+      mg.drawImage(l.mask.canvas, 0, 0);
+      mg.restore();
+      attachMask(l, mt, l.mask.enabled);
+    }
+    if (state.selMask) {
+      const st = makeMaskCanvas(state.w, state.h);
+      const sg = st.getContext('2d');
+      sg.save();
+      if (axis === 'h') { sg.translate(state.w, 0); sg.scale(-1, 1); }
+      else { sg.translate(0, state.h); sg.scale(1, -1); }
+      sg.drawImage(state.selMask, 0, 0);
+      sg.restore();
+      const wasQuick = quickMaskOn();
+      setSelMaskCanvas(st);
+      if (wasQuick) state.editTarget = 'quickmask';
+    }
     renderLayersList();
     renderAll();
+    actRecord('flip_layer', { axis }); // ações/macros (4.2)
   };
 
   window.edRotate90 = function (dir) {
     pushUndo();
     const nw = state.h;
     const nh = state.w;
+    if (state.rulers) {
+      const ow = state.w, oh = state.h;
+      state.rulers = rulerTransformMeta(state.rulers,
+        (dir || 1) >= 0 ? (x, y) => [oh - y, x] : (x, y) => [y, ow - x]);
+      saveRulersToPage();
+    }
     state.layers.forEach(l => {
       if (l.isGroup) return;
       const nl = createLayer(l.name, nw, nh);
@@ -10373,14 +21578,62 @@
       nl.ctx.restore();
       l.canvas = nl.canvas;
       l.ctx = nl.ctx;
+      l._cowCanvas = false; // canvas novo, não compartilhado (4.1)
+      if (isVectorLayer(l)) {
+        const ow = state.w, oh = state.h;
+        l.vector.strokes = vectorTransformStrokes(l.vector.strokes,
+          (dir || 1) >= 0 ? (x, y) => [oh - y, x] : (x, y) => [y, ow - x], 1);
+        l._vecVer = (l._vecVer || 0) + 1;
+        l._vecCacheVer = -1; // re-renderiza depois da troca de tamanho
+        l._vecDirtyRect = null;
+      }
+      comicTransformParams(l, (dir || 1) >= 0
+        ? (x, y) => [state.h - y, x] : (x, y) => [y, state.w - x], 1);
+      if (isToneLayer(l)) l.tone.angle = normalizeTone(
+        { ...l.tone, angle: l.tone.angle + ((dir || 1) >= 0 ? 90 : -90) }).angle;
+      if (isLinkedLayer(l)) {
+        l.linkSource = linkedRotatePlacement(l.linkSource,
+          (dir || 1) >= 0 ? 1 : -1, state.w, state.h);
+        l._linkVer = (l._linkVer || 0) + 1;
+        l._linkCacheVer = 0;
+      }
+      if (l.mask) {
+        const mt = makeMaskCanvas(nw, nh);
+        const mg = mt.getContext('2d');
+        mg.save();
+        if ((dir || 1) >= 0) { mg.translate(nw, 0); mg.rotate(Math.PI / 2); }
+        else { mg.translate(0, nh); mg.rotate(-Math.PI / 2); }
+        mg.drawImage(l.mask.canvas, 0, 0);
+        mg.restore();
+        attachMask(l, mt, l.mask.enabled);
+        l._cowMask = false;
+      }
+      touchLayerPixels(l);
     });
-    state.w = nw;
-    state.h = nh;
-    state.selection = null;
+    if (state.selMask) {
+      const st = makeMaskCanvas(nw, nh);
+      const sg = st.getContext('2d');
+      sg.save();
+      if ((dir || 1) >= 0) { sg.translate(nw, 0); sg.rotate(Math.PI / 2); }
+      else { sg.translate(0, nh); sg.rotate(-Math.PI / 2); }
+      sg.drawImage(state.selMask, 0, 0);
+      sg.restore();
+      const wasQuick = quickMaskOn();
+      state.w = nw;
+      state.h = nh;
+      setSelMaskCanvas(st);
+      if (wasQuick) state.editTarget = 'quickmask';
+    } else {
+      state.w = nw;
+      state.h = nh;
+      clearSelectionState();
+    }
     if ($('ed-w')) $('ed-w').value = nw;
     if ($('ed-h')) $('ed-h').value = nh;
+    state.layers.forEach(l => { ensureVectorRaster(l); ensureComicRaster(l); if (isLinkedLayer(l) && !ensureLinkedRaster(l)) l._linkCacheVer = l._linkVer || 0; });
     renderLayersList();
     edFitView();
+    actRecord('rotate_canvas', { dir: (dir || 1) >= 0 ? '1' : '-1' }); // (4.2)
   };
 
   window.edCropToSelection = function () {
@@ -10392,20 +21645,49 @@
     pushUndo();
     const nw = sel.w;
     const nh = sel.h;
+    if (state.rulers) {
+      state.rulers = rulerTransformMeta(state.rulers,
+        (x, y) => [x - sel.x, y - sel.y]);
+      saveRulersToPage();
+    }
     state.layers.forEach(l => {
       if (l.isGroup) return;
       const nl = createLayer(l.name, nw, nh);
       nl.ctx.drawImage(l.canvas, sel.x, sel.y, nw, nh, 0, 0, nw, nh);
       l.canvas = nl.canvas;
       l.ctx = nl.ctx;
+      l._cowCanvas = false; // canvas novo, não compartilhado (4.1)
+      if (isVectorLayer(l)) {
+        l.vector.strokes = vectorClipStrokes(l.vector.strokes,
+          { x: sel.x, y: sel.y, w: nw, h: nh });
+        l._vecVer = (l._vecVer || 0) + 1;
+        l._vecCacheVer = -1;
+        l._vecDirtyRect = null;
+      }
+      comicTransformParams(l, (x, y) => [x - sel.x, y - sel.y], 1);
+      if (isLinkedLayer(l)) {
+        l.linkSource = linkedResizePlacement(l.linkSource, 1, 1,
+          -sel.x, -sel.y, false);
+        l._linkVer = (l._linkVer || 0) + 1;
+        l._linkCacheVer = 0;
+      }
+      if (l.mask) {
+        const mt = makeMaskCanvas(nw, nh, '#ffffff');
+        mt.getContext('2d').drawImage(l.mask.canvas, sel.x, sel.y, nw, nh, 0, 0, nw, nh);
+        attachMask(l, mt, l.mask.enabled);
+        l._cowMask = false;
+      }
+      touchLayerPixels(l);
     });
     state.w = nw;
     state.h = nh;
+    state.layers.forEach(l => { ensureVectorRaster(l); ensureComicRaster(l); if (isLinkedLayer(l) && !ensureLinkedRaster(l)) l._linkCacheVer = l._linkVer || 0; });
     state.selection = null;
     if ($('ed-w')) $('ed-w').value = nw;
     if ($('ed-h')) $('ed-h').value = nh;
     renderLayersList();
     edFitView();
+    actRecord('crop_selection', {}); // ações/macros (4.2)
     if (window.setStatus) setStatus(`Recortado para ${nw}×${nh}px.`);
   };
 
@@ -10419,6 +21701,22 @@
 
   window.edOpenFiltersModal = function () {
     const l = curLayer();
+    if (isVectorLayer(l) && !editingMask(l)) {
+      if (window.setStatus) setStatus('✒ Filtro raster dessincronizaria os traços — use uma camada de ajuste ◐ acima do vetor (não destrutivo) ou rasterize a camada antes.');
+      return;
+    }
+    if (isAdjustmentLayer(l)) {
+      if (window.setStatus) setStatus('◐ Camada de ajuste já é o filtro não destrutivo — edite os parâmetros dela (duplo clique na camada).');
+      return;
+    }
+    if (isComicLayer(l) && !editingMask(l)) {
+      if (window.setStatus) setStatus('💬 Filtro raster dessincronizaria o balão/retícula editável — use uma camada de ajuste ◐ acima ou rasterize antes.');
+      return;
+    }
+    if (isLinkedLayer(l) && !editingMask(l)) {
+      if (window.setStatus) setStatus('🧩 Filtro raster seria sobrescrito na próxima atualização da fonte — use uma camada de ajuste ◐ acima da vinculada (não destrutivo) ou desvincule antes.');
+      return;
+    }
     if (!l || l.isGroup || l.isGuide3D) {
       if (window.setStatus) setStatus('Selecione uma camada de desenho para aplicar filtros.');
       return;
@@ -10428,17 +21726,22 @@
     if (ov) ov.style.display = 'flex';
   };
 
-  window.edApplyFilters = function () {
-    const ov = $('ed-filters-overlay');
-    if (ov) ov.style.display = 'none';
+  // Núcleo dos filtros (diálogo e reprodução de ação 4.2 usam o mesmo).
+  function applyFiltersParams(fp) {
     const l = requireVisibleLayer();
-    if (!l || l.isGroup || l.isGuide3D) return;
-    const br = parseFloat($('ed-flt-br')?.value || '100');
-    const ct = parseFloat($('ed-flt-ct')?.value || '100');
-    const sat = parseFloat($('ed-flt-sat')?.value || '100');
-    const hue = parseFloat($('ed-flt-hue')?.value || '0');
-    const blur = parseFloat($('ed-flt-blur')?.value || '0');
-    const shp = parseFloat($('ed-flt-shp')?.value || '0');
+    if (!l || l.isGroup || l.isGuide3D) return false;
+    if (isVectorLayer(l) && !editingMask(l)) {
+      if (window.setStatus) setStatus('✒ Filtro raster dessincronizaria os traços — use ajuste ◐ acima do vetor ou rasterize antes.');
+      return false;
+    }
+    const numOr = (v, def) => Number.isFinite(Number(v)) && v !== '' && v != null
+      ? Number(v) : def;
+    const br = numOr(fp.brightness, 100);
+    const ct = numOr(fp.contrast, 100);
+    const sat = numOr(fp.saturate, 100);
+    const hue = Number(fp.hue) || 0;
+    const blur = Number(fp.blur) || 0;
+    const shp = Number(fp.sharpen) || 0;
     pushUndo();
     const tmp = document.createElement('canvas');
     tmp.width = state.w;
@@ -10475,6 +21778,20 @@
     renderLayersList();
     renderAll();
     if (window.setStatus) setStatus('Filtros aplicados na camada.');
+    return true;
+  }
+  window.edApplyFilters = function () {
+    const ov = $('ed-filters-overlay');
+    if (ov) ov.style.display = 'none';
+    const fp = {
+      brightness: parseFloat($('ed-flt-br')?.value || '100'),
+      contrast: parseFloat($('ed-flt-ct')?.value || '100'),
+      saturate: parseFloat($('ed-flt-sat')?.value || '100'),
+      hue: parseFloat($('ed-flt-hue')?.value || '0'),
+      blur: parseFloat($('ed-flt-blur')?.value || '0'),
+      sharpen: parseFloat($('ed-flt-shp')?.value || '0'),
+    };
+    if (applyFiltersParams(fp)) actRecord('filters', fp); // ações (4.2)
   };
 
   function isPointInPoly(pts, px, py) {
@@ -10503,8 +21820,21 @@
   }
 
   window.edInvertSelection = function () {
-    if (!state.selection && (!state.polySelection || state.polySelection.length < 3)) {
-      if (window.setStatus) setStatus('Faça uma seleção (⬚ ou 🧲 Laço) primeiro para inverter.');
+    if (!hasSelection()) {
+      if (window.setStatus) setStatus('Faça uma seleção (⬚, 🧲 Laço, cor ou máscara rápida Q) primeiro para inverter.');
+      return;
+    }
+    pushUndo();
+    if (state.selMask) {
+      const inv = makeMaskCanvas(state.w, state.h, '#ffffff');
+      const ig = inv.getContext('2d');
+      ig.globalCompositeOperation = 'destination-out';
+      ig.drawImage(state.selMask, 0, 0);
+      const wasQuick = quickMaskOn();
+      setSelMaskCanvas(inv);
+      if (wasQuick) state.editTarget = 'quickmask';
+      renderAll();
+      if (window.setStatus) setStatus('Seleção invertida (área externa selecionada).');
       return;
     }
     state.selInverted = !state.selInverted;
@@ -10513,6 +21843,12 @@
   };
 
   function isPointInSelection(px, py) {
+    if (state.selMask) {
+      const x = Math.floor(px), y = Math.floor(py);
+      if (x < 0 || y < 0 || x >= state.w || y >= state.h) return false;
+      const plane = selectionAlphaPlane();
+      return !!plane && plane[y * state.w + x] > 0;
+    }
     let inside = false;
     if (state.selection) {
       const s = state.selection;
@@ -10528,6 +21864,24 @@
   function extractSelectionRegion(allowFullLayer, keepSource) {
     const l = curLayer();
     if (!l || l.isGroup || l.isGuide3D) return null;
+    if (state.selMask) {
+      const plane = selectionAlphaPlane();
+      const bb = plane && selAlphaBbox(plane, state.w, state.h);
+      if (!bb) return null;
+      const tmp = document.createElement('canvas');
+      tmp.width = bb.w; tmp.height = bb.h;
+      const tctx = tmp.getContext('2d');
+      tctx.drawImage(l.canvas, bb.x, bb.y, bb.w, bb.h, 0, 0, bb.w, bb.h);
+      tctx.globalCompositeOperation = 'destination-in';
+      tctx.drawImage(state.selMask, bb.x, bb.y, bb.w, bb.h, 0, 0, bb.w, bb.h);
+      if (!keepSource) {
+        l.ctx.save();
+        l.ctx.globalCompositeOperation = 'destination-out';
+        l.ctx.drawImage(state.selMask, 0, 0);
+        l.ctx.restore();
+      }
+      return { canvas: tmp, bx: bb.x, by: bb.y, bw: bb.w, bh: bb.h };
+    }
     if (state.selInverted && (state.selection || (state.polySelection && state.polySelection.length >= 3))) {
       const tmp = document.createElement('canvas');
       tmp.width = state.w; tmp.height = state.h;
@@ -10604,9 +21958,18 @@
 
   function commitFloatingSel() {
     if (!state.floatingSel) return;
-    const l = curLayer();
+    let l = curLayer();
     if (l && !l.isGroup && !l.isGuide3D) {
       pushUndo();
+      if (isVectorLayer(l) || isAdjustmentLayer(l)) {
+        // Colar raster não dessincroniza vetor/ajuste: nasce camada
+        // raster logo acima e recebe a colagem.
+        const nl = createLayer('Colado', state.w, state.h);
+        state.layers.splice(state.activeLayer + 1, 0, nl);
+        state.activeLayer += 1;
+        l = nl;
+        if (window.setStatus) setStatus('📋 Colagem fixada em nova camada raster acima (a vetorial/ajuste continua editável).');
+      }
       l.ctx.drawImage(state.floatingSel.canvas, state.floatingSel.x, state.floatingSel.y);
       renderLayersList();
     }
@@ -10641,6 +22004,7 @@
       canvas: reg.canvas,
       origSel: state.selection ? { ...state.selection } : null,
       origPoly: state.polySelection ? state.polySelection.map(p => ({ ...p })) : null,
+      origSelMask: state.selMask || null,
     };
     renderAll();
     return true;
@@ -10824,6 +22188,21 @@
   window.edStartFreeTransform = function () {
     if (state.pendingShape) edAnchorShape();
     if (state.freeTransform) return;
+    if (isVectorLayer(curLayer()) && !editingMask(curLayer()) && !state.floatingSel) {
+      if (window.setStatus) setStatus('✒ Transformação livre é raster — na camada vetorial mova os pontos (Editar pontos) ou rasterize antes.');
+      return;
+    }
+    if (isLinkedLayer(curLayer())) {
+      if (window.setStatus) setStatus('🧩 Transformação livre é raster — na vinculada arraste/redimensione pelo painel 🧩 (posição/rotação/espelho ficam no vínculo) ou desvincule antes.');
+      return;
+    }
+    if (editingMask(curLayer())) {
+      if (window.setStatus) setStatus('🎭 Transformação livre é da camada — volte para 🖼 Camada (a máscara não acompanha a transformação).');
+      return;
+    }
+    if (curLayer() && curLayer().mask && window.setStatus) {
+      setStatus('⚠ A máscara não acompanha a transformação livre (fica no lugar); confira o alinhamento ao confirmar.');
+    }
     let reg = null;
     if (state.floatingSel) {
       reg = {
@@ -10952,11 +22331,14 @@
 
   window.edCutSelection = function () {
     if (!requireVisibleLayer()) return;
+    if (isVectorLayer(curLayer()) && !editingMask(curLayer()) && !state.floatingSel) {
+      if (window.setStatus) setStatus('✒ Recortar seleção é raster — copie (Ctrl+C) e apague o trecho com a borracha vetorial, se quiser.');
+      return;
+    }
     if (state.floatingSel) {
       window.edCopySelection();
       state.floatingSel = null;
-      state.selection = null;
-      state.polySelection = null;
+      clearSelectionState();
       renderAll();
       if (window.setStatus) setStatus('Recortado para a área de transferência (Ctrl+X).');
       return;
@@ -10967,9 +22349,7 @@
     reg.ts = Date.now();
     state.clipboard = reg;
     window.btSharedClipboard = { kind: 'image', dataUrl: reg.canvas.toDataURL('image/png'), width: reg.bw, height: reg.bh, bx: reg.bx, by: reg.by, ts: reg.ts };
-    state.selection = null;
-    state.polySelection = null;
-    state.selInverted = false;
+    clearSelectionState();
     renderLayersList();
     renderAll();
     if (window.setStatus) setStatus(`Cortado ${reg.bw}×${reg.bh}px (Ctrl+X).`);
@@ -10985,6 +22365,7 @@
     const py = Math.max(0, Math.min(Math.max(0, state.h - c.height), by != null ? by : Math.round((state.h - c.height) / 2)));
     state.floatingSel = { canvas: c, x: px, y: py };
     state.polySelection = null;
+    state.selMask = null; touchSelMask();
     state.selection = { x: px, y: py, w: c.width, h: c.height };
     if (state.tool !== 'select' && state.tool !== 'pan') window.edSetTool('select');
     renderAll();
