@@ -136,7 +136,18 @@
     close.hidden = false;
     el.querySelector('.bt-lazy-msg').textContent =
       'Não deu para carregar o ' + label + '. Confira se o Studio continua aberto e tente de novo.';
-    retry.onclick = function () { btLoadEditor(name).catch(function () {}); };
+    retry.onclick = function () {
+      var st = bundleState(name);
+      // Pacote já baixado e quem falhou foi o init da aba: "tentar de
+      // novo" é rodar o init outra vez, não baixar tudo de novo.
+      if (st.status === 'loaded' && st.onReady) {
+        try { st.onReady(); hideUi(); }
+        catch (e) {
+          if (typeof console !== 'undefined') console.error('[bt-lazy] init de ' + name + ' falhou:', e);
+          showError(name, label);
+        }
+      } else btLoadEditor(name).catch(function () {});
+    };
     if (retry.focus) retry.focus();
   }
   function hideUi() { if (ui) ui.hidden = true; }
@@ -167,8 +178,8 @@
     var bundle = BUNDLES[name];
     if (!bundle) return Promise.reject(new Error('Editor desconhecido: ' + name));
     var st = bundleState(name);
-    if (typeof onReady === 'function') st.waiters.push(onReady);
-    if (st.status === 'loaded') { flushWaiters(st); return Promise.resolve(); }
+    if (typeof onReady === 'function') { st.waiters.push(onReady); st.onReady = onReady; }
+    if (st.status === 'loaded') { flushWaiters(name, st); return Promise.resolve(); }
     if (st.status === 'loading' && st.promise) return st.promise;
     st.status = 'loading';
     showLoading(bundle.label);
@@ -185,7 +196,7 @@
       st.promise = null;
       if (pane) pane.removeAttribute('aria-busy');
       hideUi();
-      flushWaiters(st);
+      flushWaiters(name, st);
     }).catch(function (err) {
       st.status = 'error';
       st.promise = null;
@@ -195,9 +206,16 @@
     });
     return st.promise;
   }
-  function flushWaiters(st) {
+  function flushWaiters(name, st) {
     var waiters = st.waiters.splice(0);
-    waiters.forEach(function (fn) { try { fn(); } catch (e) { /* init do editor */ } });
+    waiters.forEach(function (fn) {
+      try { fn(); } catch (e) {
+        // Init que explode NÃO pode morrer em silêncio: era o canvas
+        // preto sem página, sem aviso e sem jeito de tentar de novo.
+        if (typeof console !== 'undefined') console.error('[bt-lazy] init de ' + name + ' falhou:', e);
+        showError(name, BUNDLES[name].label);
+      }
+    });
   }
 
   function btEditorLoaded(name) {

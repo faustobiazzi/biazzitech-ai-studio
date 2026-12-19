@@ -78,6 +78,65 @@ class TestLazyHtml(unittest.TestCase):
         self.assertIn(".bt-lazy-loading", css)
 
 
+class TestEditorInitRecovery(unittest.TestCase):
+    """Canvas preto no mobile (print do Fausto, 1.13.4 dev): página
+    invisível, HUD inicial 'X: 0, Y: 0 | 32×32', sem aviso. Os caminhos
+    silenciosos não podem voltar:
+    - lazy_editors.js não baixou -> casca busca o loader de novo e, se
+      nem assim, avisa na barra de status (nunca preto em silêncio);
+    - init do editor explode -> aviso com 'Tentar de novo' que roda o
+      init outra vez, e edInitOnce não fica 'inicializado' pela metade;
+    - editor inicializa com a aba escondida (fit impossível) -> ao
+      aparecer, o palco enquadra (fit) em vez de ficar no zoom/pan
+      padrão ou com o canvas encolhido."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.lazy = _load("ui", "lazy_editors.js")
+        cls.studio = _load("ui", "studio.js")
+        cls.pixel = _load("ui", "pixel_editor.js")
+
+    def test_shell_reloads_missing_lazy_loader(self):
+        self.assertIn("btEnsureLazyLoader", self.studio)
+        self.assertIn("s.src = '/ui/lazy_editors.js'", self.studio)
+        # falha definitiva avisa, não some
+        self.assertIn("lazy_editors.js não respondeu", self.studio)
+        self.assertIn("baixou mas não inicializou", self.studio)
+
+    def test_init_exception_surfaces_with_retry(self):
+        # flushWaiters não engole mais a exceção do init
+        self.assertNotIn("catch (e) { /* init do editor */ }", self.lazy)
+        self.assertIn("showError(name, BUNDLES[name].label)", self.lazy)
+        # retry com pacote já baixado roda o init de novo
+        self.assertIn("st.status === 'loaded' && st.onReady", self.lazy)
+        self.assertIn("st.onReady = onReady", self.lazy)
+
+    def test_image_init_is_recoverable(self):
+        seg = self.pixel[self.pixel.index("window.edInitOnce"):]
+        seg = seg[:seg.index("\n  };")]
+        self.assertIn("state.inited = false", seg)
+        self.assertIn("throw e", seg)
+        self.assertIn("_initBindsDone", seg)
+        # reabrir sem fit enquadra, não só repinta
+        self.assertIn("if (!state.lastFit) window.edFitView()", seg)
+
+    def test_first_real_viewport_size_fits(self):
+        seg = self.pixel[self.pixel.index("function onViewportResize"):]
+        seg = seg[:seg.index("\n  }")]
+        self.assertIn("if (!prev) {", seg)
+        self.assertIn("window.edFitView()", seg)
+        # fit guarda o tamanho do palco para comparar na 1ª medida
+        self.assertIn("vpW: rect.width, vpH: rect.height", self.pixel)
+
+    def test_hidden_stage_does_not_shrink_canvas(self):
+        seg = self.pixel[self.pixel.index("function renderAll()"):]
+        seg = seg[:1200]
+        self.assertIn("if (rect.width < 1 || rect.height < 1) return;", seg)
+        # resize da janela olha a view certa (era 'view-editor', id inexistente)
+        self.assertIn("$('view-editors')?.classList.contains('active')", self.pixel)
+        self.assertNotIn("$('view-editor')", self.pixel)
+
+
 class TestLazyManifest(unittest.TestCase):
     def _bundles(self):
         node = shutil.which("node")

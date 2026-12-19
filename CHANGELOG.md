@@ -3,6 +3,14 @@
 <!-- changelog-publico-resumido -->
 > Versao resumida: inclusoes de recursos e correcoes de usabilidade e desempenho.
 
+## v1.13.4 — 2026-12-19
+- **Editor de Imagens preto no mobile sem aviso (prints do Fausto)**
+- **Configurações/Sobre no mobile sem overflow horizontal**
+- **Fase 5.1 do plano do editor profissional: filtros e efeitos + filtro inteligente 🪄**
+- **Fase 5.2 do plano do editor profissional: liquify e deformação 🫠**
+- **Fase 5.3 do plano do editor profissional: estilos de camada fx**
+- **Fase 5.4 do plano do editor profissional: mesclagem avançada ◑ — plano completo**
+
 ## v1.13.3 — 2026-12-18
 - **Fase 4.3 do plano do editor profissional: objeto inteligente / camada vinculada 🧩**
 - **Complemento Fase 3.1: retícula personalizada (imagem do usuário como padrão reutilizável)**

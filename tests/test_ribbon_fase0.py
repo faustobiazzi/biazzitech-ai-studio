@@ -206,9 +206,9 @@ class TestFase0Static(unittest.TestCase):
         self.assertEqual(len(panes), 23)
 
     def test_version_1_13_3(self):
-        self.assertEqual(_load("VERSION").strip(), "1.13.3")
-        self.assertIn("v1.13.3 (Atual)", self.html)
-        self.assertIn("## v1.13.3", _load("CHANGELOG.md"))
+        self.assertEqual(_load("VERSION").strip(), "1.13.4")
+        self.assertIn("v1.13.4 (Atual)", self.html)
+        self.assertIn("## v1.13.4", _load("CHANGELOG.md"))
         self.assertIn("Fase 0", _load("docs/PLANO_EDITOR_PROFISSIONAL.md"))
 
 

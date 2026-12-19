@@ -1564,6 +1564,12 @@ def _psd_layered_btpic(psd_bytes: bytes):
             "visible": bool(lyr["visible"]),
             "opacity": lyr["opacity"],
             "blend": lyr["blend"],
+            **({"fillOpacity": lyr["fill_opacity"]}
+               if lyr.get("fill_opacity") is not None else {}),
+            **({"blendIf": lyr["blend_if"]}
+               if lyr.get("blend_if") else {}),
+            **({"groupMode": lyr["group_mode"]}
+               if lyr.get("group_mode") else {}),
             "isGroup": bool(lyr["is_group"]),
             "groupId": (f"psd{lyr['group_index'] + 1}"
                         if lyr.get("group_index") is not None else None),
@@ -3910,6 +3916,8 @@ class StudioHandler(BaseHTTPRequestHandler):
                                  if lyr.get("mask_b64") else None),
                         "mask_enabled": lyr.get("maskEnabled", True),
                         "clip_to_below": bool(lyr.get("clipToBelow")),
+                        "fill_opacity": lyr.get("fillOpacity", 1),
+                        "blend_if": lyr.get("blendIf"),
                     })
                 psd_bytes = psd_export.export_psd(w, h, layers_in, merged_rgba)
                 fname = re.sub(r"[^\w.-]", "_", os.path.splitext(req.get("name") or "pagina")[0]) + ".psd"

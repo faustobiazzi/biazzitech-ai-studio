@@ -972,7 +972,7 @@ class TestVtuberMaskStatic(unittest.TestCase):
         self.assertIn("Tutorial: monte sua própria personagem VTuber", html)
         self.assertIn("Lizandra é apenas o exemplo", html)
         self.assertIn("folha de personagem anime", html)
-        self.assertEqual(_load("VERSION").strip(), "1.13.3")
+        self.assertEqual(_load("VERSION").strip(), "1.13.4")
         for path in ("CHANGELOG.md", "docs/release_notes/v1.11.0.md",
                      "studio_ui.html"):
             src = _load(path)
@@ -1120,7 +1120,7 @@ class TestVtuberCameraPip1122(unittest.TestCase):
         changelog = _load("CHANGELOG.md")
         self.assertIn("## v1.12.2", changelog)
         self.assertIn("## v1.12.1", changelog)
-        self.assertIn("v1.13.3 (Atual)", _load("studio_ui.html"))
+        self.assertIn("v1.13.4 (Atual)", _load("studio_ui.html"))
         self.assertIn("Câmera / rastrear", _load("docs/MANUAL_3D_E_EDICAO.md"))
         self.assertIn("v1.12.2", _load("docs/release_notes/v1.12.2.md"))
 

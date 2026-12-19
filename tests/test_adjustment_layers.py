@@ -77,6 +77,7 @@ PURE_FNS = (
     "function blendAdjustmentPixel", "function applyAdjustmentRgba",
     "function histogramRgba", "function adjustmentPreviewScale",
     "function adjustmentSegmentKey", "function layerContextMenuItems",
+    "function isSmartFilterLayer", "function normalizeSmartFilter",
 )
 
 
@@ -87,7 +88,15 @@ class TestAdjustmentPureLogic(unittest.TestCase):
         start = cls.js.index("const ADJUSTMENT_TYPES")
         end = cls.js.index("function isAdjustmentLayer")
         consts = cls.js[start:end]
-        fns = "\n".join(extract_fn(cls.js, m) for m in PURE_FNS)
+        # Fase 5.1: a chave do trecho também cobre filtro inteligente.
+        fstart = cls.js.index("const FILTER_TYPES")
+        fend = cls.js.index("function isSmartFilterLayer")
+        consts += "\n" + cls.js[fstart:fend]
+        blend_consts = cls.js[cls.js.index("const BLEND_MODES"):
+                              cls.js.index("function layerNeedsPixelComposite")]
+        fns = blend_consts + "\n" + "\n".join(
+            extract_fn(cls.js, m) for m in PURE_FNS +
+            ("function dissolveHash", "function blendModePixel"))
         cls.r = run_node(consts + fns + """
 const adj = (type, params) => ({type, params: params || {}});
 const lutOf = a => { const l = buildAdjustmentLuts(a);
@@ -284,7 +293,7 @@ class TestEditorWiring(unittest.TestCase):
         self.assertIn("adjustmentPreviewScale(state.w, state.h)", self.js)
         self.assertIn("cacheFinal: _scale === 1", self.js)
         self.assertIn("if (stackHasAdjustment(state.layers, included))", self.js)
-        self.assertIn("layers.some(ld => normalizeAdjustment(ld.adjustment))",
+        self.assertIn("layers.some(ld => normalizeAdjustment(ld.adjustment) ||",
                       self.js)
         self.assertIn("background: (opts && opts.transparent) ? '' : '#ffffff'", self.js)
         # cache de trecho com teto
@@ -307,7 +316,7 @@ class TestEditorWiring(unittest.TestCase):
 
     def test_guards_merge_junta(self):
         self.assertIn("Camada de ajuste não tem pixels", self.js)
-        self.assertIn("Mesclar com a de baixo não vale para camada de ajuste",
+        self.assertIn("Mesclar com a de baixo não vale para ajuste/filtro inteligente",
                       self.js)
         self.assertIn("a Junta ainda não atravessa ajuste", self.js)
         self.assertIn("belowOutside0", self.js)

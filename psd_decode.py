@@ -268,18 +268,55 @@ def decode_psd_png(data):
 
 
 # ---------------------------------------------------------------- camadas
-# Blend PSD -> globalCompositeOperation do canvas/editor. Sem equivalente
-# (dissolve etc.) cai para normal com aviso em decode_psd_layers().
+# Blend PSD -> modo do editor (tabela completa, Fase 5.4). "pass"
+# é pass-through de pasta (vira group_mode, blend Normal); chave
+# desconhecida cai para Normal com aviso em decode_psd_layers().
 BLEND_MAP = {
     b"norm": "source-over", b"pass": "source-over",
-    b"mul ": "multiply", b"scrn": "screen", b"over": "overlay",
-    b"lddg": "lighter", b"dark": "darken", b"lite": "lighten",
-    b"div ": "color-dodge", b"idiv": "color-burn",
-    b"hLit": "hard-light", b"sLit": "soft-light",
+    b"diss": "dissolve", b"dark": "darken", b"mul ": "multiply",
+    b"idiv": "color-burn", b"lbrn": "linear-burn",
+    b"dkCl": "darker-color", b"lite": "lighten", b"scrn": "screen",
+    b"div ": "color-dodge", b"lddg": "lighter",
+    b"lgCl": "lighter-color", b"over": "overlay",
+    b"sLit": "soft-light", b"hLit": "hard-light",
+    b"vLit": "vivid-light", b"lLit": "linear-light",
+    b"pLit": "pin-light", b"hMix": "hard-mix",
     b"diff": "difference", b"smud": "exclusion",
+    b"fsub": "subtract", b"fdiv": "divide",
     b"hue ": "hue", b"sat ": "saturation", b"colr": "color",
     b"lum ": "luminosity",
 }
+
+
+def _parse_blending_ranges(raw):
+    """Blending ranges -> (blendIf ou None, canal_nao_identidade).
+
+    Composite gray: source (esta camada) + destination (abaixo),
+    cada um [preto início, preto fim, branco início, branco fim].
+    Ranges por canal não-identidade não têm equivalente aqui (o
+    blend-if do editor é por luminância): sinaliza p/ avisar.
+    """
+    if not raw or len(raw) < 8:
+        return None, False
+    src = list(raw[0:4])
+    dst = list(raw[4:8])
+    identity = [0, 0, 255, 255]
+    channel_active = False
+    for off in range(8, len(raw) - 7, 8):
+        if list(raw[off:off + 4]) != identity or \
+                list(raw[off + 4:off + 8]) != identity:
+            channel_active = True
+    if src == identity and dst == identity:
+        return None, channel_active
+    def pair(a, b):
+        return [a, b] if a <= b else [b, a]
+    return {
+        "version": 1,
+        "thisBlack": pair(src[0], src[1]),
+        "thisWhite": pair(src[2], src[3]),
+        "underBlack": pair(dst[0], dst[1]),
+        "underWhite": pair(dst[2], dst[3]),
+    }, channel_active
 # Chaves de camada de ajuste (sem raster próprio; o cache, se houver, é usado)
 _ADJUST_KEYS = {b"brit", b"levl", b"curv", b"expA", b"vibA", b"hue ", b"hue2",
                 b"blnc", b"blwh", b"phfl", b"mixr", b"clrL", b"nvrt",
@@ -871,6 +908,9 @@ def decode_psd_layers(data):
     Cada camada: {name, visible, opacity 0..1, blend (canvas), is_group,
     collapsed, group_index (índice da pasta ou None), rgba (bytearray
     RGBA no tamanho cheio do canvas, offset aplicado; None p/ pasta)}.
+    Mesclagem avançada (5.4): blend completo, fill_opacity (iOpa)
+    separado, blend_if dos blending ranges (composite gray; canal
+    avisa e ignora) e group_mode pass-through/isolado da pasta.
     Máscara de camada (-2; -3 vetorial vira raster) é preservada
     editável em layer["mask"] (cinza W*H, branco revela) com
     mask_enabled; clipping vira clip_to_below. Ajuste/smart object
@@ -946,6 +986,7 @@ def decode_psd_layers(data):
         mask = None
         name = ""
         addl = {}
+        blend_ranges = b"" 
         try:
             q = 0
             mask_len, = struct.unpack(">I", extra[q:q + 4])
@@ -957,6 +998,7 @@ def decode_psd_layers(data):
                         "default": extra[q + 16], "flags": extra[q + 17]}
             q += mask_len
             blend_len, = struct.unpack(">I", extra[q:q + 4])
+            blend_ranges = extra[q + 4:q + 4 + blend_len]
             q += 4 + blend_len
             name_len = extra[q]
             name = extra[q + 1:q + 1 + name_len].decode("cp1252", "replace")
@@ -987,6 +1029,7 @@ def decode_psd_layers(data):
             "clipping": clipping, "flags": flags, "mask": mask,
             "name": name, "section": section, "addl": addl,
             "fill_opacity": fill_opacity,
+            "blend_ranges": blend_ranges,
         })
 
     # Dados de canal, na ordem dos registros
@@ -1017,13 +1060,34 @@ def decode_psd_layers(data):
             warn("Modo de mesclagem sem equivalente no editor virou Normal: "
                  + rec["blend_key"].decode("latin-1", "replace").strip())
         op = rec["opacity"] / 255.0
+        # Fill opacity (iOpa) separada da opacidade (5.4): antes
+        # dobrava na opacidade; agora viaja como fill_opacity.
+        fill_op = None
         if rec["fill_opacity"] is not None and rec["fill_opacity"] < 255:
-            op *= rec["fill_opacity"] / 255.0
+            fill_op = round(rec["fill_opacity"] / 255.0, 4)
+        blend_if, channel_ranges = _parse_blending_ranges(
+            rec.get("blend_ranges") or b"")
+        if channel_ranges:
+            warn("Blend-if por canal do PSD ignorado (aqui o "
+                 "blend-if é por luminância); o composite gray vale.")
+        if blend_if:
+            warn("Blend-if (blending ranges) importado editável "
+                 "por luminância.")
+        is_group_rec = rec["section"] in (1, 2)
+        group_mode = None
+        if is_group_rec:
+            # pass = pass-through; qualquer outro blend de pasta é
+            # grupo isolado com aquele modo, como no Photoshop.
+            group_mode = ("pass-through"
+                          if rec["blend_key"] == b"pass" else "isolated")
         layer = {
             "name": rec["name"] or "Camada",
             "visible": not (rec["flags"] & 2),
             "opacity": round(op, 4),
             "blend": blend,
+            "fill_opacity": fill_op,
+            "blend_if": blend_if,
+            "group_mode": group_mode,
             "is_group": rec["section"] in (1, 2),
             "collapsed": rec["section"] == 2,
             "section": rec["section"],

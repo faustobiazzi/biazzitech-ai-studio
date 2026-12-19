@@ -173,7 +173,7 @@ class PsdLayersTest(unittest.TestCase):
         px = lambda rgba, x, y: bytes(rgba[(y * w + x) * 4:(y * w + x) * 4 + 4])
         self.assertEqual(px(a["rgba"], 2, 1), bytes([10, 20, 30, 255]))
         self.assertEqual(px(a["rgba"], 0, 0), b"\x00\x00\x00\x00")
-        self.assertEqual(b["blend"], "source-over")  # diss -> normal + aviso
+        self.assertEqual(b["blend"], "dissolve")  # Fase 5.4: diss mapeado
         # Fase 1.1: mascara preservada editavel, alfa intacto
         self.assertEqual(px(b["rgba"], 0, 0)[3], 255)
         self.assertEqual(px(b["rgba"], 5, 0)[3], 255)
@@ -182,7 +182,7 @@ class PsdLayersTest(unittest.TestCase):
         self.assertTrue(b["mask_enabled"])
         self.assertEqual(bytes(c["rgba"]), b"\x00" * (w * h * 4))
         joined = " ".join(doc["warnings"])
-        self.assertIn("diss", joined)
+        self.assertNotIn("diss", joined)  # diss mapeado na 5.4
         self.assertIn("Máscara", joined)
 
     def test_grayscale_layers_and_composite_fallback(self):

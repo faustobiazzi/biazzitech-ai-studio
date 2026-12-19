@@ -751,6 +751,325 @@ def _validate_adjustment(adj, where, j):
     return ""
 
 
+# Filtro inteligente (Fase 5.1): kind "smartfilter" + smartFilter
+# {version: 1, type, params} e data_url raster de reserva (o
+# composto abaixo já filtrado; versão antiga ignora kind/smartFilter
+# e abre o raster sobre as camadas de baixo, com máscara/recorte/
+# opacidade valendo de novo). Parâmetros espelham FILTER_TYPES do
+# editor: (min, max, padrão) numérico, ("check", padrão),
+# ("color", padrão) ou ("select", opções, padrão).
+SMART_FILTER_PARAMS = {
+    "gaussian": {"radius": (0, 100, 4)},
+    "motion": {"distance": (1, 200, 24), "angle": (-180, 180, 0)},
+    "radial": {"amount": (1, 100, 24),
+               "mode": ("select", ("spin", "zoom"), "spin"),
+               "centerX": (0, 100, 50), "centerY": (0, 100, 50)},
+    "sharpen": {"amount": (0, 300, 80), "radius": (0.5, 20, 2)},
+    "noise": {"amount": (0, 100, 25), "mono": ("check", False),
+              "seed": (0, 9999, 1)},
+    "pixelate": {"size": (2, 128, 12)},
+    "lens-flare": {"x": (0, 100, 70), "y": (0, 100, 30),
+                   "intensity": (0, 200, 100), "size": (10, 300, 100),
+                   "color": ("color", "#fff2cc")},
+    "watercolor": {"radius": (1, 20, 4), "levels": (2, 32, 8),
+                   "edge": (0, 100, 45)},
+    "oil": {"radius": (1, 12, 4), "levels": (4, 64, 24)},
+    "posterize": {"levels": (2, 255, 4)},
+    "halftone": {"size": (3, 64, 10), "angle": (-90, 90, 15),
+                 "color": ("check", False)},
+}
+SMART_FILTER_TYPES = tuple(SMART_FILTER_PARAMS)
+
+
+def normalize_smart_filter(value):
+    """Filtro inteligente normalizado; None se ausente/inválido/futuro.
+
+    Espelho de normalizeSmartFilter (ui/pixel_editor.js): tipo
+    desconhecido ou versão != 1 devolve None (quem carrega mantém o
+    raster de reserva do data_url, sem fingir); parâmetro fora da
+    faixa é limitado em vez de quebrar a abertura.
+    """
+    if not isinstance(value, dict):
+        return None
+    if value.get("version") is not None and value.get("version") != 1:
+        return None
+    ftype = value.get("type")
+    if ftype not in SMART_FILTER_PARAMS:
+        return None
+    src = value.get("params") if isinstance(value.get("params"), dict) else {}
+    params = {}
+    for key, spec in SMART_FILTER_PARAMS[ftype].items():
+        if spec[0] == "check":
+            params[key] = src.get(key) is True
+        elif spec[0] == "color":
+            params[key] = _vec_color(src.get(key), spec[1])
+        elif spec[0] == "select":
+            params[key] = src.get(key) if src.get(key) in spec[1] else spec[2]
+        else:
+            lo, hi, default = spec
+            params[key] = round(_vec_num(src.get(key), lo, hi, default), 2)
+    return {"version": 1, "type": ftype, "params": params}
+
+
+def _validate_smart_filter(layer, where, j):
+    """smartFilter ausente = arquivo antigo. Presente precisa ser
+    objeto version 1 com tipo conhecido e params objeto pequeno;
+    versão futura é erro de validação aqui (o editor, ao abrir,
+    mantém o raster de reserva)."""
+    val = layer.get("smartFilter")
+    if val is None:
+        return ""
+    if not isinstance(val, dict):
+        return f"{where} camada {j + 1}: smartFilter inválido"
+    if val.get("version") not in (None, 1):
+        return (f"{where} camada {j + 1}: smartFilter.version "
+                f"desconhecida ({val.get('version')!r})")
+    if val.get("type") not in SMART_FILTER_TYPES:
+        return (f"{where} camada {j + 1}: smartFilter.type "
+                f"desconhecido ({val.get('type')!r})")
+    params = val.get("params", {})
+    if not isinstance(params, dict) or len(params) > 16:
+        return f"{where} camada {j + 1}: smartFilter.params inválido"
+    for key, v in params.items():
+        if not isinstance(key, str) or not (
+                v is None or isinstance(v, (bool, int, float, str))):
+            return f"{where} camada {j + 1}: smartFilter.params inválido"
+        if isinstance(v, float):
+            import math
+            if not math.isfinite(v):
+                return f"{where} camada {j + 1}: smartFilter.params inválido"
+        if isinstance(v, str) and len(v) > 64:
+            return f"{where} camada {j + 1}: smartFilter.params inválido"
+    return ""
+
+
+# Estilo de camada (Fase 5.3): layerStyle {version: 1, enabled,
+# effects: {efeito: {enabled, ...parâmetros}}} + data_url com o
+# raster JÁ estilizado (reserva: versão antiga ignora layerStyle e
+# abre a mesma arte, reaplicando máscara/recorte/opacidade por cima)
+# e style_source_data_url com o raster SEM estilo (a fonte que esta
+# versão carrega). Parâmetros espelham LAYER_STYLE_SPEC do editor:
+# numérico (min, max, padrão), ("color", padrão), ("select",
+# opções, padrão) ou ("check", padrão).
+LAYER_STYLE_PARAMS = {
+    "stroke": {"size": (0, 64, 4), "opacity": (0, 100, 100),
+               "color": ("color", "#000000"),
+               "position": ("select", ("outside", "center", "inside"),
+                            "outside")},
+    "shadow": {"distance": (0, 200, 12), "size": (0, 100, 8),
+               "spread": (0, 100, 0), "angle": (-180, 180, 45),
+               "opacity": (0, 100, 75), "color": ("color", "#000000")},
+    "outerGlow": {"size": (0, 100, 16), "spread": (0, 100, 0),
+                  "opacity": (0, 100, 75),
+                  "color": ("color", "#ffe27a")},
+    "innerGlow": {"size": (0, 100, 16), "spread": (0, 100, 0),
+                  "opacity": (0, 100, 75),
+                  "color": ("color", "#ffffff")},
+    "bevel": {"size": (0, 64, 8), "depth": (0, 200, 100),
+              "angle": (-180, 180, -135), "hiOpacity": (0, 100, 75),
+              "shOpacity": (0, 100, 75),
+              "hiColor": ("color", "#ffffff"),
+              "shColor": ("color", "#000000"),
+              "style": ("select", ("inner", "outer", "emboss"), "inner")},
+    "colorOverlay": {"opacity": (0, 100, 100),
+                     "color": ("color", "#3366cc")},
+    "gradientOverlay": {"angle": (-180, 180, 90),
+                        "scale": (10, 200, 100),
+                        "opacity": (0, 100, 100),
+                        "from": ("color", "#000000"),
+                        "to": ("color", "#ffffff"),
+                        "reverse": ("check", False)},
+    "patternOverlay": {"size": (4, 128, 16), "angle": (-180, 180, 0),
+                       "opacity": (0, 100, 100),
+                       "bgOpacity": (0, 100, 100),
+                       "color": ("color", "#000000"),
+                       "bg": ("color", "#ffffff"),
+                       "pattern": ("select",
+                                   ("dots", "lines", "cross", "checker"),
+                                   "dots")},
+}
+LAYER_STYLE_EFFECTS = tuple(LAYER_STYLE_PARAMS)
+
+
+def normalize_layer_style(value):
+    """Estilo de camada normalizado; None se ausente/inválido/futuro.
+
+    Espelho de normalizeLayerStyle (ui/pixel_editor.js): versão != 1
+    devolve None (quem carrega mantém o raster de reserva do
+    data_url, sem fingir); parâmetro fora da faixa é limitado e
+    efeito desconhecido some, em vez de quebrar a abertura.
+    """
+    if not isinstance(value, dict):
+        return None
+    if value.get("version") is not None and value.get("version") != 1:
+        return None
+    src_fx = value.get("effects") if isinstance(
+        value.get("effects"), dict) else {}
+    effects = {}
+    for name, spec in LAYER_STYLE_PARAMS.items():
+        src = src_fx.get(name) if isinstance(src_fx.get(name), dict) else {}
+        fx = {"enabled": src.get("enabled") is True}
+        for key, param in spec.items():
+            if param[0] == "check":
+                fx[key] = src.get(key) is True
+            elif param[0] == "color":
+                fx[key] = _vec_color(src.get(key), param[1])
+            elif param[0] == "select":
+                fx[key] = src.get(key) if src.get(key) in param[1] \
+                    else param[2]
+            else:
+                lo, hi, default = param
+                fx[key] = round(_vec_num(src.get(key), lo, hi, default), 2)
+        effects[name] = fx
+    return {"version": 1, "enabled": value.get("enabled") is not False,
+            "effects": effects}
+
+
+def _validate_layer_style(layer, where, j):
+    """layerStyle ausente = arquivo antigo. Presente precisa ser
+    objeto version 1 com effects objeto de efeitos conhecidos e
+    parâmetros pequenos; style_source_data_url texto ou None.
+    Versão futura é erro de validação aqui (o editor, ao abrir,
+    mantém o raster de reserva)."""
+    src = layer.get("style_source_data_url")
+    if src is not None and not isinstance(src, str):
+        return f"{where} camada {j + 1}: style_source_data_url inválido"
+    val = layer.get("layerStyle")
+    if val is None:
+        return ""
+    if not isinstance(val, dict):
+        return f"{where} camada {j + 1}: layerStyle inválido"
+    if val.get("version") not in (None, 1):
+        return (f"{where} camada {j + 1}: layerStyle.version "
+                f"desconhecida ({val.get('version')!r})")
+    if val.get("enabled") is not None and \
+            not isinstance(val.get("enabled"), bool):
+        return f"{where} camada {j + 1}: layerStyle.enabled inválido"
+    effects = val.get("effects", {})
+    if not isinstance(effects, dict) or len(effects) > 16:
+        return f"{where} camada {j + 1}: layerStyle.effects inválido"
+    for name, fx in effects.items():
+        if name not in LAYER_STYLE_PARAMS or not isinstance(fx, dict) \
+                or len(fx) > 16:
+            return f"{where} camada {j + 1}: layerStyle.effects inválido"
+        for key, v in fx.items():
+            if not isinstance(key, str) or not (
+                    v is None or isinstance(v, (bool, int, float, str))):
+                return f"{where} camada {j + 1}: layerStyle.effects inválido"
+            if isinstance(v, float):
+                import math
+                if not math.isfinite(v):
+                    return (f"{where} camada {j + 1}: "
+                            "layerStyle.effects inválido")
+            if isinstance(v, str) and len(v) > 64:
+                return f"{where} camada {j + 1}: layerStyle.effects inválido"
+    return ""
+
+
+# Mesclagem avançada (Fase 5.4): blend completo do Photoshop +
+# fillOpacity (0..1, ausente = 1) + blendIf {version: 1,
+# thisBlack/thisWhite/underBlack/underWhite: [início, fim] 0..255}
+# + groupMode ("pass-through"/"isolated", só pasta). Versão antiga
+# ignora as chaves novas; blend novo nela cai para Normal no canvas
+# (declarado no plano). Espelho de BLEND_MODES/normalizeBlendIf/
+# normalizeFillOpacity/normalizeGroupMode (ui/pixel_editor.js).
+BLEND_MODES = (
+    "source-over", "dissolve", "darken", "multiply", "color-burn",
+    "linear-burn", "darker-color", "lighten", "screen",
+    "color-dodge", "lighter", "lighter-color", "overlay",
+    "soft-light", "hard-light", "vivid-light", "linear-light",
+    "pin-light", "hard-mix", "difference", "exclusion", "subtract",
+    "divide", "hue", "saturation", "color", "luminosity",
+)
+GROUP_MODES = ("pass-through", "isolated")
+BLEND_IF_KEYS = ("thisBlack", "thisWhite", "underBlack", "underWhite")
+_BLEND_IF_DEFAULTS = {"thisBlack": [0, 0], "thisWhite": [255, 255],
+                      "underBlack": [0, 0], "underWhite": [255, 255]}
+
+
+def normalize_blend_mode(value):
+    """Modo de mesclagem conhecido; desconhecido vira Normal."""
+    return value if value in BLEND_MODES else "source-over"
+
+
+def normalize_fill_opacity(value):
+    """Fill opacity 0..1 (ausente/inválida = 1)."""
+    return round(_vec_num(value, 0, 1, 1), 3)
+
+
+def normalize_group_mode(value):
+    return value if value in GROUP_MODES else "pass-through"
+
+
+def normalize_blend_if(value):
+    """Blend-if normalizado; None se ausente/inválido/futuro.
+
+    Par fora da faixa é limitado e ordenado, como no editor.
+    """
+    if not isinstance(value, dict):
+        return None
+    if value.get("version") is not None and value.get("version") != 1:
+        return None
+    out = {"version": 1}
+    for key in BLEND_IF_KEYS:
+        default = _BLEND_IF_DEFAULTS[key]
+        raw = value.get(key)
+        if not isinstance(raw, (list, tuple)) or len(raw) < 2:
+            out[key] = list(default)
+            continue
+        a = int(round(_vec_num(raw[0], 0, 255, default[0])))
+        b = int(round(_vec_num(raw[1], 0, 255, default[1])))
+        out[key] = [a, b] if a <= b else [b, a]
+    return out
+
+
+def blend_if_active(value):
+    """True se algum par difere do padrão (desligado)."""
+    norm = normalize_blend_if(value)
+    if not norm:
+        return False
+    return any(norm[k] != _BLEND_IF_DEFAULTS[k] for k in BLEND_IF_KEYS)
+
+
+def _validate_blending(layer, where, j):
+    """blend/fillOpacity/blendIf/groupMode ausentes = arquivo antigo.
+
+    Presentes precisam ser modo conhecido, número 0..1, blendIf
+    version 1 com pares numéricos e groupMode conhecido.
+    """
+    blend = layer.get("blend")
+    if blend is not None and blend not in BLEND_MODES:
+        return f"{where} camada {j + 1}: blend desconhecido ({blend!r})"
+    fill = layer.get("fillOpacity")
+    if fill is not None:
+        import math
+        if (not isinstance(fill, (int, float)) or isinstance(fill, bool)
+                or not math.isfinite(fill) or fill < 0 or fill > 1):
+            return f"{where} camada {j + 1}: fillOpacity inválido"
+    group_mode = layer.get("groupMode")
+    if group_mode is not None and group_mode not in GROUP_MODES:
+        return (f"{where} camada {j + 1}: groupMode desconhecido "
+                f"({group_mode!r})")
+    val = layer.get("blendIf")
+    if val is None:
+        return ""
+    if not isinstance(val, dict):
+        return f"{where} camada {j + 1}: blendIf inválido"
+    if val.get("version") not in (None, 1):
+        return (f"{where} camada {j + 1}: blendIf.version "
+                f"desconhecida ({val.get('version')!r})")
+    for key in BLEND_IF_KEYS:
+        pair = val.get(key)
+        if pair is None:
+            continue
+        if (not isinstance(pair, (list, tuple)) or len(pair) != 2
+                or any(not isinstance(v, (int, float))
+                       or isinstance(v, bool) or v < 0 or v > 255
+                       for v in pair)):
+            return f"{where} camada {j + 1}: blendIf.{key} inválido"
+    return ""
+
+
 def _validate_layers(layers, where):
     """Campos opcionais de máscara/clipping/ajuste/vetor por camada (1.1/1.2/2.2).
 
@@ -783,6 +1102,15 @@ def _validate_layers(layers, where):
         if err:
             return err
         err = _validate_link_source(layer, where, j)
+        if err:
+            return err
+        err = _validate_smart_filter(layer, where, j)
+        if err:
+            return err
+        err = _validate_layer_style(layer, where, j)
+        if err:
+            return err
+        err = _validate_blending(layer, where, j)
         if err:
             return err
     return ""

@@ -236,14 +236,15 @@ class ComicWiringTest(unittest.TestCase):
                       self.js)
         self.assertIn("panelFrame: l.panelFrame ? normalizePanelFrame(l.panelFrame) : null",
                       self.js)
-        self.assertIn("ensureComicRaster(l), ensureVectorRaster(l), ensureLinkedRaster(l), l.canvas.toDataURL", self.js)
+        self.assertIn("layerStyleFallbackUrls(l).dataUrl", self.js)
+        self.assertIn("ensureComicRaster(l); ensureVectorRaster(l); ensureLinkedRaster(l);", self.js)
         self.assertIn("const _bal =", self.js)
         self.assertIn("const _tone =", self.js)
         # Cache raster alimenta máscara/clipping/compositor/achatado.
         self.assertIn("if (l && isComicLayer(l)) ensureComicRaster(l);", self.js)
         # PSD rasteriza com aviso; SVG caminho/padrão real.
-        self.assertIn("(balão rasterizado)", self.js)
-        self.assertIn("(retícula rasterizada)", self.js)
+        self.assertIn("balão rasterizado", self.js)
+        self.assertIn("retícula rasterizada", self.js)
         self.assertIn("balloonSvg(l)", self.js)
         self.assertIn("toneSvg(l, l.id)", self.js)
         # Overflow do balão avisa (nunca corta calado).

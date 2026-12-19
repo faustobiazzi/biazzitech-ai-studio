@@ -107,8 +107,8 @@ class PsdModesTests(unittest.TestCase):
 
     def test_version_pins(self):
         self.assertEqual((ROOT / "VERSION").read_text(encoding="utf-8").strip(),
-                         "1.13.3")
-        self.assertIn("v1.13.3 (Atual)",
+                         "1.13.4")
+        self.assertIn("v1.13.4 (Atual)",
                       (ROOT / "studio_ui.html").read_text(encoding="utf-8"))
         self.assertIn("## v1.12.29",
                       (ROOT / "CHANGELOG.md").read_text(encoding="utf-8"))

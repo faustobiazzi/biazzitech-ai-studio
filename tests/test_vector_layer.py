@@ -340,9 +340,9 @@ class TestVectorWiring(unittest.TestCase):
     def test_persistence_fallback_raster(self):
         js = self.js
         self.assertIn("vector: isVectorLayer(l) ? normalizeVector(l.vector) : null", js)
-        self.assertIn("ensureVectorRaster(l), ensureLinkedRaster(l), l.canvas.toDataURL('image/png')", js)
+        self.assertIn("layerStyleFallbackUrls(l).dataUrl", js)
         self.assertIn("const _vec = (!_adj && !nl.isGroup) ? normalizeVector(ld.vector) : null", js)
-        self.assertIn("if (ld.data_url) nl._vecCacheVer = 1", js)  # lazy
+        self.assertIn("if (_srcUrl) nl._vecCacheVer = 1", js)  # lazy
         self.assertIn("isVectorLayer(l) || l.mask", js)  # needsBtpic
 
     def test_mask_clip_adjustment_via_raster_cache(self):
@@ -358,7 +358,8 @@ class TestVectorWiring(unittest.TestCase):
         js = self.js
         self.assertIn("Mesclar rasteriza a camada vetorial", js)
         self.assertIn("Mesclar rasteriza a(s) camada(s) vetorial(is)", js)
-        self.assertIn("(vetor rasterizado)", js)
+        self.assertIn("vetor rasterizado", js)
+        self.assertIn("psdRasterSuffix(l)", js)
         self.assertIn("buildVectorDocumentSvg", js)
         self.assertIn("caminhos vetoriais reais", js)
         self.assertIn('id="ed-vec-mode-vector"', self.html)

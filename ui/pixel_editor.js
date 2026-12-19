@@ -2326,38 +2326,293 @@
     }
     return [r, g, b];
   }
-  // Blend do resultado ajustado com a base (modos do seletor do editor).
-  function blendAdjustmentPixel(blend, base, adj) {
-    if (!blend || blend === 'source-over') return adj;
-    const sep = (fn) => [0, 1, 2].map(c =>
-      Math.max(0, Math.min(255, Math.round(fn(base[c] / 255, adj[c] / 255) * 255))));
-    switch (blend) {
+
+  // ---- Mesclagem avançada (Fase 5.4 do plano) ----
+  // Completa a tabela do Photoshop: dissolve, darker/lighter color,
+  // linear burn, vivid/linear/pin light, hard mix, subtract e divide
+  // (os demais já existiam como globalCompositeOperation). Modo novo
+  // ou blend-if ativo compõe por pixel (compositeBlendRgba, fórmula
+  // de alfa do W3C); modo nativo sem blend-if continua no canvas.
+  // Blend-if: curva suave (smoothstep) sobre a luminância Rec.709 da
+  // camada (this*) e do composto abaixo (under*), com os quatro
+  // pares de sliders do Photoshop (preto/branco x esta/abaixo),
+  // cada par [início, fim] da rampa. Fill opacity separada: escala
+  // só o conteúdo — efeito de estilo (5.3) fica, como no Photoshop;
+  // em ajuste/filtro inteligente multiplica a força (não há conteúdo
+  // separado do efeito). Grupo: 'pass-through' (padrão histórico:
+  // filhas mesclam com o que está abaixo da pasta, opacidade da
+  // pasta multiplica cada filha) ou 'isolated' (filhas compõem num
+  // buffer próprio e a pasta entra com blend/opacidade/fill/
+  // blend-if dela). Aproximações vs Photoshop documentadas no plano:
+  // luminância Rec.709 (não a do PS), dissolve determinístico por
+  // hash de posição (não sorteia a cada render), darker/lighter
+  // color pela soma dos canais, matiz/saturação/cor/luminosidade
+  // por HSL no caminho por pixel.
+  const BLEND_MODES = ['source-over', 'dissolve', 'darken', 'multiply',
+    'color-burn', 'linear-burn', 'darker-color', 'lighten', 'screen',
+    'color-dodge', 'lighter', 'lighter-color', 'overlay', 'soft-light',
+    'hard-light', 'vivid-light', 'linear-light', 'pin-light',
+    'hard-mix', 'difference', 'exclusion', 'subtract', 'divide',
+    'hue', 'saturation', 'color', 'luminosity'];
+  const BLEND_MODE_LABELS = {
+    'source-over': 'Normal', 'dissolve': 'Dissolver',
+    'darken': 'Escurecer', 'multiply': 'Multiplicar (sombra)',
+    'color-burn': 'Superexposição de cor',
+    'linear-burn': 'Superexposição linear',
+    'darker-color': 'Cor mais escura', 'lighten': 'Clarear',
+    'screen': 'Tela (luz)', 'color-dodge': 'Subexposição de cor',
+    'lighter': 'Adicionar (brilho)',
+    'lighter-color': 'Cor mais clara', 'overlay': 'Sobrepor',
+    'soft-light': 'Luz suave', 'hard-light': 'Luz forte',
+    'vivid-light': 'Luz vívida', 'linear-light': 'Luz linear',
+    'pin-light': 'Luz de pino', 'hard-mix': 'Mistura sólida',
+    'difference': 'Diferença', 'exclusion': 'Exclusão',
+    'subtract': 'Subtrair', 'divide': 'Dividir', 'hue': 'Matiz',
+    'saturation': 'Saturação', 'color': 'Cor',
+    'luminosity': 'Luminosidade',
+  };
+  // Modos que o canvas faz sozinho (globalCompositeOperation).
+  const NATIVE_BLENDS = ['source-over', 'multiply', 'screen', 'overlay',
+    'lighter', 'darken', 'lighten', 'color-dodge', 'color-burn',
+    'hard-light', 'soft-light', 'difference', 'exclusion', 'hue',
+    'saturation', 'color', 'luminosity'];
+  function normalizeBlendMode(v) {
+    return BLEND_MODES.includes(v) ? v : 'source-over';
+  }
+  function blendIfDefaults() {
+    return { version: 1, thisBlack: [0, 0], thisWhite: [255, 255],
+             underBlack: [0, 0], underWhite: [255, 255] };
+  }
+  // Blend-if vindo do arquivo/UI; null se ausente/inválido/futuro
+  // (quem carrega segue sem blend-if, sem fingir). Par fora da
+  // faixa é limitado e ordenado.
+  function normalizeBlendIf(value) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      return null;
+    }
+    if (value.version != null && value.version !== 1) return null;
+    const pair = (v, def) => {
+      if (!Array.isArray(v) || v.length < 2) return def.slice();
+      const a = Math.round(clampNum(v[0], 0, 255, def[0]));
+      const b = Math.round(clampNum(v[1], 0, 255, def[1]));
+      return a <= b ? [a, b] : [b, a];
+    };
+    const d = blendIfDefaults();
+    return { version: 1,
+             thisBlack: pair(value.thisBlack, d.thisBlack),
+             thisWhite: pair(value.thisWhite, d.thisWhite),
+             underBlack: pair(value.underBlack, d.underBlack),
+             underWhite: pair(value.underWhite, d.underWhite) };
+  }
+  function blendIfActive(value) {
+    const n = normalizeBlendIf(value);
+    if (!n) return false;
+    const d = blendIfDefaults();
+    return ['thisBlack', 'thisWhite', 'underBlack', 'underWhite']
+      .some(k => n[k][0] !== d[k][0] || n[k][1] !== d[k][1]);
+  }
+  // Peso 0..1 do blend-if para as luminâncias (0..255) da camada e
+  // do composto abaixo: rampa suave (smoothstep) entre os dois
+  // valores de cada slider partido; par igual = corte seco.
+  function blendIfWeight(value, thisLum, underLum) {
+    const n = normalizeBlendIf(value);
+    if (!n) return 1;
+    const smooth = t => {
+      t = Math.max(0, Math.min(1, t));
+      return t * t * (3 - 2 * t);
+    };
+    const rampUp = (lum, pair) => { // preto: some abaixo, entra acima
+      // Par igual = corte seco; [0,0] padrão não esconde nem o preto.
+      if (pair[1] <= pair[0]) return lum >= pair[0] ? 1 : 0;
+      return smooth((lum - pair[0]) / (pair[1] - pair[0]));
+    };
+    const rampDown = (lum, pair) => { // branco: some acima
+      // [255,255] padrão não esconde nem o branco.
+      if (pair[1] <= pair[0]) return lum <= pair[1] ? 1 : 0;
+      return 1 - smooth((lum - pair[0]) / (pair[1] - pair[0]));
+    };
+    return rampUp(thisLum, n.thisBlack) * rampDown(thisLum, n.thisWhite) *
+           rampUp(underLum, n.underBlack) * rampDown(underLum, n.underWhite);
+  }
+  function normalizeFillOpacity(v) {
+    return Math.round(clampNum(v, 0, 1, 1) * 1000) / 1000;
+  }
+  function layerFillOpacity(l) {
+    return l ? normalizeFillOpacity(
+      l.fillOpacity == null ? 1 : l.fillOpacity) : 1;
+  }
+  function normalizeGroupMode(v) {
+    return v === 'isolated' ? 'isolated' : 'pass-through';
+  }
+  // Pasta isolada de verdade no compositor: modo isolado explícito,
+  // ou blend/blend-if próprios (pass-through ignora os dois no PS;
+  // aqui eles só fazem sentido isolando — importação PSD e painel
+  // já gravam 'isolated' nesses casos, isto é a rede de segurança).
+  function groupIsIsolated(l) {
+    if (!l || !l.isGroup) return false;
+    return normalizeGroupMode(l.groupMode) === 'isolated' ||
+      blendIfActive(l.blendIf) ||
+      (!!l.blend && normalizeBlendMode(l.blend) !== 'source-over');
+  }
+  // Copia blend/fill/blend-if/modo de pasta entre camadas (snapshot,
+  // duplicar, Junta, redimensionar, carregar payload).
+  function copyBlendProps(src, dst) {
+    if (!src || !dst) return dst;
+    dst.blend = normalizeBlendMode(src.blend);
+    const fill = layerFillOpacity(src);
+    if (fill < 1) dst.fillOpacity = fill; else delete dst.fillOpacity;
+    const bi = normalizeBlendIf(src.blendIf);
+    if (bi && blendIfActive(bi)) dst.blendIf = bi;
+    else delete dst.blendIf;
+    if (dst.isGroup || src.isGroup) {
+      dst.groupMode = normalizeGroupMode(src.groupMode);
+    }
+    return dst;
+  }
+  function layerNeedsPixelComposite(l) {
+    return !!l && (!NATIVE_BLENDS.includes(normalizeBlendMode(l.blend)) ||
+                    blendIfActive(l.blendIf));
+  }
+  // Hash determinístico de posição p/ o dissolve: mesmo pixel, mesmo
+  // sorteio em todo render/exportação (o PS sorteia de novo).
+  function dissolveHash(x, y) {
+    let n = (Math.imul(x + 1, 0x9E3779B1) ^
+             Math.imul(y + 1, 0x85EBCA6B) ^ 0x27d4eb2f) | 0;
+    n ^= n >>> 16;
+    n = Math.imul(n, 0x7feb352d);
+    n ^= n >>> 15;
+    n = Math.imul(n, 0x846ca68b);
+    n ^= n >>> 16;
+    return (n >>> 0) / 4294967296;
+  }
+  // Cor mesclada (antes do alfa) de um par base x camada, 0..255.
+  // Dissolve devolve a cor da camada (o sorteio é no alfa, no
+  // compositor); darker/lighter color escolhem o pixel inteiro.
+  function blendModePixel(blend, base, src) {
+    const mode = normalizeBlendMode(blend);
+    if (mode === 'source-over' || mode === 'dissolve') return src.slice();
+    if (mode === 'darker-color' || mode === 'lighter-color') {
+      const sumB = base[0] + base[1] + base[2];
+      const sumS = src[0] + src[1] + src[2];
+      const pickSrc = mode === 'darker-color' ? sumS < sumB : sumS > sumB;
+      return (pickSrc ? src : base).slice();
+    }
+    if (mode === 'hue' || mode === 'saturation' || mode === 'color' ||
+        mode === 'luminosity') {
+      const hb = rgbToHsl(base[0], base[1], base[2]);
+      const ha = rgbToHsl(src[0], src[1], src[2]);
+      if (mode === 'hue') return hslToRgb(ha[0], hb[1], hb[2]);
+      if (mode === 'saturation') return hslToRgb(hb[0], ha[1], hb[2]);
+      if (mode === 'color') return hslToRgb(ha[0], ha[1], hb[2]);
+      return hslToRgb(hb[0], hb[1], ha[2]);
+    }
+    const burn = (a, b) => b <= 0 ? 0 : 1 - Math.min(1, (1 - a) / b);
+    const dodge = (a, b) => b >= 1 ? 1 : Math.min(1, a / (1 - b));
+    const sep = fn => [0, 1, 2].map(c => Math.max(0, Math.min(255,
+      Math.round(fn(base[c] / 255, src[c] / 255) * 255))));
+    switch (mode) {
       case 'multiply': return sep((a, b) => a * b);
       case 'screen': return sep((a, b) => 1 - (1 - a) * (1 - b));
-      case 'overlay': return sep((a, b) => a < 0.5 ? 2 * a * b : 1 - 2 * (1 - a) * (1 - b));
-      case 'hard-light': return sep((a, b) => b < 0.5 ? 2 * a * b : 1 - 2 * (1 - a) * (1 - b));
+      case 'overlay':
+        return sep((a, b) => a < 0.5 ? 2 * a * b
+                                      : 1 - 2 * (1 - a) * (1 - b));
+      case 'hard-light':
+        return sep((a, b) => b < 0.5 ? 2 * a * b
+                                      : 1 - 2 * (1 - a) * (1 - b));
       case 'soft-light': return sep((a, b) => {
         const d = a <= 0.25 ? ((16 * a - 12) * a + 4) * a : Math.sqrt(a);
-        return b <= 0.5 ? a - (1 - 2 * b) * a * (1 - a) : a + (2 * b - 1) * (d - a);
+        return b <= 0.5 ? a - (1 - 2 * b) * a * (1 - a)
+                        : a + (2 * b - 1) * (d - a);
       });
       case 'darken': return sep(Math.min);
       case 'lighten': return sep(Math.max);
-      case 'color-dodge': return sep((a, b) => b >= 1 ? 1 : Math.min(1, a / (1 - b)));
-      case 'color-burn': return sep((a, b) => b <= 0 ? 0 : 1 - Math.min(1, (1 - a) / b));
+      case 'color-dodge': return sep(dodge);
+      case 'color-burn': return sep(burn);
+      case 'linear-burn': return sep((a, b) => a + b - 1);
+      case 'vivid-light':
+        return sep((a, b) => b < 0.5 ? burn(a, 2 * b)
+                                     : dodge(a, 2 * (b - 0.5)));
+      case 'linear-light': return sep((a, b) => a + 2 * b - 1);
+      case 'pin-light':
+        return sep((a, b) => b < 0.5 ? Math.min(a, 2 * b)
+                                     : Math.max(a, 2 * (b - 0.5)));
+      case 'hard-mix': return sep((a, b) => {
+        const v = b < 0.5 ? burn(a, 2 * b) : dodge(a, 2 * (b - 0.5));
+        return v >= 0.5 ? 1 : 0;
+      });
       case 'difference': return sep((a, b) => Math.abs(a - b));
       case 'exclusion': return sep((a, b) => a + b - 2 * a * b);
+      case 'subtract': return sep((a, b) => a - b);
+      case 'divide':
+        return sep((a, b) => b <= 0 ? (a > 0 ? 1 : 0) : a / b);
       case 'lighter':
-        return [0, 1, 2].map(c => Math.min(255, base[c] + adj[c]));
-      case 'hue': case 'saturation': case 'color': case 'luminosity': {
-        const hb = rgbToHsl(base[0], base[1], base[2]);
-        const ha = rgbToHsl(adj[0], adj[1], adj[2]);
-        if (blend === 'hue') return hslToRgb(ha[0], hb[1], hb[2]);
-        if (blend === 'saturation') return hslToRgb(hb[0], ha[1], hb[2]);
-        if (blend === 'color') return hslToRgb(ha[0], ha[1], hb[2]);
-        return hslToRgb(hb[0], hb[1], ha[2]);
-      }
-      default: return adj;
+        return [0, 1, 2].map(c => Math.min(255, base[c] + src[c]));
+      default: return src.slice();
     }
+  }
+  // Compõe src RGBA sobre dst RGBA (muta dst) com blend/fill já
+  // resolvidos em alphaScale, blend-if e cobertura opcional (quadro
+  // de quadrinhos, 1 byte/px). Alfa pela fórmula do W3C:
+  // ao = as + ab(1-as); co premultiplicado mistura cor da camada,
+  // cor mesclada e base conforme os alfas. 'lighter' soma
+  // premultiplicado (plus-lighter); dissolve sorteia por pixel.
+  function compositeBlendRgba(dst, src, w, h, opts) {
+    const o = opts || {};
+    const mode = normalizeBlendMode(o.blend);
+    const alphaScale = clampNum(o.alphaScale, 0, 1, 1);
+    const bi = blendIfActive(o.blendIf) ? normalizeBlendIf(o.blendIf) : null;
+    const coverage = o.coverage || null;
+    if (alphaScale <= 0) return dst;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const px = y * w + x;
+        const i = px * 4;
+        if (i + 3 >= dst.length || i + 3 >= src.length) continue;
+        let as = (src[i + 3] / 255) * alphaScale;
+        if (coverage && px < coverage.length) as *= coverage[px] / 255;
+        if (as <= 0.001) continue;
+        if (bi) {
+          as *= blendIfWeight(bi,
+            luminance255(src[i], src[i + 1], src[i + 2]),
+            luminance255(dst[i], dst[i + 1], dst[i + 2]));
+          if (as <= 0.001) continue;
+        }
+        const ab = dst[i + 3] / 255;
+        if (mode === 'dissolve') {
+          if (dissolveHash(x, y) >= as) continue;
+          as = 1;
+        }
+        if (mode === 'lighter') {
+          const ao = Math.min(1, as + ab);
+          if (ao <= 0.001) continue;
+          for (let c = 0; c < 3; c++) {
+            dst[i + c] = Math.min(255,
+              (src[i + c] * as + dst[i + c] * ab) / ao);
+          }
+          dst[i + 3] = ao * 255;
+          continue;
+        }
+        const blended = mode === 'source-over' || mode === 'dissolve'
+          ? [src[i], src[i + 1], src[i + 2]]
+          : blendModePixel(mode,
+              [dst[i], dst[i + 1], dst[i + 2]],
+              [src[i], src[i + 1], src[i + 2]]);
+        const ao = as + ab * (1 - as);
+        if (ao <= 0.001) { dst[i + 3] = 0; continue; }
+        for (let c = 0; c < 3; c++) {
+          dst[i + c] = (as * (1 - ab) * src[i + c] +
+                        as * ab * blended[c] +
+                        (1 - as) * ab * dst[i + c]) / ao;
+        }
+        dst[i + 3] = ao * 255;
+      }
+    }
+    return dst;
+  }
+
+  // Blend do resultado ajustado com a base (modos do seletor do editor).
+  function blendAdjustmentPixel(blend, base, adj) {
+    return blendModePixel(blend, base, adj);
   }
   // Aplica o ajuste num buffer RGBA. Força por pixel = opacidade x
   // máscara (maskRgba, tons de cinza da 1.1) x alfa da base recortada
@@ -2369,13 +2624,15 @@
     if (!n) return out;
     const opacity = clampNum(o.opacity, 0, 1, 1);
     if (opacity <= 0) return out;
-    const blend = o.blend || 'source-over';
+    const blend = normalizeBlendMode(o.blend);
+    const bi = blendIfActive(o.blendIf) ? normalizeBlendIf(o.blendIf) : null;
+    const width = Math.max(1, Math.round(o.width || 0)) || 0;
     const mask = o.maskRgba || null;
     const clip = o.clipAlpha || null;
     const luts = buildAdjustmentLuts(n);
     const gradLut = n.type === 'gradient-map'
       ? gradientMapLut(n.params.stops, n.params.reverse) : null;
-    const full = opacity >= 1 && !mask && !clip && blend === 'source-over';
+    const full = opacity >= 1 && !mask && !clip && !bi && blend === 'source-over';
     for (let i = 0, px = 0; i + 3 < out.length; i += 4, px++) {
       let s = opacity;
       if (mask && i + 3 < mask.length) {
@@ -2390,6 +2647,19 @@
         const y = Math.round(luminance255(r, g, b));
         adjPx = [gradLut[y * 3], gradLut[y * 3 + 1], gradLut[y * 3 + 2]];
       } else adjPx = adjustmentPixel(n, r, g, b, null, null);
+      if (bi) {
+        // Blend-if do ajuste: 'esta camada' = pixel já ajustado,
+        // 'abaixo' = composto antes do ajuste.
+        s *= blendIfWeight(bi, luminance255(adjPx[0], adjPx[1], adjPx[2]),
+                           luminance255(r, g, b));
+        if (s <= 0.001) continue;
+      }
+      if (blend === 'dissolve') {
+        const x = width ? px % width : px;
+        const y = width ? Math.floor(px / width) : 0;
+        if (dissolveHash(x, y) >= s) continue;
+        s = 1;
+      }
       const blended = full ? adjPx : blendAdjustmentPixel(blend, [r, g, b], adjPx);
       if (s >= 1) {
         out[i] = blended[0]; out[i + 1] = blended[1]; out[i + 2] = blended[2];
@@ -2438,15 +2708,24 @@
       const grp = l.groupId ? groupOf(l.groupId) : null;
       parts.push([
         l.id || i, l._pixVer || 0, l.visible === false ? 0 : 1,
-        l.opacity == null ? 1 : l.opacity, l.blend || 'source-over',
+        l.opacity == null ? 1 : l.opacity, normalizeBlendMode(l.blend),
+        layerFillOpacity(l),
+        blendIfActive(l.blendIf) ? JSON.stringify(normalizeBlendIf(l.blendIf)) : '',
+        l.isGroup ? normalizeGroupMode(l.groupMode) : '',
         l.isGroup ? 'G' : '', l.isRef ? 'R' : '', l.kind || '',
         l.clipToBelow ? 'C' : '',
         l.mask ? 'M' + l.mask.ver + (l.mask.enabled === false ? '0' : '1') : '',
         grp ? 'g' + (grp.visible === false ? 0 : 1) + ':' +
-          (grp.opacity == null ? 1 : grp.opacity) + (grp.isRef ? 'R' : '') : '',
+          (grp.opacity == null ? 1 : grp.opacity) + (grp.isRef ? 'R' : '') +
+          ':' + normalizeGroupMode(grp.groupMode) + ':' +
+          normalizeBlendMode(grp.blend) + ':' + layerFillOpacity(grp) +
+          (blendIfActive(grp.blendIf)
+            ? JSON.stringify(normalizeBlendIf(grp.blendIf)) : '') : '',
         l.panelPoly ? JSON.stringify(l.panelPoly) + (l.panelOverflow ? 'o' : '') : '',
         l.guide3d ? JSON.stringify(l.guide3d) + (l.exportable ? 'e' : '') : '',
         isAdjustmentLayer(l) ? JSON.stringify(normalizeAdjustment(l.adjustment)) : '',
+        isSmartFilterLayer(l) ? JSON.stringify(normalizeSmartFilter(l.smartFilter)) : '',
+        l.layerStyle ? JSON.stringify(l.layerStyle) : '',
         l.kind === 'balloon' ? JSON.stringify(l.balloon || null) : '',
         l.kind === 'tone' ? JSON.stringify(l.tone || null) : '',
         l.kind === 'linked' ? JSON.stringify(l.linkSource || null) + ':' + (l._linkVer || 0) : '',
@@ -2513,6 +2792,21 @@
     for (let i = 0, px = 0; i + 3 < data.length; i += 4, px++) alpha[px] = data[i + 3];
     return alpha;
   }
+  // Descendentes (transitivos) de uma pasta, em ordem da pilha.
+  function groupDescendantIndices(layers, group) {
+    const out = [];
+    const seen = new Set();
+    const walk = gid => {
+      (layers || []).forEach((x, j) => {
+        if (!x || x.groupId !== gid || seen.has(j)) return;
+        seen.add(j);
+        out.push(j);
+        if (x.isGroup) walk(x.id);
+      });
+    };
+    if (group) walk(group.id);
+    return out.sort((a, b) => a - b);
+  }
   // Compositor da pilha com ajustes: desenha as camadas incluídas em
   // ordem; ajuste transforma o acumulado. opts: {scale, background,
   // included:[bool], upto, useCache, cacheFinal, drawPanelFrames, tag}.
@@ -2535,12 +2829,41 @@
     const tag = (o.tag || '') + ':' + (o.background || '') + ':' +
       included.slice(0, upto).map(v => v ? '1' : '0').join('') +
       (o.drawPanelFrames ? ':F' : '');
+    // Grupo isolado (5.4): descendentes compõem no buffer da pasta
+    // (no cabeçalho dela) e são pulados no passe principal. Dentro
+    // do buffer (_isolatedRootId) só subpasta isolada pula de novo.
+    const flattenIsolated = o.flattenIsolated === false;
+    const groupById = new Map();
+    layers.forEach((x, j) => { if (x && x.isGroup) groupById.set(x.id, j); });
+    const isolatedSkip = new Set();
+    if (!flattenIsolated) {
+      layers.forEach((x, j) => {
+        if (!x || j >= upto) return;
+        let gid = x.groupId;
+        const guard = new Set();
+        while (gid && !guard.has(gid)) {
+          guard.add(gid);
+          const gi = groupById.get(gid);
+          if (gi == null) break;
+          const grp = layers[gi];
+          if (groupIsIsolated(grp) && gi < upto &&
+              grp.id !== o._isolatedRootId) {
+            isolatedSkip.add(j);
+            break;
+          }
+          gid = grp.groupId;
+        }
+      });
+    }
     let start = 0;
     const useCache = scale === 1 && o.useCache !== false;
     if (useCache) {
       // Maior trecho já composto que termina num ajuste (ou no fim).
       for (let end = upto; end > 0; end--) {
-        if (end !== upto && !isAdjustmentLayer(layers[end - 1])) continue;
+        if (end !== upto && !isAdjustmentLayer(layers[end - 1]) &&
+            !isSmartFilterLayer(layers[end - 1]) &&
+            !(layers[end - 1] && groupIsIsolated(layers[end - 1]) &&
+              !flattenIsolated)) continue;
         const key = adjustmentSegmentKey(layers, end, w, h, tag);
         const hit = _adjCache.get(key);
         if (hit && hit.width === cw && hit.height === ch) {
@@ -2559,6 +2882,56 @@
       const l = layers[i];
       if (!l) continue;
       if (l.isGroup) {
+        if (!flattenIsolated && groupIsIsolated(l) &&
+            l.id !== o._isolatedRootId && propsOf(l).visible) {
+          // Buffer isolado: filhas (e ajuste/filtro dentro) só
+          // enxergam a pasta; a pasta entra no composto com o
+          // blend/opacidade/fill/blend-if dela.
+          const desc = groupDescendantIndices(layers, l);
+          const descIncluded = layers.map((x, j) =>
+            desc.includes(j) && (included[j] || x.isGroup));
+          if (desc.some(j => included[j])) {
+            const buf = composeLayersToCanvas(layers, w, h, {
+              scale, included: descIncluded, useCache: false,
+              propsOf, drawPanelFrames: o.drawPanelFrames,
+              flattenIsolated: o.flattenIsolated,
+              _isolatedRootId: l.id,
+              tag: (o.tag || '') + ':isolated:' + l.id,
+            });
+            const alphaScale = propsOf(l).opacity * layerFillOpacity(l);
+            if (layerNeedsPixelComposite(l)) {
+              const img = ctx.getImageData(0, 0, cw, ch);
+              const srcImg = buf.getContext('2d',
+                { willReadFrequently: true }).getImageData(0, 0, cw, ch);
+              compositeBlendRgba(img.data, srcImg.data, cw, ch, {
+                blend: l.blend, alphaScale, blendIf: l.blendIf,
+                coverage: (l.panelPoly && !l.panelOverflow)
+                  ? clipAlphaOf(null, 1, l.panelPoly, w, h, cw, ch) : null,
+              });
+              ctx.putImageData(img, 0, 0);
+            } else if (alphaScale > 0) {
+              ctx.save();
+              ctx.globalAlpha = alphaScale;
+              ctx.globalCompositeOperation = normalizeBlendMode(l.blend);
+              if (l.panelPoly && !l.panelOverflow) {
+                ctx.beginPath();
+                l.panelPoly.forEach(([px, py], k) => {
+                  const sx = px * scale, sy = py * scale;
+                  if (k === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
+                });
+                ctx.closePath();
+                ctx.clip();
+              }
+              ctx.drawImage(buf, 0, 0, cw, ch);
+              ctx.restore();
+            }
+            if (useCache) {
+              registerAdjCache(
+                adjustmentSegmentKey(layers, i + 1, w, h, tag),
+                cloneCanvasOf(out));
+            }
+          }
+        }
         // Moldura do quadro-pasta: filhas já desenhadas (índice menor).
         if (o.drawPanelFrames && l.panelPoly && !l.panelHiddenFrame &&
             propsOf(l).visible) {
@@ -2579,6 +2952,7 @@
         }
         continue;
       }
+      if (isolatedSkip.has(i)) continue;
       if (!included[i]) continue;
       const rp = propsOf(l);
       if (isAdjustmentLayer(l)) {
@@ -2594,7 +2968,8 @@
             w, h, cw, ch);
         }
         applyAdjustmentRgba(img.data, l.adjustment, {
-          inPlace: true, opacity: rp.opacity, blend: l.blend || 'source-over',
+          inPlace: true, opacity: rp.opacity * layerFillOpacity(l),
+          blend: l.blend, blendIf: l.blendIf, width: cw,
           maskRgba: scaledMaskRgba(l, cw, ch), clipAlpha,
         });
         ctx.putImageData(img, 0, 0);
@@ -2604,33 +2979,139 @@
         }
         continue;
       }
-      ctx.save();
-      ctx.globalAlpha = rp.opacity;
-      ctx.globalCompositeOperation = l.blend || 'source-over';
-      if (rp.panelPoly && !rp.panelOverflow) {
-        ctx.beginPath();
-        rp.panelPoly.forEach(([px, py], k) => {
-          const sx = px * scale, sy = py * scale;
-          if (k === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
+      if (isSmartFilterLayer(l)) {
+        // Filtro inteligente (5.1): transforma o composto abaixo; com
+        // recorte, a ENTRADA é só o trecho da base recortada (blur não
+        // puxa o fundo de fora do objeto) e a força é recortada pelo
+        // alfa da base, como no ajuste. Parâmetros em px escalam na
+        // prévia reduzida. Cache de trecho igual ao do ajuste.
+        const baseIdx = clipPlan[i];
+        if (baseIdx >= 0 && !included[baseIdx]) continue;
+        let clipAlpha = null;
+        if (baseIdx >= 0 || (rp.panelPoly && !rp.panelOverflow)) {
+          clipAlpha = clipAlphaOf(
+            baseIdx >= 0 ? layers[baseIdx] : null,
+            baseIdx >= 0 ? propsOf(layers[baseIdx]).opacity : 1,
+            (rp.panelPoly && !rp.panelOverflow) ? rp.panelPoly : null,
+            w, h, cw, ch);
+        }
+        const img = ctx.getImageData(0, 0, cw, ch);
+        let input = img.data;
+        let inputCanvas = null;
+        if (baseIdx >= 0) {
+          const segIncluded = layers.map((x, j) =>
+            j >= baseIdx && j < i && included[j]);
+          inputCanvas = composeLayersToCanvas(layers, w, h, {
+            scale, included: segIncluded, upto: i, useCache: false,
+            propsOf, flattenIsolated: false,
+            tag: (o.tag || '') + ':smartseg',
+          });
+          input = inputCanvas.getContext('2d', { willReadFrequently: true })
+            .getImageData(0, 0, cw, ch).data;
+        }
+        const filtered = applyFilterRgba(input, cw, ch, l.smartFilter, {
+          scale, opacity: rp.opacity * layerFillOpacity(l),
+          blend: l.blend, blendIf: l.blendIf,
+          maskRgba: scaledMaskRgba(l, cw, ch), clipAlpha,
         });
-        ctx.closePath();
-        ctx.clip();
+        if (filtered) {
+          if (baseIdx >= 0) {
+            // Delta premultiplicado do trecho sobre o acumulado:
+            // força 0 = delta 0 (não duplica base semitransparente),
+            // força 1 = troca o trecho pelo filtrado mantendo o
+            // fundo de fora do objeto. Blend é calculado contra o
+            // trecho recortado (aproximação declarada no plano).
+            const d = img.data;
+            for (let i2 = 0; i2 + 3 < d.length; i2 += 4) {
+              const accA = d[i2 + 3] / 255;
+              const rawA = input[i2 + 3] / 255;
+              const filA = filtered[i2 + 3] / 255;
+              const outA = Math.max(0, Math.min(1, accA + filA - rawA));
+              for (let c = 0; c < 3; c++) {
+                const prem = d[i2 + c] * accA +
+                  filtered[i2 + c] * filA - input[i2 + c] * rawA;
+                d[i2 + c] = outA > 0.002
+                  ? Math.max(0, Math.min(255, prem / outA)) : 0;
+              }
+              d[i2 + 3] = Math.round(outA * 255);
+            }
+            ctx.putImageData(img, 0, 0);
+          } else {
+            img.data.set(filtered);
+            ctx.putImageData(img, 0, 0);
+          }
+        }
+        if (useCache) {
+          registerAdjCache(
+            adjustmentSegmentKey(layers, i + 1, w, h, tag), cloneCanvasOf(out));
+        }
+        continue;
       }
+      const fill = layerFillOpacity(l);
+      const styled = layerCanStyle(l) && layerStyleActive(l.layerStyle);
+      // Fill com estilo já vai dentro do canvas estilizado (só o
+      // conteúdo escala); sem estilo, multiplica o alfa aqui.
+      const alphaScale = rp.opacity * (styled ? 1 : fill);
       if (l.isGuide3D && l.guide3d && window.EdGuide3D) {
+        ctx.save();
+        ctx.globalAlpha = alphaScale;
+        ctx.globalCompositeOperation = NATIVE_BLENDS.includes(
+          normalizeBlendMode(l.blend)) ? normalizeBlendMode(l.blend)
+                                        : 'source-over';
+        if (rp.panelPoly && !rp.panelOverflow) {
+          ctx.beginPath();
+          rp.panelPoly.forEach(([px, py], k) => {
+            const sx = px * scale, sy = py * scale;
+            if (k === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
+          });
+          ctx.closePath();
+          ctx.clip();
+        }
         ctx.save();
         ctx.beginPath();
         ctx.rect(0, 0, cw, ch);
         ctx.clip();
         window.EdGuide3D.render(ctx, l.guide3d, cw, ch, { hideHandles: true });
         ctx.restore();
+        ctx.restore();
       } else if (clipPlan[i] >= 0 && !included[clipPlan[i]]) {
         // Base fora da composição: recortada fora também.
       } else {
-        const src = clipPlan[i] >= 0
-          ? clippedCanvas(l, layers[clipPlan[i]]) : maskedCanvas(l);
-        if (src) ctx.drawImage(src, 0, 0, cw, ch);
+        const src = styledCanvas(l,
+          clipPlan[i] >= 0 ? layers[clipPlan[i]] : null,
+          { scale, fillOpacity: fill });
+        if (src && layerNeedsPixelComposite(l)) {
+          // Modo novo/blend-if: compõe por pixel sobre o acumulado
+          // (máscara/recorte já estão no src; quadro vira cobertura).
+          const tmp = makeMaskCanvas(cw, ch);
+          const tg = tmp.getContext('2d', { willReadFrequently: true });
+          tg.imageSmoothingEnabled = scale < 1;
+          tg.drawImage(src, 0, 0, cw, ch);
+          const img = ctx.getImageData(0, 0, cw, ch);
+          compositeBlendRgba(img.data,
+            tg.getImageData(0, 0, cw, ch).data, cw, ch, {
+              blend: l.blend, alphaScale, blendIf: l.blendIf,
+              coverage: (rp.panelPoly && !rp.panelOverflow)
+                ? clipAlphaOf(null, 1, rp.panelPoly, w, h, cw, ch) : null,
+            });
+          ctx.putImageData(img, 0, 0);
+        } else if (src) {
+          ctx.save();
+          ctx.globalAlpha = alphaScale;
+          ctx.globalCompositeOperation = normalizeBlendMode(l.blend);
+          if (rp.panelPoly && !rp.panelOverflow) {
+            ctx.beginPath();
+            rp.panelPoly.forEach(([px, py], k) => {
+              const sx = px * scale, sy = py * scale;
+              if (k === 0) ctx.moveTo(sx, sy); else ctx.lineTo(sx, sy);
+            });
+            ctx.closePath();
+            ctx.clip();
+          }
+          ctx.drawImage(src, 0, 0, cw, ch);
+          ctx.restore();
+        }
       }
-      ctx.restore();
       if (o.drawPanelFrames && l.panelPoly && !l.panelHiddenFrame &&
           propsOf(l).visible) {
         const fr = panelFrameOf(l);
@@ -2656,8 +3137,1695 @@
     return out;
   }
   function stackHasAdjustment(layers, included) {
+    // Nome histórico: ajuste/filtro inteligente, estilo de camada
+    // (5.3) E mesclagem avançada (5.4: modo novo, blend-if, pasta
+    // isolada com filha incluída) pedem o compositor (prévia
+    // reduzida no traço/arraste). Fill sozinho sem estilo não pede:
+    // no desenho direto ele multiplica o alfa igual à opacidade.
+    const list = layers || [];
+    return list.some((l, i) => {
+      if (!l) return false;
+      if (l.isGroup) {
+        return groupIsIsolated(l) &&
+          groupDescendantIndices(list, l)
+            .some(j => !included || included[j]);
+      }
+      return (isAdjustmentLayer(l) || isSmartFilterLayer(l) ||
+        (layerCanStyle(l) && layerStyleActive(l.layerStyle)) ||
+        layerNeedsPixelComposite(l)) &&
+        (!included || included[i]);
+    });
+  }
+
+
+  // ---- Filtros e efeitos + filtro inteligente (Fase 5.1 do plano) ----
+  // Galeria com prévia reduzida; aplicar na camada/seleção (destrutivo,
+  // um undo) ou como camada kind:'smartfilter' reeditável acima do que
+  // está abaixo — inclusive vinculada 🧩 e ajuste ◐ (o filtro lê o
+  // composto abaixo; com recorte ↳ lê só o trecho da base recortada).
+  // Como o ajuste (1.2), a camada inteligente guarda parâmetros +
+  // máscara/clipping/opacidade/blend próprios; diferente do ajuste,
+  // o canvas dela guarda o raster de reserva (o composto abaixo já
+  // filtrado, atualizado ao salvar/editar): versão antiga ignora
+  // kind/smartFilter e abre esse raster sobre as camadas de baixo,
+  // com máscara/recorte/opacidade valendo de novo por cima.
+  // Tudo procedural, sem asset: gaussiano separável por faixas
+  // (strip com halo, sem buffer float da página inteira), movimento/
+  // radial por amostragem, nitidez por máscara de desfoque, ruído
+  // determinístico por semente, pixelizar por média premultiplicada,
+  // lens flare por fantasmas aditivos, aquarela (gaussiano +
+  // posterizar + borda), óleo (Kuwahara por quadrantes com integral
+  // só da faixa), posterizar e meio-tom por tela de pontos.
+  // Alfa: filtros espaciais trabalham premultiplicados (preto
+  // transparente não vaza); força por pixel = opacidade x máscara x
+  // recorte x seleção, como no ajuste. Imagem grande roda em faixas
+  // (createFilterJob): progresso, cancelar sem gravar nada (o buffer
+  // de entrada nunca é mutado antes do fim) e prévia em escala com
+  // parâmetros escalados (filterPreviewScale/scaledSmartFilter).
+  const FILTER_TYPES = {
+    'gaussian': { label: 'Desfoque gaussiano', icon: '🌫', cat: 'Desfoque', params: [
+      { key: 'radius', label: 'Raio σ (px)', min: 0, max: 100, step: 0.5, def: 4 } ] },
+    'motion': { label: 'Desfoque de movimento', icon: '💨', cat: 'Desfoque', params: [
+      { key: 'distance', label: 'Distância (px)', min: 1, max: 200, step: 1, def: 24 },
+      { key: 'angle', label: 'Ângulo (°)', min: -180, max: 180, step: 1, def: 0 } ] },
+    'radial': { label: 'Desfoque radial', icon: '🌀', cat: 'Desfoque', params: [
+      { key: 'amount', label: 'Quantidade (px)', min: 1, max: 100, step: 1, def: 24 },
+      { key: 'mode', label: 'Modo', type: 'select', def: 'spin',
+        options: [['spin', 'Girar (spin)'], ['zoom', 'Zoom']] },
+      { key: 'centerX', label: 'Centro X (%)', min: 0, max: 100, step: 1, def: 50 },
+      { key: 'centerY', label: 'Centro Y (%)', min: 0, max: 100, step: 1, def: 50 } ] },
+    'sharpen': { label: 'Nitidez', icon: '🔪', cat: 'Detalhe', params: [
+      { key: 'amount', label: 'Quantidade (%)', min: 0, max: 300, step: 1, def: 80 },
+      { key: 'radius', label: 'Raio (px)', min: 0.5, max: 20, step: 0.5, def: 2 } ] },
+    'noise': { label: 'Ruído', icon: '📺', cat: 'Detalhe', params: [
+      { key: 'amount', label: 'Quantidade (%)', min: 0, max: 100, step: 1, def: 25 },
+      { key: 'mono', label: 'Monocromático', type: 'check', def: false },
+      { key: 'seed', label: 'Semente', min: 0, max: 9999, step: 1, def: 1 } ] },
+    'pixelate': { label: 'Pixelizar', icon: '🧱', cat: 'Detalhe', params: [
+      { key: 'size', label: 'Tamanho do bloco (px)', min: 2, max: 128, step: 1, def: 12 } ] },
+    'lens-flare': { label: 'Lens flare', icon: '☀', cat: 'Luz', params: [
+      { key: 'x', label: 'Posição X (%)', min: 0, max: 100, step: 1, def: 70 },
+      { key: 'y', label: 'Posição Y (%)', min: 0, max: 100, step: 1, def: 30 },
+      { key: 'intensity', label: 'Intensidade (%)', min: 0, max: 200, step: 1, def: 100 },
+      { key: 'size', label: 'Tamanho (%)', min: 10, max: 300, step: 1, def: 100 },
+      { key: 'color', label: 'Cor da luz', type: 'color', def: '#fff2cc' } ] },
+    'watercolor': { label: 'Aquarela', icon: '🎨', cat: 'Artístico', params: [
+      { key: 'radius', label: 'Raio (px)', min: 1, max: 20, step: 0.5, def: 4 },
+      { key: 'levels', label: 'Níveis de cor', min: 2, max: 32, step: 1, def: 8 },
+      { key: 'edge', label: 'Borda escura (%)', min: 0, max: 100, step: 1, def: 45 } ] },
+    'oil': { label: 'Óleo (Kuwahara)', icon: '🖌', cat: 'Artístico', params: [
+      { key: 'radius', label: 'Raio (px)', min: 1, max: 12, step: 1, def: 4 },
+      { key: 'levels', label: 'Níveis de cor', min: 4, max: 64, step: 1, def: 24 } ] },
+    'posterize': { label: 'Posterizar', icon: '🪜', cat: 'Artístico', params: [
+      { key: 'levels', label: 'Níveis', min: 2, max: 255, step: 1, def: 4 } ] },
+    'halftone': { label: 'Meio-tom', icon: '⚫', cat: 'Artístico', params: [
+      { key: 'size', label: 'Célula (px)', min: 3, max: 64, step: 1, def: 10 },
+      { key: 'angle', label: 'Ângulo (°)', min: -90, max: 90, step: 1, def: 15 },
+      { key: 'color', label: 'Colorido (pontos por canal)', type: 'check', def: false } ] },
+  };
+  function isSmartFilterLayer(l) {
+    return !!l && l.kind === 'smartfilter' && !!l.smartFilter &&
+      Object.prototype.hasOwnProperty.call(FILTER_TYPES, l.smartFilter.type);
+  }
+  // Normaliza/valida um filtro vindo do .btpic/UI: tipo desconhecido ou
+  // versão futura devolve null (quem carrega mantém o raster de
+  // reserva, sem fingir); parâmetro fora da faixa é limitado.
+  function normalizeSmartFilter(v) {
+    if (!v || typeof v !== 'object') return null;
+    if (v.version != null && Number(v.version) !== 1) return null;
+    const meta = FILTER_TYPES[v.type];
+    if (!meta) return null;
+    const src = (v.params && typeof v.params === 'object') ? v.params : {};
+    const params = {};
+    meta.params.forEach(spec => {
+      if (spec.type === 'check') params[spec.key] = !!src[spec.key];
+      else if (spec.type === 'color') {
+        params[spec.key] = normalizeHexColor(src[spec.key], spec.def);
+      } else if (spec.type === 'select') {
+        params[spec.key] = spec.options.some(o => o[0] === src[spec.key])
+          ? src[spec.key] : spec.def;
+      } else {
+        params[spec.key] = Math.round(
+          clampNum(src[spec.key], spec.min, spec.max, spec.def) * 100) / 100;
+      }
+    });
+    return { version: 1, type: v.type, params };
+  }
+  function filterDefaults(type) {
+    const n = normalizeSmartFilter({ type, params: {} });
+    return n ? n.params : {};
+  }
+  // Prévia reduzida fiel: parâmetro em px escala junto com a imagem
+  // (centro/posição em % e intensidade não mudam). Sem isto, raio 20
+  // na prévia de 1/4 pareceria raio 80 na página.
+  function scaledSmartFilter(filter, scale) {
+    const n = normalizeSmartFilter(filter);
+    if (!n) return null;
+    const s = scale && scale > 0 ? Math.min(1, scale) : 1;
+    if (s >= 1) return n;
+    const pxKeys = { gaussian: ['radius'], motion: ['distance'],
+      radial: ['amount'], sharpen: ['radius'], pixelate: ['size'],
+      watercolor: ['radius'], oil: ['radius'], halftone: ['size'] };
+    (pxKeys[n.type] || []).forEach(k => {
+      n.params[k] = Math.max(k === 'size' ? 2 : 0.1,
+        Math.round(n.params[k] * s * 100) / 100);
+    });
+    return n;
+  }
+  function filterPreviewScale(w, h, maxPx, maxDim) {
+    return adjustmentPreviewScale(w, h, maxPx || 420000, maxDim || 720);
+  }
+  // Kernel gaussiano 1D (σ = radius), truncado em 3σ e normalizado.
+  function gaussianKernel(sigma) {
+    const s = Number(sigma) || 0;
+    if (s <= 0.01) return { weights: [1], radius: 0 };
+    const radius = Math.max(1, Math.ceil(3 * s));
+    const weights = [];
+    let sum = 0;
+    for (let i = -radius; i <= radius; i++) {
+      const wgt = Math.exp(-(i * i) / (2 * s * s));
+      weights.push(wgt);
+      sum += wgt;
+    }
+    return { weights: weights.map(wgt => wgt / sum), radius };
+  }
+  // Ruído determinístico: mesmo (x, y, semente, canal) = mesmo valor,
+  // em qualquer máquina/faixa (prévia e aplicar conferem no padrão).
+  function filterNoiseHash(x, y, seed, channel) {
+    let n = (x * 374761393 + y * 668265263 + seed * 974634211 +
+             channel * 2246822519) >>> 0;
+    n = (n ^ (n >> 13)) >>> 0;
+    n = Math.imul(n, 1274126177) >>> 0;
+    return ((n ^ (n >> 16)) >>> 0) / 4294967295;
+  }
+  // Transformação de página (virar/girar/recortar) nos parâmetros com
+  // lado/centro: o efeito acompanha a arte em vez de ficar para trás.
+  function transformSmartFilterParams(filter, op, dims) {
+    const n = normalizeSmartFilter(filter);
+    if (!n) return null;
+    const p = n.params;
+    const normAngle = a => ((a + 180) % 360 + 360) % 360 - 180;
+    if (op === 'flip-h' || op === 'flip-v') {
+      if (n.type === 'motion') {
+        p.angle = normAngle(op === 'flip-h' ? 180 - p.angle : -p.angle);
+      }
+      if (n.type === 'halftone') p.angle = -p.angle;
+      if (n.type === 'radial') {
+        if (op === 'flip-h') p.centerX = 100 - p.centerX; else p.centerY = 100 - p.centerY;
+      }
+      if (n.type === 'lens-flare') {
+        if (op === 'flip-h') p.x = 100 - p.x; else p.y = 100 - p.y;
+      }
+    } else if (op === 'rotate-cw' || op === 'rotate-ccw') {
+      const d = op === 'rotate-cw' ? 90 : -90;
+      if (n.type === 'motion' || n.type === 'halftone') {
+        p.angle = normAngle(p.angle + d);
+        if (n.type === 'halftone') {
+          p.angle = ((p.angle + 90) % 180 + 180) % 180 - 90;
+        }
+      }
+      const rotPt = (x, y) => op === 'rotate-cw' ? [100 - y, x] : [y, 100 - x];
+      if (n.type === 'radial') [p.centerX, p.centerY] = rotPt(p.centerX, p.centerY);
+      if (n.type === 'lens-flare') [p.x, p.y] = rotPt(p.x, p.y);
+    } else if (op === 'crop' && dims) {
+      const { w, h, x, y, nw, nh } = dims;
+      const cropPt = (px, py) => [
+        Math.max(0, Math.min(100, (px / 100 * w - x) / Math.max(1, nw) * 100)),
+        Math.max(0, Math.min(100, (py / 100 * h - y) / Math.max(1, nh) * 100))];
+      if (n.type === 'radial') [p.centerX, p.centerY] = cropPt(p.centerX, p.centerY);
+      if (n.type === 'lens-flare') [p.x, p.y] = cropPt(p.x, p.y);
+    }
+    return normalizeSmartFilter(n);
+  }
+  // Motor em faixas: cada faixa grava linhas do buffer filtrado;
+  // depois uma passada de mistura (força/máscara/recorte/seleção/
+  // blend) grava o resultado. Cancelar no meio devolve null e o
+  // buffer de entrada fica intacto — quem chama só grava no fim,
+  // com um undo. Memória: entrada + filtrado (+ strip da faixa nos
+  // filtros com halo), nunca a página em float.
+  function createFilterJob(rgba, w, h, filter, opts) {
+    const o = opts || {};
+    const norm = scaledSmartFilter(filter, o.scale || 1);
+    if (!norm || !rgba || w < 1 || h < 1 || rgba.length < w * h * 4) return null;
+    const p = norm.params;
+    const src = rgba;
+    const filt = new Uint8ClampedArray(w * h * 4);
+    const clampI = (v, hi) => v < 0 ? 0 : (v > hi ? hi : v);
+    // Amostra premultiplicada bilinear (movimento/radial).
+    const samplePremult = (fx, fy, acc) => {
+      const x0 = Math.floor(fx), y0 = Math.floor(fy);
+      const tx = fx - x0, ty = fy - y0;
+      for (let dy = 0; dy <= 1; dy++) {
+        const yy = clampI(y0 + dy, h - 1);
+        const wy = dy ? ty : 1 - ty;
+        for (let dx = 0; dx <= 1; dx++) {
+          const xx = clampI(x0 + dx, w - 1);
+          const wgt = wy * (dx ? tx : 1 - tx);
+          if (!wgt) continue;
+          const i = (yy * w + xx) * 4;
+          const a = src[i + 3] / 255;
+          acc[0] += src[i] * a * wgt;
+          acc[1] += src[i + 1] * a * wgt;
+          acc[2] += src[i + 2] * a * wgt;
+          acc[3] += src[i + 3] * wgt;
+        }
+      }
+    };
+    const writePremult = (i, acc, n) => {
+      const a = acc[3] / n;
+      filt[i + 3] = a;
+      if (a > 0.5) {
+        const k = 255 / a;
+        filt[i] = acc[0] / n * k;
+        filt[i + 1] = acc[1] / n * k;
+        filt[i + 2] = acc[2] / n * k;
+      } else {
+        filt[i] = 0; filt[i + 1] = 0; filt[i + 2] = 0;
+      }
+    };
+    // Strip gaussiano separável das linhas [y0, y1): passagem
+    // horizontal nas linhas com halo, vertical só nas da faixa.
+    // Devolve Float32 premultiplicado (r*a, g*a, b*a, a) da faixa.
+    const gaussianStrip = (sigma, y0, y1) => {
+      const { weights, radius } = gaussianKernel(sigma);
+      const rows = y1 - y0;
+      const out = new Float32Array(rows * w * 4);
+      if (!radius) {
+        for (let y = y0; y < y1; y++) {
+          for (let x = 0; x < w; x++) {
+            const i = (y * w + x) * 4, j = ((y - y0) * w + x) * 4;
+            const a = src[i + 3] / 255;
+            out[j] = src[i] * a; out[j + 1] = src[i + 1] * a;
+            out[j + 2] = src[i + 2] * a; out[j + 3] = src[i + 3];
+          }
+        }
+        return out;
+      }
+      const hy0 = Math.max(0, y0 - radius), hy1 = Math.min(h, y1 + radius);
+      const tmp = new Float32Array((hy1 - hy0) * w * 4);
+      for (let y = hy0; y < hy1; y++) {
+        const rowSrc = y * w * 4, rowTmp = (y - hy0) * w * 4;
+        for (let x = 0; x < w; x++) {
+          let r = 0, g = 0, b = 0, a = 0;
+          for (let k = -radius; k <= radius; k++) {
+            const xx = clampI(x + k, w - 1);
+            const i = rowSrc + xx * 4;
+            const wgt = weights[k + radius];
+            const al = src[i + 3] / 255;
+            r += src[i] * al * wgt; g += src[i + 1] * al * wgt;
+            b += src[i + 2] * al * wgt; a += src[i + 3] * wgt;
+          }
+          const j = rowTmp + x * 4;
+          tmp[j] = r; tmp[j + 1] = g; tmp[j + 2] = b; tmp[j + 3] = a;
+        }
+      }
+      for (let y = y0; y < y1; y++) {
+        const rowOut = (y - y0) * w * 4;
+        for (let x = 0; x < w; x++) {
+          let r = 0, g = 0, b = 0, a = 0;
+          for (let k = -radius; k <= radius; k++) {
+            const yy = clampI(y + k, h - 1);
+            const i = ((yy - hy0) * w + x) * 4;
+            const wgt = weights[k + radius];
+            r += tmp[i] * wgt; g += tmp[i + 1] * wgt;
+            b += tmp[i + 2] * wgt; a += tmp[i + 3] * wgt;
+          }
+          const j = rowOut + x * 4;
+          out[j] = r; out[j + 1] = g; out[j + 2] = b; out[j + 3] = a;
+        }
+      }
+      return out;
+    };
+    const writeStrip = (strip, y0, y1, fn) => {
+      for (let y = y0; y < y1; y++) {
+        for (let x = 0; x < w; x++) {
+          const j = ((y - y0) * w + x) * 4;
+          const i = (y * w + x) * 4;
+          fn(i, j, x, y);
+        }
+      }
+    };
+    const unpremult = (strip, j) => {
+      const a = strip[j + 3];
+      if (a <= 0.5) return [0, 0, 0, a];
+      const k = 255 / a;
+      return [strip[j] * k, strip[j + 1] * k, strip[j + 2] * k, a];
+    };
+    let bandFn = null;
+    let halo = 0;
+    if (norm.type === 'gaussian') {
+      halo = gaussianKernel(p.radius).radius;
+      bandFn = (y0, y1) => {
+        const strip = gaussianStrip(p.radius, y0, y1);
+        writeStrip(strip, y0, y1, (i, j) => {
+          const [r, g, b, a] = unpremult(strip, j);
+          filt[i] = r; filt[i + 1] = g; filt[i + 2] = b; filt[i + 3] = a;
+        });
+      };
+    } else if (norm.type === 'sharpen') {
+      halo = gaussianKernel(p.radius).radius;
+      const amt = p.amount / 100;
+      bandFn = (y0, y1) => {
+        const strip = gaussianStrip(p.radius, y0, y1);
+        writeStrip(strip, y0, y1, (i, j) => {
+          const [br, bg, bb] = unpremult(strip, j);
+          filt[i] = src[i] + (src[i] - br) * amt;
+          filt[i + 1] = src[i + 1] + (src[i + 1] - bg) * amt;
+          filt[i + 2] = src[i + 2] + (src[i + 2] - bb) * amt;
+          filt[i + 3] = src[i + 3];
+        });
+      };
+    } else if (norm.type === 'watercolor') {
+      halo = gaussianKernel(p.radius).radius + 1;
+      const lut = posterizeLut(p.levels);
+      const edgeK = p.edge / 100;
+      bandFn = (y0, y1) => {
+        const strip = gaussianStrip(p.radius, y0, y1);
+        const lumAt = (x, y) => {
+          const xx = clampI(x, w - 1);
+          const yy = clampI(y, y1 - 1) < y0 ? y0 : clampI(y, y1 - 1);
+          const j = ((yy - y0) * w + xx) * 4;
+          const [r, g, b] = unpremult(strip, j);
+          return luminance255(r, g, b);
+        };
+        writeStrip(strip, y0, y1, (i, j, x, y) => {
+          let [r, g, b, a] = unpremult(strip, j);
+          // Saturação leve + posterizar: manchas de cor da aquarela.
+          const lum = luminance255(r, g, b);
+          r = lum + (r - lum) * 1.25;
+          g = lum + (g - lum) * 1.25;
+          b = lum + (b - lum) * 1.25;
+          const gx = lumAt(x + 1, y) - lumAt(x - 1, y);
+          const gy = lumAt(x, y + 1) - lumAt(x, y - 1);
+          const edge = Math.min(1, Math.hypot(gx, gy) / 90) * edgeK;
+          const dark = 1 - edge * 0.55;
+          filt[i] = lut[clampI(Math.round(r), 255)] * dark;
+          filt[i + 1] = lut[clampI(Math.round(g), 255)] * dark;
+          filt[i + 2] = lut[clampI(Math.round(b), 255)] * dark;
+          filt[i + 3] = a;
+        });
+      };
+    } else if (norm.type === 'motion') {
+      const rad = p.angle * Math.PI / 180;
+      const dx = Math.cos(rad), dy = Math.sin(rad);
+      const n = Math.max(2, Math.min(64, Math.round(p.distance) + 1));
+      bandFn = (y0, y1) => {
+        for (let y = y0; y < y1; y++) {
+          for (let x = 0; x < w; x++) {
+            const acc = [0, 0, 0, 0];
+            for (let s = 0; s < n; s++) {
+              const t = (s / (n - 1) - 0.5) * p.distance;
+              samplePremult(x + dx * t, y + dy * t, acc);
+            }
+            writePremult((y * w + x) * 4, acc, n);
+          }
+        }
+      };
+    } else if (norm.type === 'radial') {
+      const cx = p.centerX / 100 * (w - 1), cy = p.centerY / 100 * (h - 1);
+      const diag = Math.hypot(w, h) / 2 || 1;
+      bandFn = (y0, y1) => {
+        for (let y = y0; y < y1; y++) {
+          for (let x = 0; x < w; x++) {
+            const ddx = x - cx, ddy = y - cy;
+            const dist = Math.hypot(ddx, ddy);
+            const acc = [0, 0, 0, 0];
+            if (dist < 1) {
+              samplePremult(x, y, acc);
+              writePremult((y * w + x) * 4, acc, 1);
+              continue;
+            }
+            const reach = Math.min(p.amount, p.amount * dist / diag + 1);
+            const n = Math.max(2, Math.min(48, Math.round(reach) + 1));
+            for (let s = 0; s < n; s++) {
+              const t = s / (n - 1) - 0.5;
+              if (p.mode === 'zoom') {
+                const k = 1 + t * reach / dist;
+                samplePremult(cx + ddx * k, cy + ddy * k, acc);
+              } else {
+                const ang = t * reach / dist;
+                const cos = Math.cos(ang), sin = Math.sin(ang);
+                samplePremult(cx + ddx * cos - ddy * sin,
+                              cy + ddx * sin + ddy * cos, acc);
+              }
+            }
+            writePremult((y * w + x) * 4, acc, n);
+          }
+        }
+      };
+    } else if (norm.type === 'noise') {
+      const amp = p.amount / 100 * 255;
+      bandFn = (y0, y1) => {
+        for (let y = y0; y < y1; y++) {
+          for (let x = 0; x < w; x++) {
+            const i = (y * w + x) * 4;
+            filt[i + 3] = src[i + 3];
+            if (!src[i + 3]) {
+              filt[i] = src[i]; filt[i + 1] = src[i + 1]; filt[i + 2] = src[i + 2];
+              continue;
+            }
+            const mono = (filterNoiseHash(x, y, p.seed, 0) - 0.5) * 2 * amp;
+            for (let c = 0; c < 3; c++) {
+              const d = p.mono ? mono
+                : (filterNoiseHash(x, y, p.seed, c) - 0.5) * 2 * amp;
+              filt[i + c] = src[i + c] + d;
+            }
+          }
+        }
+      };
+    } else if (norm.type === 'pixelate') {
+      const size = Math.max(2, Math.round(p.size));
+      bandFn = (y0, y1) => {
+        for (let by = Math.floor(y0 / size) * size; by < y1; by += size) {
+          for (let bx = 0; bx < w; bx += size) {
+            const acc = [0, 0, 0, 0];
+            let count = 0;
+            for (let y = by; y < Math.min(h, by + size); y++) {
+              for (let x = bx; x < Math.min(w, bx + size); x++) {
+                const i = (y * w + x) * 4;
+                const a = src[i + 3] / 255;
+                acc[0] += src[i] * a; acc[1] += src[i + 1] * a;
+                acc[2] += src[i + 2] * a; acc[3] += src[i + 3];
+                count++;
+              }
+            }
+            const tmp = new Uint8ClampedArray(4);
+            const a = acc[3] / count;
+            tmp[3] = a;
+            if (a > 0.5) {
+              const k = 255 / a;
+              tmp[0] = acc[0] / count * k;
+              tmp[1] = acc[1] / count * k;
+              tmp[2] = acc[2] / count * k;
+            }
+            for (let y = Math.max(y0, by); y < Math.min(y1, by + size); y++) {
+              for (let x = bx; x < Math.min(w, bx + size); x++) {
+                const i = (y * w + x) * 4;
+                filt[i] = tmp[0]; filt[i + 1] = tmp[1];
+                filt[i + 2] = tmp[2]; filt[i + 3] = tmp[3];
+              }
+            }
+          }
+        }
+      };
+    } else if (norm.type === 'lens-flare') {
+      const fx = p.x / 100 * (w - 1), fy = p.y / 100 * (h - 1);
+      const cx = (w - 1) / 2, cy = (h - 1) / 2;
+      const base = Math.min(w, h) * p.size / 100;
+      const inten = p.intensity / 100;
+      const col = hexToRgb(p.color);
+      // Fantasmas ao longo do eixo flare->centro (procedural).
+      const ghosts = [
+        { t: 0, r: 0.42, k: 0.85 }, { t: 0, r: 0.13, k: 1.4 },
+        { t: 0.55, r: 0.16, k: 0.28 }, { t: 1.0, r: 0.24, k: 0.2 },
+        { t: 1.45, r: 0.11, k: 0.3 }, { t: 1.9, r: 0.3, k: 0.14 },
+        { t: 2.4, r: 0.09, k: 0.22 },
+      ].map(g => ({
+        x: fx + (cx - fx) * g.t, y: fy + (cy - fy) * g.t,
+        r: Math.max(2, base * g.r), k: g.k * inten,
+      }));
+      bandFn = (y0, y1) => {
+        for (let y = y0; y < y1; y++) {
+          for (let x = 0; x < w; x++) {
+            const i = (y * w + x) * 4;
+            let glow = 0;
+            ghosts.forEach((g, gi) => {
+              const d = Math.hypot(x - g.x, y - g.y) / g.r;
+              if (d < 3) {
+                const fall = Math.exp(-d * d * (gi < 2 ? 1.6 : 2.4));
+                const ring = gi >= 2
+                  ? Math.exp(-Math.pow(d - 0.82, 2) * 18) * 0.7 : 0;
+                glow += g.k * (fall + ring);
+              }
+            });
+            // Raios finos do núcleo (4 pontas, procedural).
+            const ddx = x - fx, ddy = y - fy;
+            const dist = Math.hypot(ddx, ddy);
+            if (dist > 0 && dist < base * 1.4) {
+              const spike = Math.pow(Math.abs(Math.cos(
+                Math.atan2(ddy, ddx) * 2)), 24);
+              glow += inten * 0.5 * spike * Math.exp(-dist / (base * 0.55));
+            }
+            glow = Math.min(1.6, glow);
+            const addA = Math.min(255, glow * 230);
+            filt[i] = Math.min(255, src[i] + col[0] * glow);
+            filt[i + 1] = Math.min(255, src[i + 1] + col[1] * glow);
+            filt[i + 2] = Math.min(255, src[i + 2] + col[2] * glow);
+            filt[i + 3] = Math.max(src[i + 3], addA);
+          }
+        }
+      };
+    } else if (norm.type === 'oil') {
+      const r = Math.max(1, Math.round(p.radius));
+      halo = r;
+      const lut = posterizeLut(p.levels);
+      bandFn = (y0, y1) => {
+        // Integral só da faixa + halo: média/variância de quadrante
+        // em O(1) sem integral da página inteira na memória.
+        const iy0 = Math.max(0, y0 - r), iy1 = Math.min(h, y1 + r);
+        const ih = iy1 - iy0, iw = w + 1;
+        const chans = 7; // r*a, g*a, b*a, a, (r*a)^2... via lum premult
+        const integral = new Float64Array(iw * (ih + 1) * chans);
+        for (let y = iy0; y < iy1; y++) {
+          let run = [0, 0, 0, 0, 0, 0, 0];
+          for (let x = 0; x < w; x++) {
+            const i = (y * w + x) * 4;
+            const a = src[i + 3] / 255;
+            const pr = src[i] * a, pg = src[i + 1] * a, pb = src[i + 2] * a;
+            const vals = [pr, pg, pb, src[i + 3],
+                          pr * pr, pg * pg, pb * pb];
+            for (let c = 0; c < chans; c++) run[c] += vals[c];
+            const j = ((y - iy0 + 1) * iw + x + 1) * chans;
+            const up = ((y - iy0) * iw + x + 1) * chans;
+            for (let c = 0; c < chans; c++) integral[j + c] = integral[up + c] + run[c];
+          }
+        }
+        const rectSum = (x0, yy0, x1, yy1, out) => {
+          const ax = clampI(x0, w), bx = clampI(x1, w);
+          const ay = clampI(yy0 - iy0, ih), by = clampI(yy1 - iy0, ih);
+          for (let c = 0; c < chans; c++) {
+            out[c] = integral[(by * iw + bx) * chans + c] -
+              integral[(ay * iw + bx) * chans + c] -
+              integral[(by * iw + ax) * chans + c] +
+              integral[(ay * iw + ax) * chans + c];
+          }
+          return Math.max(1, (bx - ax) * (by - ay));
+        };
+        const sums = new Float64Array(chans);
+        for (let y = y0; y < y1; y++) {
+          for (let x = 0; x < w; x++) {
+            let best = null;
+            const quads = [
+              [x - r, y - r, x + 1, y + 1], [x, y - r, x + r + 1, y + 1],
+              [x - r, y, x + 1, y + r + 1], [x, y, x + r + 1, y + r + 1],
+            ];
+            quads.forEach(q => {
+              const count = rectSum(q[0], q[1], q[2], q[3], sums);
+              let variance = 0;
+              for (let c = 0; c < 3; c++) {
+                const mean = sums[c] / count;
+                variance += Math.max(0, sums[c + 4] / count - mean * mean);
+              }
+              if (!best || variance < best.variance) {
+                best = { variance, sums: [...sums], count };
+              }
+            });
+            const i = (y * w + x) * 4;
+            const a = best.sums[3] / best.count;
+            filt[i + 3] = a;
+            if (a > 0.5) {
+              const k = 255 / a;
+              filt[i] = lut[clampI(Math.round(best.sums[0] / best.count * k), 255)];
+              filt[i + 1] = lut[clampI(Math.round(best.sums[1] / best.count * k), 255)];
+              filt[i + 2] = lut[clampI(Math.round(best.sums[2] / best.count * k), 255)];
+            } else {
+              filt[i] = 0; filt[i + 1] = 0; filt[i + 2] = 0;
+            }
+          }
+        }
+      };
+    } else if (norm.type === 'posterize') {
+      const lut = posterizeLut(p.levels);
+      bandFn = (y0, y1) => {
+        for (let i = y0 * w * 4; i < y1 * w * 4; i += 4) {
+          filt[i] = lut[src[i]];
+          filt[i + 1] = lut[src[i + 1]];
+          filt[i + 2] = lut[src[i + 2]];
+          filt[i + 3] = src[i + 3];
+        }
+      };
+    } else if (norm.type === 'halftone') {
+      const size = Math.max(3, p.size);
+      const baseAng = p.angle * Math.PI / 180;
+      const screens = p.color
+        ? [[0, 15], [1, 75], [2, 0]].map(([c, extra]) => ({
+            c, cos: Math.cos(baseAng + extra * Math.PI / 180),
+            sin: Math.sin(baseAng + extra * Math.PI / 180) }))
+        : [{ c: -1, cos: Math.cos(baseAng), sin: Math.sin(baseAng) }];
+      const dotValue = (x, y, scr, value) => {
+        const u = (x * scr.cos + y * scr.sin) / size;
+        const v = (-x * scr.sin + y * scr.cos) / size;
+        const du = u - Math.floor(u) - 0.5;
+        const dv = v - Math.floor(v) - 0.5;
+        const dist = Math.hypot(du, dv);
+        const radius = Math.sqrt(Math.max(0, 1 - value / 255)) * 0.62;
+        if (value >= 254) return 255; // branco (quase) puro não pontua
+        // Borda suave de ~1px na célula: prévia não cintila tanto.
+        const soft = 1.2 / size;
+        const t = Math.max(0, Math.min(1, (radius - dist) / soft + 0.5));
+        return 255 * (1 - t);
+      };
+      bandFn = (y0, y1) => {
+        for (let y = y0; y < y1; y++) {
+          for (let x = 0; x < w; x++) {
+            const i = (y * w + x) * 4;
+            filt[i + 3] = src[i + 3];
+            if (p.color) {
+              screens.forEach(scr => {
+                filt[i + scr.c] = dotValue(x, y, scr, src[i + scr.c]);
+              });
+            } else {
+              const v = dotValue(x, y, screens[0],
+                luminance255(src[i], src[i + 1], src[i + 2]));
+              filt[i] = v; filt[i + 1] = v; filt[i + 2] = v;
+            }
+          }
+        }
+      };
+    }
+    // Faixas: alvo ~200 mil px (progresso suave, strip com teto).
+    let bandRows = Math.max(1, Math.min(256,
+      Math.floor(200000 / Math.max(1, w))));
+    if (halo > 0) {
+      const maxStripPx = 3000000;
+      bandRows = Math.max(1, Math.min(bandRows,
+        Math.floor(maxStripPx / Math.max(1, w)) - 2 * halo));
+    }
+    const bands = [];
+    for (let y = 0; y < h; y += bandRows) {
+      bands.push([y, Math.min(h, y + bandRows)]);
+    }
+    const opacity = clampNum(o.opacity, 0, 1, 1);
+    const blend = normalizeBlendMode(o.blend);
+    const bi = blendIfActive(o.blendIf) ? normalizeBlendIf(o.blendIf) : null;
+    const mask = o.maskRgba || null;
+    const clip = o.clipAlpha || null;
+    const sel = o.selectionAlpha || null;
+    const needsBlend = opacity < 1 || blend !== 'source-over' ||
+      !!mask || !!clip || !!sel || !!bi;
+    const totalSteps = bands.length * (needsBlend ? 2 : 1);
+    let stepIdx = 0;
+    let cancelled = false;
+    const blendBand = (y0, y1) => {
+      for (let y = y0; y < y1; y++) {
+        for (let x = 0; x < w; x++) {
+          const px = y * w + x;
+          const i = px * 4;
+          let s = opacity;
+          if (mask && i + 3 < mask.length) {
+            s *= maskValue(mask[i], mask[i + 1], mask[i + 2], mask[i + 3]) / 255;
+          }
+          if (clip && px < clip.length) s *= clip[px] / 255;
+          if (sel && px < sel.length) s *= sel[px] / 255;
+          if (bi && s > 0) {
+            s *= blendIfWeight(bi,
+              luminance255(filt[i], filt[i + 1], filt[i + 2]),
+              luminance255(src[i], src[i + 1], src[i + 2]));
+          }
+          if (blend === 'dissolve' && s > 0) {
+            s = dissolveHash(x, y) < s ? 1 : 0;
+          }
+          if (s <= 0) {
+            filt[i] = src[i]; filt[i + 1] = src[i + 1];
+            filt[i + 2] = src[i + 2]; filt[i + 3] = src[i + 3];
+            continue;
+          }
+          let fr = filt[i], fg = filt[i + 1], fb = filt[i + 2];
+          if (blend !== 'source-over') {
+            const blended = blendAdjustmentPixel(blend,
+              [src[i], src[i + 1], src[i + 2]], [fr, fg, fb]);
+            fr = blended[0]; fg = blended[1]; fb = blended[2];
+          }
+          if (s < 1) {
+            fr = src[i] + (fr - src[i]) * s;
+            fg = src[i + 1] + (fg - src[i + 1]) * s;
+            fb = src[i + 2] + (fb - src[i + 2]) * s;
+            filt[i + 3] = src[i + 3] + (filt[i + 3] - src[i + 3]) * s;
+          }
+          filt[i] = fr; filt[i + 1] = fg; filt[i + 2] = fb;
+        }
+      }
+    };
+    const job = {
+      filter: norm,
+      totalSteps,
+      get progress() { return totalSteps ? stepIdx / totalSteps : 1; },
+      get cancelled() { return cancelled; },
+      get done() { return stepIdx >= totalSteps; },
+      cancel() { cancelled = true; },
+      step() {
+        if (cancelled || stepIdx >= totalSteps) return job.progress;
+        if (stepIdx < bands.length) {
+          const [y0, y1] = bands[stepIdx];
+          bandFn(y0, y1);
+        } else {
+          const [y0, y1] = bands[stepIdx - bands.length];
+          blendBand(y0, y1);
+        }
+        stepIdx++;
+        return job.progress;
+      },
+      // Resultado só existe completo e sem cancelar: null no resto.
+      result() {
+        if (cancelled || stepIdx < totalSteps) return null;
+        if (o.inPlace) {
+          src.set(filt.subarray(0, src.length));
+          return src;
+        }
+        return filt;
+      },
+      runAll(onProgress) {
+        while (!job.done && !cancelled) {
+          job.step();
+          if (onProgress && onProgress(job.progress) === false) {
+            cancelled = true;
+            break;
+          }
+        }
+        return job.result();
+      },
+    };
+    return job;
+  }
+  // Síncrono (compositor/prévia/teste): onProgress devolvendo false
+  // cancela e devolve null, sem mutar a entrada.
+  function applyFilterRgba(rgba, w, h, filter, opts) {
+    const job = createFilterJob(rgba, w, h, filter, opts);
+    if (!job) return null;
+    return job.runAll(opts && opts.onProgress);
+  }
+
+  // ---- Liquify e deformação (Fase 5.2 do plano) ----
+  // Campo de deslocamento sobre a camada: para cada pixel de saída,
+  // disp diz de onde amostrar na arte original
+  // (saida(x,y) = original(x+dx, y+dy), amostragem bilinear
+  // premultiplicada — preto transparente não vaza, como nos filtros
+  // da 5.1). O pincel (empurrar/inchar/murchar/girar/reconstruir)
+  // só mexe no campo; a arte original nunca é tocada até o Aplicar,
+  // que roda em faixas com progresso/cancelar e grava com um undo —
+  // cancelar (do job ou do painel) deixa a camada intacta.
+  // Memória com teto: o campo mora em resolução própria, limitada a
+  // LIQUIFY_FIELD_MAX_CELLS células (dx/dy Float32 + congelado
+  // Uint8 = 9 bytes/célula, ~18 MB no teto) mesmo numa página A4 a
+  // 300 dpi; a prévia é reduzida e o aplicar amostra o campo em
+  // resolução cheia. Congelar/descongelar pinta um plano próprio
+  // (inicializado da máscara da camada da 1.1 quando ela existe:
+  // onde a máscara oculta, nasce congelado) sem mutar a máscara
+  // real — cancelar continua intacto. A malha de deformação gera o
+  // mesmo campo por interpolação bilinear dos pontos de controle
+  // (a fatiação do pincel de arte é ao longo de caminho, não coube
+  // numa malha 2D; o campo compartilhado é o reaproveitamento).
+  // Seleção (alfa/feather) e máscara limitam a mistura final, como
+  // no aplicar de filtro da 5.1.
+  const LIQUIFY_FIELD_MAX_CELLS = 2000000;
+  const LIQUIFY_TOOLS = {
+    push: { label: 'Empurrar', icon: '👉' },
+    bloat: { label: 'Inchar', icon: '🎈' },
+    pucker: { label: 'Murchar', icon: '🪡' },
+    twirl: { label: 'Girar', icon: '🌪' },
+    reconstruct: { label: 'Reconstruir', icon: '↩' },
+    freeze: { label: 'Congelar', icon: '🧊' },
+    thaw: { label: 'Descongelar', icon: '☀' },
+  };
+  function liquifyFieldScale(w, h, maxCells) {
+    const cap = maxCells || LIQUIFY_FIELD_MAX_CELLS;
+    if (!w || !h || w * h <= cap) return 1;
+    return Math.sqrt(cap / (w * h));
+  }
+  function createLiquifyField(w, h, opts) {
+    const o = opts || {};
+    const scale = liquifyFieldScale(w, h, o.maxCells);
+    const fw = Math.max(1, Math.round(w * scale));
+    const fh = Math.max(1, Math.round(h * scale));
+    return {
+      w, h, fw, fh, scale: fw / Math.max(1, w),
+      dx: new Float32Array(fw * fh),
+      dy: new Float32Array(fw * fh),
+      frozen: new Uint8Array(fw * fh),
+    };
+  }
+  function liquifyFieldBytes(field) {
+    if (!field) return 0;
+    return field.dx.byteLength + field.dy.byteLength +
+      field.frozen.byteLength;
+  }
+  // Queda suave do pincel: 1 no centro, 0 na borda, derivada zero
+  // nas duas pontas (sem degrau visível no campo).
+  function liquifyFalloff(t) {
+    if (t >= 1) return 0;
+    if (t <= 0) return 1;
+    return 0.5 + 0.5 * Math.cos(Math.PI * t);
+  }
+  // Maior deslocamento absoluto do campo (0 = nada a aplicar).
+  function liquifyFieldMoved(field) {
+    let max = 0;
+    for (let i = 0; i < field.dx.length; i++) {
+      const m = Math.max(Math.abs(field.dx[i]), Math.abs(field.dy[i]));
+      if (m > max) max = m;
+    }
+    return max;
+  }
+  function liquifyResetField(field, keepFrozen) {
+    field.dx.fill(0);
+    field.dy.fill(0);
+    if (!keepFrozen) field.frozen.fill(0);
+  }
+  // Congelado nasce da máscara da camada (1.1): onde ela oculta
+  // (preto/transparente), o campo não mexe. Não muta a máscara.
+  function liquifySetFrozenFromMask(field, maskRgba, mw, mh) {
+    if (!maskRgba || !mw || !mh) return false;
+    for (let fy = 0; fy < field.fh; fy++) {
+      const my = Math.min(mh - 1,
+        Math.floor((fy + 0.5) / field.fh * mh));
+      for (let fx = 0; fx < field.fw; fx++) {
+        const mx = Math.min(mw - 1,
+          Math.floor((fx + 0.5) / field.fw * mw));
+        const i = (my * mw + mx) * 4;
+        field.frozen[fy * field.fw + fx] = 255 - maskValue(
+          maskRgba[i], maskRgba[i + 1], maskRgba[i + 2], maskRgba[i + 3]);
+      }
+    }
+    return true;
+  }
+  // Uma passada do pincel no campo. cx/cy/radius e drag em px da
+  // página (resolução cheia); strength 0..1, pressure 0..1 (caneta),
+  // dir +1/-1 só no girar. Devolve o retângulo sujo em px da página
+  // (para a prévia redesenhar só ali) ou null se nada mudou.
+  // Convenção: saída amostra original(x+dx) — empurrar o conteúdo
+  // na direção do arrasto é dx -= arrasto; inchar amostra mais
+  // perto do centro (amplia), murchar amostra mais longe (encolhe).
+  function liquifyBrush(field, tool, cx, cy, radius, opts) {
+    const o = opts || {};
+    if (!field || !LIQUIFY_TOOLS[tool] || !(radius > 0)) return null;
+    const strength = clampNum(o.strength, 0, 1, 0.5);
+    const pressure = clampNum(o.pressure, 0, 1, 1);
+    if (strength <= 0 || pressure <= 0) return null;
+    const dragX = Number(o.dragX) || 0, dragY = Number(o.dragY) || 0;
+    if (tool === 'push' && !dragX && !dragY) return null;
+    const s = field.scale;
+    const fx0 = Math.max(0, Math.floor((cx - radius) * s - 0.5));
+    const fy0 = Math.max(0, Math.floor((cy - radius) * s - 0.5));
+    const fx1 = Math.min(field.fw - 1, Math.ceil((cx + radius) * s - 0.5));
+    const fy1 = Math.min(field.fh - 1, Math.ceil((cy + radius) * s - 0.5));
+    if (fx1 < fx0 || fy1 < fy0) return null;
+    let changed = false;
+    for (let fy = fy0; fy <= fy1; fy++) {
+      const py = (fy + 0.5) / s - 0.5;
+      const vy = py - cy;
+      for (let fx = fx0; fx <= fx1; fx++) {
+        const px = (fx + 0.5) / s - 0.5;
+        const vx = px - cx;
+        const dist = Math.hypot(vx, vy);
+        if (dist >= radius) continue;
+        const fall = liquifyFalloff(dist / radius);
+        const i = fy * field.fw + fx;
+        if (tool === 'freeze' || tool === 'thaw') {
+          const delta = 255 * 0.6 * strength * pressure * fall;
+          const before = field.frozen[i];
+          field.frozen[i] = tool === 'freeze'
+            ? Math.min(255, before + delta)
+            : Math.max(0, before - delta);
+          if (field.frozen[i] !== before) changed = true;
+          continue;
+        }
+        // Congelado não mexe (nem reconstruir atravessa o gelo).
+        const k = strength * pressure * fall *
+          (1 - field.frozen[i] / 255);
+        if (k <= 0) continue;
+        if (tool === 'push') {
+          field.dx[i] -= dragX * k;
+          field.dy[i] -= dragY * k;
+        } else if (tool === 'bloat' || tool === 'pucker') {
+          const rate = (tool === 'bloat' ? -0.12 : 0.12) * k;
+          field.dx[i] += vx * rate;
+          field.dy[i] += vy * rate;
+        } else if (tool === 'twirl') {
+          const ang = (o.dir < 0 ? -1 : 1) * 0.16 * k;
+          const cos = Math.cos(ang), sin = Math.sin(ang);
+          field.dx[i] += vx * cos - vy * sin - vx;
+          field.dy[i] += vx * sin + vy * cos - vy;
+        } else if (tool === 'reconstruct') {
+          const keep = 1 - 0.3 * k;
+          field.dx[i] *= keep;
+          field.dy[i] *= keep;
+        }
+        changed = true;
+      }
+    }
+    if (!changed) return null;
+    return {
+      x0: Math.max(0, Math.floor(cx - radius)),
+      y0: Math.max(0, Math.floor(cy - radius)),
+      x1: Math.min(field.w, Math.ceil(cx + radius) + 1),
+      y1: Math.min(field.h, Math.ceil(cy + radius) + 1),
+    };
+  }
+  // Deslocamento bilinear do campo num ponto da página (px cheios).
+  function liquifySampleDisp(field, x, y) {
+    const fx = Math.max(0, Math.min(field.fw - 1,
+      (x + 0.5) * field.scale - 0.5));
+    const fy = Math.max(0, Math.min(field.fh - 1,
+      (y + 0.5) * field.scale - 0.5));
+    const x0 = Math.floor(fx), y0 = Math.floor(fy);
+    const x1 = Math.min(field.fw - 1, x0 + 1);
+    const y1 = Math.min(field.fh - 1, y0 + 1);
+    const tx = fx - x0, ty = fy - y0;
+    const i00 = y0 * field.fw + x0, i10 = y0 * field.fw + x1;
+    const i01 = y1 * field.fw + x0, i11 = y1 * field.fw + x1;
+    const mix = (a, b, c, d) =>
+      (a * (1 - tx) + b * tx) * (1 - ty) +
+      (c * (1 - tx) + d * tx) * ty;
+    return [
+      mix(field.dx[i00], field.dx[i10], field.dx[i01], field.dx[i11]),
+      mix(field.dy[i00], field.dy[i10], field.dy[i01], field.dy[i11]),
+    ];
+  }
+  // Malha de deformação: grade de pontos de controle (cols x rows
+  // pontos, deslocamento do conteúdo em px da página). Assar a
+  // malha gera o mesmo campo do liquify (disp = -deslocamento
+  // interpolado), respeitando o congelado do campo-base.
+  function createLiquifyMesh(cols, rows) {
+    const c = Math.max(2, Math.min(9, Math.round(cols) || 5));
+    const r = Math.max(2, Math.min(9, Math.round(rows) || 5));
+    return { cols: c, rows: r, offsets: new Float32Array(c * r * 2) };
+  }
+  function liquifyMeshMoved(mesh) {
+    let max = 0;
+    for (let i = 0; i < mesh.offsets.length; i++) {
+      max = Math.max(max, Math.abs(mesh.offsets[i]));
+    }
+    return max;
+  }
+  function liquifyMeshPoint(mesh, w, h, col, row) {
+    const i = (row * mesh.cols + col) * 2;
+    return [
+      (mesh.cols > 1 ? col / (mesh.cols - 1) * (w - 1) : 0) +
+        mesh.offsets[i],
+      (mesh.rows > 1 ? row / (mesh.rows - 1) * (h - 1) : 0) +
+        mesh.offsets[i + 1],
+    ];
+  }
+  function liquifyBakeMesh(mesh, field) {
+    const { cols, rows, offsets } = mesh;
+    for (let fy = 0; fy < field.fh; fy++) {
+      const py = (fy + 0.5) / field.scale - 0.5;
+      const v = field.h > 1
+        ? Math.max(0, Math.min(rows - 1, py / (field.h - 1) * (rows - 1)))
+        : 0;
+      const r0 = Math.floor(v), r1 = Math.min(rows - 1, r0 + 1);
+      const ty = v - r0;
+      for (let fx = 0; fx < field.fw; fx++) {
+        const px = (fx + 0.5) / field.scale - 0.5;
+        const u = field.w > 1
+          ? Math.max(0, Math.min(cols - 1, px / (field.w - 1) * (cols - 1)))
+          : 0;
+        const c0 = Math.floor(u), c1 = Math.min(cols - 1, c0 + 1);
+        const tx = u - c0;
+        const mixOff = ch => {
+          const a = offsets[(r0 * cols + c0) * 2 + ch];
+          const b = offsets[(r0 * cols + c1) * 2 + ch];
+          const c = offsets[(r1 * cols + c0) * 2 + ch];
+          const d = offsets[(r1 * cols + c1) * 2 + ch];
+          return (a * (1 - tx) + b * tx) * (1 - ty) +
+            (c * (1 - tx) + d * tx) * ty;
+        };
+        const i = fy * field.fw + fx;
+        const free = 1 - field.frozen[i] / 255;
+        field.dx[i] = -mixOff(0) * free;
+        field.dy[i] = -mixOff(1) * free;
+      }
+    }
+    return field;
+  }
+  // Job em faixas (mesmo contrato do createFilterJob da 5.1):
+  // progresso, cancelar devolve null e a entrada nunca é mutada.
+  // opts.ratio = escala do buffer em relação à página (prévia
+  // reduzida: o campo é amostrado na página e o deslocamento
+  // escala junto); opts.rect limita ao retângulo sujo da prévia
+  // (com opts.out reutilizável, sem alocar por quadro);
+  // selectionAlpha/maskRgba/opacity limitam a mistura final.
+  function createLiquifyJob(rgba, w, h, field, opts) {
+    const o = opts || {};
+    if (!rgba || !field || w < 1 || h < 1 || rgba.length < w * h * 4) {
+      return null;
+    }
+    const ratio = o.ratio && o.ratio > 0 ? o.ratio : w / field.w;
+    const rect = o.rect ? {
+      x0: Math.max(0, Math.floor(o.rect.x0)),
+      y0: Math.max(0, Math.floor(o.rect.y0)),
+      x1: Math.min(w, Math.ceil(o.rect.x1)),
+      y1: Math.min(h, Math.ceil(o.rect.y1)),
+    } : { x0: 0, y0: 0, x1: w, y1: h };
+    const out = o.out && o.out.length >= w * h * 4
+      ? o.out : new Uint8ClampedArray(rgba.subarray(0, w * h * 4));
+    const opacity = clampNum(o.opacity, 0, 1, 1);
+    const sel = o.selectionAlpha || null;
+    const mask = o.maskRgba || null;
+    const bandRows = Math.max(1, Math.min(256,
+      Math.floor(200000 / Math.max(1, w))));
+    const bands = [];
+    for (let y = rect.y0; y < rect.y1; y += bandRows) {
+      bands.push([y, Math.min(rect.y1, y + bandRows)]);
+    }
+    if (!bands.length) bands.push([rect.y0, rect.y0]);
+    let stepIdx = 0;
+    let cancelled = false;
+    const warpBand = (y0, y1) => {
+      for (let y = y0; y < y1; y++) {
+        const pageY = (y + 0.5) / ratio - 0.5;
+        for (let x = rect.x0; x < rect.x1; x++) {
+          const px = y * w + x;
+          const i = px * 4;
+          let s = opacity;
+          if (sel && px < sel.length) s *= sel[px] / 255;
+          if (mask && i + 3 < mask.length) {
+            s *= maskValue(mask[i], mask[i + 1], mask[i + 2],
+              mask[i + 3]) / 255;
+          }
+          if (s <= 0) {
+            out[i] = rgba[i]; out[i + 1] = rgba[i + 1];
+            out[i + 2] = rgba[i + 2]; out[i + 3] = rgba[i + 3];
+            continue;
+          }
+          const pageX = (x + 0.5) / ratio - 0.5;
+          const [ddx, ddy] = liquifySampleDisp(field, pageX, pageY);
+          const sx = x + ddx * ratio, sy = y + ddy * ratio;
+          // Bilinear premultiplicado (transparente não vaza cor).
+          const bx = Math.floor(sx), by = Math.floor(sy);
+          const tx = sx - bx, ty = sy - by;
+          let r = 0, g = 0, b = 0, a = 0;
+          for (let j = 0; j <= 1; j++) {
+            const yy = by + j;
+            if (yy < 0 || yy >= h) continue; // fora da camada = transparente
+            const wy = j ? ty : 1 - ty;
+            for (let k = 0; k <= 1; k++) {
+              const xx = bx + k;
+              if (xx < 0 || xx >= w) continue;
+              const wgt = wy * (k ? tx : 1 - tx);
+              if (!wgt) continue;
+              const ii = (yy * w + xx) * 4;
+              const al = rgba[ii + 3] / 255;
+              r += rgba[ii] * al * wgt;
+              g += rgba[ii + 1] * al * wgt;
+              b += rgba[ii + 2] * al * wgt;
+              a += rgba[ii + 3] * wgt;
+            }
+          }
+          let wr = 0, wg = 0, wb = 0;
+          if (a > 0.5) {
+            const kk = 255 / a;
+            wr = r * kk; wg = g * kk; wb = b * kk;
+          }
+          if (s < 1) {
+            wr = rgba[i] + (wr - rgba[i]) * s;
+            wg = rgba[i + 1] + (wg - rgba[i + 1]) * s;
+            wb = rgba[i + 2] + (wb - rgba[i + 2]) * s;
+            a = rgba[i + 3] + (a - rgba[i + 3]) * s;
+          }
+          out[i] = wr; out[i + 1] = wg; out[i + 2] = wb; out[i + 3] = a;
+        }
+      }
+    };
+    const job = {
+      totalSteps: bands.length,
+      get progress() { return bands.length ? stepIdx / bands.length : 1; },
+      get cancelled() { return cancelled; },
+      get done() { return stepIdx >= bands.length; },
+      cancel() { cancelled = true; },
+      step() {
+        if (cancelled || stepIdx >= bands.length) return job.progress;
+        warpBand(bands[stepIdx][0], bands[stepIdx][1]);
+        stepIdx++;
+        return job.progress;
+      },
+      result() {
+        if (cancelled || stepIdx < bands.length) return null;
+        return out;
+      },
+      runAll(onProgress) {
+        while (!job.done && !cancelled) {
+          job.step();
+          if (onProgress && onProgress(job.progress) === false) {
+            cancelled = true;
+            break;
+          }
+        }
+        return job.result();
+      },
+    };
+    return job;
+  }
+  function applyLiquifyRgba(rgba, w, h, field, opts) {
+    const job = createLiquifyJob(rgba, w, h, field, opts);
+    if (!job) return null;
+    return job.runAll(opts && opts.onProgress);
+  }
+
+  // ---- Estilos de camada (Fase 5.3 do plano) ----
+  // Efeitos editáveis por camada, calculados no render a partir do
+  // alfa JÁ mascarado/recortado (maskedCanvas/clippedCanvas): a
+  // máscara da 1.1 molda o efeito e o recorte ↳ limita a forma que
+  // gera sombra/contorno (a sombra pode cair fora da base, como no
+  // Photoshop). Ajuste ◐/filtro inteligente 🪄 acima enxergam o
+  // composto já estilizado; ajuste/filtro/pasta/Guia 3D não levam
+  // estilo (não têm alfa próprio — recusa com explicação na UI).
+  // Tudo procedural, sem asset: distância (chamfer) para
+  // contorno/expansão, desfoque de caixa separável em janela
+  // deslizante para sombra/brilho, gradiente do alfa borrado para o
+  // relevo, sobreposições de cor/gradiente/padrão geradas por código.
+  // O cálculo mora no retângulo envolvente do alfa + margem do
+  // efeito (nunca a página inteira quando a arte é um objeto), com
+  // planos de 1 byte/px; o resultado cacheia no mesmo LRU com teto
+  // do cache de máscara (40 MP/16 entradas). Persistência .btpic:
+  // layerStyle {version:1, enabled, effects} + data_url com o raster
+  // JÁ estilizado (reserva: versão antiga ignora layerStyle e abre a
+  // mesma arte, reaplicando máscara/recorte/opacidade por cima —
+  // sombra de camada recortada pode ser cortada na reserva,
+  // declarado) e style_source_data_url com o raster SEM estilo, que
+  // é o que esta versão carrega como fonte (sem queimar o efeito
+  // duas vezes). PSD grava raster com aviso/nome, como ajuste/filtro.
+  const LAYER_STYLE_ORDER = ['stroke', 'shadow', 'outerGlow', 'innerGlow',
+    'bevel', 'colorOverlay', 'gradientOverlay', 'patternOverlay'];
+  // num: chave -> [min, max, padrão, rótulo]; color/sel/check idem.
+  const LAYER_STYLE_SPEC = {
+    stroke: { label: 'Contorno', icon: '▢',
+      num: { size: [0, 64, 4, 'Tamanho (px)'], opacity: [0, 100, 100, 'Opacidade (%)'] },
+      color: { color: ['#000000', 'Cor'] },
+      sel: { position: [[['outside', 'Fora'], ['center', 'Centro'], ['inside', 'Dentro']], 'Posição'] } },
+    shadow: { label: 'Sombra projetada', icon: '🌑',
+      num: { distance: [0, 200, 12, 'Distância (px)'], size: [0, 100, 8, 'Desfoque (px)'],
+             spread: [0, 100, 0, 'Expansão (%)'], angle: [-180, 180, 45, 'Ângulo (direção da sombra)'],
+             opacity: [0, 100, 75, 'Opacidade (%)'] },
+      color: { color: ['#000000', 'Cor'] }, sel: {} },
+    outerGlow: { label: 'Brilho externo', icon: '✨',
+      num: { size: [0, 100, 16, 'Tamanho (px)'], spread: [0, 100, 0, 'Expansão (%)'],
+             opacity: [0, 100, 75, 'Opacidade (%)'] },
+      color: { color: ['#ffe27a', 'Cor'] }, sel: {} },
+    innerGlow: { label: 'Brilho interno', icon: '🔆',
+      num: { size: [0, 100, 16, 'Tamanho (px)'], spread: [0, 100, 0, 'Expansão (%)'],
+             opacity: [0, 100, 75, 'Opacidade (%)'] },
+      color: { color: ['#ffffff', 'Cor'] }, sel: {} },
+    bevel: { label: 'Relevo', icon: '⛰',
+      num: { size: [0, 64, 8, 'Tamanho (px)'], depth: [0, 200, 100, 'Profundidade (%)'],
+             angle: [-180, 180, -135, 'Ângulo da luz'],
+             hiOpacity: [0, 100, 75, 'Opacidade do brilho (%)'],
+             shOpacity: [0, 100, 75, 'Opacidade da sombra (%)'] },
+      color: { hiColor: ['#ffffff', 'Cor do brilho'], shColor: ['#000000', 'Cor da sombra'] },
+      sel: { style: [[['inner', 'Interno'], ['outer', 'Externo'], ['emboss', 'Em relevo']], 'Estilo'] } },
+    colorOverlay: { label: 'Sobreposição de cor', icon: '🎨',
+      num: { opacity: [0, 100, 100, 'Opacidade (%)'] },
+      color: { color: ['#3366cc', 'Cor'] }, sel: {} },
+    gradientOverlay: { label: 'Sobreposição de gradiente', icon: '🌈',
+      num: { angle: [-180, 180, 90, 'Ângulo'], scale: [10, 200, 100, 'Escala (%)'],
+             opacity: [0, 100, 100, 'Opacidade (%)'] },
+      color: { from: ['#000000', 'Cor inicial'], to: ['#ffffff', 'Cor final'] },
+      sel: {}, check: { reverse: [false, 'Inverter gradiente'] } },
+    patternOverlay: { label: 'Sobreposição de padrão', icon: '▒',
+      num: { size: [4, 128, 16, 'Tamanho do padrão (px)'], angle: [-180, 180, 0, 'Ângulo'],
+             opacity: [0, 100, 100, 'Opacidade (%)'], bgOpacity: [0, 100, 100, 'Opacidade do fundo (%)'] },
+      color: { color: ['#000000', 'Cor do padrão'], bg: ['#ffffff', 'Cor do fundo'] },
+      sel: { pattern: [[['dots', 'Pontos'], ['lines', 'Linhas'], ['cross', 'Cruz'], ['checker', 'Xadrez']], 'Padrão'] } },
+  };
+  function layerStyleDefaults() {
+    const effects = {};
+    LAYER_STYLE_ORDER.forEach(name => {
+      const spec = LAYER_STYLE_SPEC[name];
+      const fx = { enabled: false };
+      Object.keys(spec.num).forEach(k => { fx[k] = spec.num[k][2]; });
+      Object.keys(spec.color).forEach(k => { fx[k] = spec.color[k][0]; });
+      Object.keys(spec.sel).forEach(k => { fx[k] = spec.sel[k][0][0][0]; });
+      Object.keys(spec.check || {}).forEach(k => { fx[k] = spec.check[k][0]; });
+      effects[name] = fx;
+    });
+    return { version: 1, enabled: true, effects };
+  }
+  // Normaliza o estilo vindo do arquivo/UI; null se ausente/inválido/
+  // futuro (quem carrega mantém o raster de reserva, sem fingir).
+  // Parâmetro fora da faixa é limitado, efeito desconhecido some.
+  function normalizeLayerStyle(value) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    if (value.version != null && value.version !== 1) return null;
+    const srcFx = (value.effects && typeof value.effects === 'object')
+      ? value.effects : {};
+    const out = layerStyleDefaults();
+    out.enabled = value.enabled !== false;
+    LAYER_STYLE_ORDER.forEach(name => {
+      const spec = LAYER_STYLE_SPEC[name];
+      const src = (srcFx[name] && typeof srcFx[name] === 'object')
+        ? srcFx[name] : {};
+      const fx = out.effects[name];
+      fx.enabled = src.enabled === true;
+      Object.keys(spec.num).forEach(k => {
+        const s = spec.num[k];
+        fx[k] = Math.round(clampNum(src[k], s[0], s[1], s[2]) * 100) / 100;
+      });
+      Object.keys(spec.color).forEach(k => {
+        fx[k] = normalizeHexColor(src[k], spec.color[k][0]);
+      });
+      Object.keys(spec.sel).forEach(k => {
+        const opts = spec.sel[k][0].map(o => o[0]);
+        fx[k] = opts.includes(src[k]) ? src[k] : opts[0];
+      });
+      Object.keys(spec.check || {}).forEach(k => { fx[k] = src[k] === true; });
+    });
+    return out;
+  }
+  // Algum efeito ligado com força de verdade? (liga/desliga geral e
+  // por efeito; tamanho/opacidade zerados não contam.)
+  function layerStyleActive(style) {
+    const n = normalizeLayerStyle(style);
+    if (!n || !n.enabled) return false;
+    return LAYER_STYLE_ORDER.some(name => {
+      const fx = n.effects[name];
+      if (!fx.enabled || !(fx.opacity > 0) && name !== 'bevel') return false;
+      if (name === 'bevel') {
+        return fx.size > 0 && fx.depth > 0 &&
+          (fx.hiOpacity > 0 || fx.shOpacity > 0);
+      }
+      if (name === 'stroke') return fx.size > 0;
+      if (name === 'shadow') return true;
+      if (name === 'outerGlow' || name === 'innerGlow') return fx.size > 0;
+      return true; // sobreposições
+    });
+  }
+  function layerCanStyle(l) {
+    return !!l && !l.isGroup && !l.isGuide3D && l.kind !== 'bleed-marks' &&
+      !isAdjustmentLayer(l) && !isSmartFilterLayer(l);
+  }
+  function hasLayerStyle(l) {
+    return !!l && !!normalizeLayerStyle(l.layerStyle);
+  }
+  // Parâmetros em px acompanham a prévia reduzida.
+  function scaledLayerStyle(style, scale) {
+    const n = normalizeLayerStyle(style);
+    if (!n) return null;
+    const s = scale && scale > 0 ? scale : 1;
+    if (s !== 1) {
+      ['stroke', 'shadow', 'outerGlow', 'innerGlow', 'bevel',
+       'patternOverlay'].forEach(name => {
+        const fx = n.effects[name];
+        if (fx.size != null) fx.size = fx.size * s;
+        if (fx.distance != null) fx.distance = fx.distance * s;
+      });
+    }
+    return n;
+  }
+  // Virar/girar a página: os ângulos acompanham a arte.
+  function transformLayerStyle(style, op) {
+    const n = normalizeLayerStyle(style);
+    if (!n) return null;
+    const norm = a => ((a + 180) % 360 + 360) % 360 - 180;
+    ['shadow', 'bevel', 'gradientOverlay', 'patternOverlay'].forEach(name => {
+      const fx = n.effects[name];
+      if (fx.angle == null) return;
+      if (op === 'flip-h') fx.angle = norm(180 - fx.angle);
+      else if (op === 'flip-v') fx.angle = norm(-fx.angle);
+      else if (op === 'rotate-cw') fx.angle = norm(fx.angle + 90);
+      else if (op === 'rotate-ccw') fx.angle = norm(fx.angle - 90);
+    });
+    return n;
+  }
+  // Desfoque de caixa separável (janela deslizante O(n) por linha/
+  // coluna), 3 passagens ≈ gaussiano; plano de 1 byte/px.
+  function blurAlphaPlane(a, w, h, radius) {
+    const r = Math.max(0, Math.round(radius || 0));
+    if (!r || !w || !h) return new Uint8ClampedArray(a);
+    const boxR = Math.max(1, Math.round(r / 2));
+    let cur = new Uint8ClampedArray(a);
+    for (let pass = 0; pass < 3; pass++) {
+      const tmp = new Uint8ClampedArray(w * h);
+      const win = boxR * 2 + 1;
+      for (let y = 0; y < h; y++) {
+        const row = y * w;
+        let sum = 0;
+        for (let x = -boxR; x <= boxR; x++) {
+          sum += cur[row + Math.max(0, Math.min(w - 1, x))];
+        }
+        for (let x = 0; x < w; x++) {
+          tmp[row + x] = sum / win;
+          const xOut = Math.max(0, x - boxR);
+          const xIn = Math.min(w - 1, x + boxR + 1);
+          sum += cur[row + xIn] - cur[row + xOut];
+        }
+      }
+      const out = new Uint8ClampedArray(w * h);
+      for (let x = 0; x < w; x++) {
+        let sum = 0;
+        for (let y = -boxR; y <= boxR; y++) {
+          sum += tmp[Math.max(0, Math.min(h - 1, y)) * w + x];
+        }
+        for (let y = 0; y < h; y++) {
+          out[y * w + x] = sum / win;
+          const yOut = Math.max(0, y - boxR);
+          const yIn = Math.min(h - 1, y + boxR + 1);
+          sum += tmp[yIn * w + x] - tmp[yOut * w + x];
+        }
+      }
+      cur = out;
+    }
+    return cur;
+  }
+  // Distância chamfer (×16) até o pixel "dentro" (alfa>=128) mais
+  // próximo; inside=true inverte (distância até o transparente).
+  function styleDistancePlane(a, w, h, inside) {
+    const INF = 1 << 28;
+    const dist = new Int32Array(w * h);
+    const isIn = v => inside ? v < 128 : v >= 128;
+    for (let i = 0; i < w * h; i++) dist[i] = isIn(a[i]) ? 0 : INF;
+    const D1 = 16, D2 = 23; // 1 e ~√2, ×16
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = y * w + x;
+        let d = dist[i];
+        if (x > 0) d = Math.min(d, dist[i - 1] + D1);
+        if (y > 0) {
+          d = Math.min(d, dist[i - w] + D1);
+          if (x > 0) d = Math.min(d, dist[i - w - 1] + D2);
+          if (x < w - 1) d = Math.min(d, dist[i - w + 1] + D2);
+        }
+        dist[i] = d;
+      }
+    }
+    for (let y = h - 1; y >= 0; y--) {
+      for (let x = w - 1; x >= 0; x--) {
+        const i = y * w + x;
+        let d = dist[i];
+        if (x < w - 1) d = Math.min(d, dist[i + 1] + D1);
+        if (y < h - 1) {
+          d = Math.min(d, dist[i + w] + D1);
+          if (x < w - 1) d = Math.min(d, dist[i + w + 1] + D2);
+          if (x > 0) d = Math.min(d, dist[i + w - 1] + D2);
+        }
+        dist[i] = d;
+      }
+    }
+    return dist;
+  }
+  // Render do estilo sobre um RGBA (não muta a entrada). Só o
+  // retângulo do alfa + margem do efeito é calculado.
+  function applyLayerStyleRgba(rgba, w, h, style, opts) {
+    const o = opts || {};
+    const norm = scaledLayerStyle(style, o.scale || 1);
+    const out = new Uint8ClampedArray(rgba);
+    if (!norm || !layerStyleActive(norm) || !w || !h) return out;
+    const fx = norm.effects;
+    // Retângulo envolvente do alfa.
+    let x0 = w, y0 = h, x1 = -1, y1 = -1;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        if (rgba[(y * w + x) * 4 + 3] > 0) {
+          if (x < x0) x0 = x;
+          if (x > x1) x1 = x;
+          if (y < y0) y0 = y;
+          if (y > y1) y1 = y;
+        }
+      }
+    }
+    if (x1 < 0) return out; // camada vazia: estilo não inventa pixel
+    let margin = 2;
+    if (fx.stroke.enabled) margin = Math.max(margin, fx.stroke.size + 2);
+    if (fx.shadow.enabled) {
+      margin = Math.max(margin, fx.shadow.distance + fx.shadow.size * 2 +
+        fx.shadow.size * fx.shadow.spread / 100 + 2);
+    }
+    if (fx.outerGlow.enabled) {
+      margin = Math.max(margin, fx.outerGlow.size * 2 +
+        fx.outerGlow.size * fx.outerGlow.spread / 100 + 2);
+    }
+    if (fx.bevel.enabled && fx.bevel.style !== 'inner') {
+      margin = Math.max(margin, fx.bevel.size + 2);
+    }
+    margin = Math.ceil(margin);
+    const cx0 = Math.max(0, x0 - margin), cy0 = Math.max(0, y0 - margin);
+    const cx1 = Math.min(w - 1, x1 + margin), cy1 = Math.min(h - 1, y1 + margin);
+    const cw = cx1 - cx0 + 1, ch = cy1 - cy0 + 1;
+    const src = new Uint8ClampedArray(cw * ch * 4);
+    const alpha = new Uint8ClampedArray(cw * ch);
+    for (let y = 0; y < ch; y++) {
+      const sRow = ((cy0 + y) * w + cx0) * 4;
+      src.set(rgba.subarray(sRow, sRow + cw * 4), y * cw * 4);
+      for (let x = 0; x < cw; x++) alpha[y * cw + x] = src[(y * cw + x) * 4 + 3];
+    }
+    const dst = new Uint8ClampedArray(cw * ch * 4);
+    const clamp01 = v => v < 0 ? 0 : (v > 1 ? 1 : v);
+    // source-over de uma cor com cobertura por pixel (0..255).
+    const overColor = (rgb, cov, opacity) => {
+      const op = (opacity == null ? 100 : opacity) / 100;
+      if (op <= 0) return;
+      for (let i = 0, px = 0; px < cw * ch; px++, i += 4) {
+        const sa = (cov[px] / 255) * op;
+        if (sa <= 0.001) continue;
+        const da = dst[i + 3] / 255;
+        const outA = sa + da * (1 - sa);
+        for (let c = 0; c < 3; c++) {
+          dst[i + c] = (rgb[c] * sa + dst[i + c] * da * (1 - sa)) / outA;
+        }
+        dst[i + 3] = outA * 255;
+      }
+    };
+    let distOut = null, distIn = null;
+    const getDistOut = () => distOut ||
+      (distOut = styleDistancePlane(alpha, cw, ch, false));
+    const getDistIn = () => distIn ||
+      (distIn = styleDistancePlane(alpha, cw, ch, true));
+    // Cobertura de dilatação: 1 dentro/perto, cai na borda do raio.
+    const dilateCov = (dist, amount) => {
+      const cov = new Uint8ClampedArray(cw * ch);
+      for (let px = 0; px < cw * ch; px++) {
+        cov[px] = clamp01(amount - dist[px] / 16 + 0.5) * 255;
+      }
+      return cov;
+    };
+    // 1) Sombra projetada (atrás de tudo).
+    if (fx.shadow.enabled && fx.shadow.opacity > 0) {
+      const sh = fx.shadow;
+      const rad = sh.angle * Math.PI / 180;
+      const dx = Math.round(Math.cos(rad) * sh.distance);
+      const dy = Math.round(Math.sin(rad) * sh.distance);
+      let cov = new Uint8ClampedArray(cw * ch);
+      for (let y = 0; y < ch; y++) {
+        const sy = y - dy;
+        if (sy < 0 || sy >= ch) continue;
+        for (let x = 0; x < cw; x++) {
+          const sx = x - dx;
+          if (sx < 0 || sx >= cw) continue;
+          cov[y * cw + x] = alpha[sy * cw + sx];
+        }
+      }
+      const spreadPx = sh.size * sh.spread / 100;
+      if (spreadPx > 0) {
+        const dil = dilateCov(styleDistancePlane(cov, cw, ch, false), spreadPx);
+        for (let px = 0; px < cw * ch; px++) {
+          if (dil[px] > cov[px]) cov[px] = dil[px];
+        }
+      }
+      if (sh.size > 0) cov = blurAlphaPlane(cov, cw, ch, sh.size);
+      overColor(hexToRgb(sh.color), cov, sh.opacity);
+    }
+    // 2) Brilho externo.
+    if (fx.outerGlow.enabled && fx.outerGlow.size > 0 &&
+        fx.outerGlow.opacity > 0) {
+      const gl = fx.outerGlow;
+      let cov = new Uint8ClampedArray(alpha);
+      const spreadPx = gl.size * gl.spread / 100;
+      if (spreadPx > 0) {
+        const dil = dilateCov(getDistOut(), spreadPx);
+        for (let px = 0; px < cw * ch; px++) {
+          if (dil[px] > cov[px]) cov[px] = dil[px];
+        }
+      }
+      cov = blurAlphaPlane(cov, cw, ch, gl.size);
+      for (let px = 0; px < cw * ch; px++) {
+        cov[px] = cov[px] * (1 - alpha[px] / 255);
+      }
+      overColor(hexToRgb(gl.color), cov, gl.opacity);
+    }
+    // 3) Conteúdo da camada. Fill opacity (5.4) escala só aqui:
+    // sombra/brilho/contorno/sobreposição (efeitos) não escalam.
+    const fillScale = normalizeFillOpacity(
+      o.fillOpacity == null ? 1 : o.fillOpacity);
+    for (let i = 0; i < cw * ch * 4; i += 4) {
+      const sa = (src[i + 3] / 255) * fillScale;
+      if (sa <= 0.001) continue;
+      const da = dst[i + 3] / 255;
+      const outA = sa + da * (1 - sa);
+      for (let c = 0; c < 3; c++) {
+        dst[i + c] = (src[i + c] * sa + dst[i + c] * da * (1 - sa)) / outA;
+      }
+      dst[i + 3] = outA * 255;
+    }
+    // 4) Sobreposições (trocam a cor dentro do alfa, alfa intacto).
+    const bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+    const bcx = (x0 + x1) / 2, bcy = (y0 + y1) / 2;
+    const overlayMix = (rgbAt, opacity) => {
+      const op = opacity / 100;
+      if (op <= 0) return;
+      for (let y = 0; y < ch; y++) {
+        for (let x = 0; x < cw; x++) {
+          const px = y * cw + x;
+          if (alpha[px] === 0) continue;
+          const r = rgbAt(cx0 + x, cy0 + y);
+          if (!r) continue;
+          const k = op * (r[3] == null ? 1 : r[3]);
+          if (k <= 0.001) continue;
+          const i = px * 4;
+          for (let c = 0; c < 3; c++) {
+            dst[i + c] = dst[i + c] * (1 - k) + r[c] * k;
+          }
+          // Fill baixo: a sobreposição é efeito, mantém o alfa da
+          // forma mesmo com o conteúdo transparente.
+          const needA = (alpha[px] / 255) * k * 255;
+          if (dst[i + 3] < needA) dst[i + 3] = needA;
+        }
+      }
+    };
+    if (fx.colorOverlay.enabled && fx.colorOverlay.opacity > 0) {
+      const rgb = hexToRgb(fx.colorOverlay.color);
+      overlayMix(() => rgb, fx.colorOverlay.opacity);
+    }
+    if (fx.gradientOverlay.enabled && fx.gradientOverlay.opacity > 0) {
+      const gr = fx.gradientOverlay;
+      const rad = gr.angle * Math.PI / 180;
+      const ux = Math.cos(rad), uy = Math.sin(rad);
+      const span = Math.max(1, (Math.abs(bw * ux) + Math.abs(bh * uy)) *
+        gr.scale / 100);
+      const cFrom = hexToRgb(gr.from), cTo = hexToRgb(gr.to);
+      overlayMix((px, py) => {
+        let t = ((px - bcx) * ux + (py - bcy) * uy) / span + 0.5;
+        t = clamp01(gr.reverse ? 1 - t : t);
+        return [cFrom[0] + (cTo[0] - cFrom[0]) * t,
+                cFrom[1] + (cTo[1] - cFrom[1]) * t,
+                cFrom[2] + (cTo[2] - cFrom[2]) * t];
+      }, gr.opacity);
+    }
+    if (fx.patternOverlay.enabled && fx.patternOverlay.opacity > 0) {
+      const pa = fx.patternOverlay;
+      const rad = pa.angle * Math.PI / 180;
+      const cos = Math.cos(rad), sin = Math.sin(rad);
+      const size = Math.max(1, pa.size);
+      const fg = hexToRgb(pa.color), bg = hexToRgb(pa.bg);
+      const mod = (v, m) => ((v % m) + m) % m;
+      overlayMix((px, py) => {
+        const rx = px - bcx, ry = py - bcy;
+        const u = rx * cos + ry * sin, v = -rx * sin + ry * cos;
+        let isFg = false;
+        if (pa.pattern === 'lines') isFg = mod(u, size) < size / 2;
+        else if (pa.pattern === 'cross') {
+          isFg = mod(u, size) < size * 0.28 || mod(v, size) < size * 0.28;
+        } else if (pa.pattern === 'checker') {
+          isFg = (Math.floor(u / size) + Math.floor(v / size)) % 2 === 0;
+        } else { // dots
+          const du = mod(u, size) - size / 2, dv = mod(v, size) - size / 2;
+          isFg = du * du + dv * dv < (size * 0.3) * (size * 0.3);
+        }
+        const rgb = isFg ? fg : bg;
+        return [rgb[0], rgb[1], rgb[2], isFg ? 1 : pa.bgOpacity / 100];
+      }, pa.opacity);
+    }
+    // 5) Brilho interno (a partir da borda, para dentro).
+    if (fx.innerGlow.enabled && fx.innerGlow.size > 0 &&
+        fx.innerGlow.opacity > 0) {
+      const gl = fx.innerGlow;
+      const inv = new Uint8ClampedArray(cw * ch);
+      for (let px = 0; px < cw * ch; px++) inv[px] = 255 - alpha[px];
+      const blurred = blurAlphaPlane(inv, cw, ch, gl.size);
+      const boost = 1 + gl.spread / 100;
+      const cov = new Uint8ClampedArray(cw * ch);
+      for (let px = 0; px < cw * ch; px++) {
+        cov[px] = clamp01(blurred[px] / 255 * boost) * alpha[px];
+      }
+      overColor(hexToRgb(gl.color), cov, gl.opacity);
+    }
+    // 6) Relevo: gradiente do alfa borrado contra a direção da luz.
+    if (fx.bevel.enabled && fx.bevel.size > 0 && fx.bevel.depth > 0 &&
+        (fx.bevel.hiOpacity > 0 || fx.bevel.shOpacity > 0)) {
+      const bv = fx.bevel;
+      const height = blurAlphaPlane(alpha, cw, ch, bv.size);
+      const rad = bv.angle * Math.PI / 180;
+      const lx = Math.cos(rad), ly = Math.sin(rad);
+      const gain = (bv.size + 1) * bv.depth / 100;
+      const ring = bv.style === 'outer'
+        ? dilateCov(getDistOut(), bv.size) : null;
+      const covHi = new Uint8ClampedArray(cw * ch);
+      const covSh = new Uint8ClampedArray(cw * ch);
+      for (let y = 0; y < ch; y++) {
+        for (let x = 0; x < cw; x++) {
+          const px = y * cw + x;
+          const gx = (height[y * cw + Math.min(cw - 1, x + 1)] -
+                      height[y * cw + Math.max(0, x - 1)]) / 255;
+          const gy = (height[Math.min(ch - 1, y + 1) * cw + x] -
+                      height[Math.max(0, y - 1) * cw + x]) / 255;
+          // Gradiente aponta para dentro; borda virada para a luz
+          // tem gradiente contra a luz => brilho.
+          const facing = -(gx * lx + gy * ly) * gain;
+          let mask = 1;
+          if (bv.style === 'inner') mask = alpha[px] / 255;
+          else if (bv.style === 'outer') {
+            mask = (ring[px] / 255) * (1 - alpha[px] / 255);
+          }
+          covHi[px] = clamp01(facing) * mask * 255;
+          covSh[px] = clamp01(-facing) * mask * 255;
+        }
+      }
+      overColor(hexToRgb(bv.shColor), covSh, bv.shOpacity);
+      overColor(hexToRgb(bv.hiColor), covHi, bv.hiOpacity);
+    }
+    // 7) Contorno por cima de tudo.
+    if (fx.stroke.enabled && fx.stroke.size > 0 && fx.stroke.opacity > 0) {
+      const st = fx.stroke;
+      let cov;
+      if (st.position === 'inside') {
+        cov = dilateCov(getDistIn(), st.size);
+        for (let px = 0; px < cw * ch; px++) {
+          if (alpha[px] < 128) cov[px] = 0;
+        }
+      } else if (st.position === 'center') {
+        const outCov = dilateCov(getDistOut(), st.size / 2);
+        const inCov = dilateCov(getDistIn(), st.size / 2);
+        cov = new Uint8ClampedArray(cw * ch);
+        for (let px = 0; px < cw * ch; px++) {
+          cov[px] = alpha[px] >= 128 ? inCov[px] : outCov[px];
+        }
+      } else {
+        cov = dilateCov(getDistOut(), st.size);
+        for (let px = 0; px < cw * ch; px++) {
+          if (alpha[px] >= 128) cov[px] = 0;
+        }
+      }
+      overColor(hexToRgb(st.color), cov, st.opacity);
+    }
+    // Cola o retângulo calculado de volta (fora dele é transparente).
+    out.fill(0);
+    for (let y = 0; y < ch; y++) {
+      out.set(dst.subarray(y * cw * 4, (y + 1) * cw * 4),
+        ((cy0 + y) * w + cx0) * 4);
+    }
+    return out;
+  }
+  // Canvas da camada com estilo aplicado (cacheado no LRU da 1.1).
+  // base = base do clipping (ou null). scale<1 = prévia reduzida,
+  // sem cache. Sem estilo ativo devolve o mascarado/recortado puro.
+  function styledCanvas(l, base, opts) {
+    const o = opts || {};
+    const src = base ? clippedCanvas(l, base) : maskedCanvas(l);
+    if (!src || !layerCanStyle(l) || !layerStyleActive(l.layerStyle)) {
+      return src;
+    }
+    const scale = o.scale && o.scale > 0 ? Math.min(1, o.scale) : 1;
+    const fill = normalizeFillOpacity(
+      o.fillOpacity == null ? 1 : o.fillOpacity);
+    const w = src.width, h = src.height;
+    if (scale < 1) {
+      const cw = Math.max(1, Math.round(w * scale));
+      const ch = Math.max(1, Math.round(h * scale));
+      const tmp = makeMaskCanvas(cw, ch);
+      const tg = tmp.getContext('2d', { willReadFrequently: true });
+      tg.imageSmoothingEnabled = true;
+      tg.drawImage(src, 0, 0, cw, ch);
+      const img = tg.getImageData(0, 0, cw, ch);
+      img.data.set(applyLayerStyleRgba(img.data, cw, ch, l.layerStyle,
+        { scale, fillOpacity: fill }));
+      tg.putImageData(img, 0, 0);
+      return tmp;
+    }
+    const key = [l._pixVer || 0, l.mask ? l.mask.ver : 0,
+      l.mask && l.mask.enabled === false ? 0 : 1,
+      base ? base.id + ':' + (base._pixVer || 0) + ':' +
+        (base.mask ? base.mask.ver : 0) : '-',
+      w, h, fill,
+      JSON.stringify(normalizeLayerStyle(l.layerStyle))].join(':');
+    const cache = l._styleCache;
+    if (cache && cache.key === key && cache.canvas.width === w &&
+        cache.canvas.height === h) {
+      registerMaskCache('s:' + l.id, w * h, l, '_styleCache');
+      return cache.canvas;
+    }
+    const canvas = cache && cache.canvas.width === w &&
+      cache.canvas.height === h ? cache.canvas : makeMaskCanvas(w, h);
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    const img = src.getContext('2d', { willReadFrequently: true })
+      .getImageData(0, 0, w, h);
+    img.data.set(applyLayerStyleRgba(img.data, w, h, l.layerStyle,
+      { fillOpacity: fill }));
+    ctx.putImageData(img, 0, 0);
+    l._styleCache = { canvas, ctx, key };
+    registerMaskCache('s:' + l.id, w * h, l, '_styleCache');
+    return canvas;
+  }
+  function stackHasLayerStyle(layers, included) {
     return (layers || []).some((l, i) =>
-      isAdjustmentLayer(l) && (!included || included[i]));
+      layerCanStyle(l) && layerStyleActive(l.layerStyle) &&
+      (!included || included[i]));
   }
 
   // ---- Camada vetorial / Bézier editável (Fase 2.2 do plano) ----
@@ -4371,8 +6539,8 @@
         copy.id = l.id;
         copy.visible = l.visible;
         copy.opacity = l.opacity;
-        copy.blend = l.blend || 'source-over';
         if (l.isGroup) copy.isGroup = true;
+        copyBlendProps(l, copy);
         if (l.groupId) copy.groupId = l.groupId;
         if (l.collapsed) copy.collapsed = true;
         if (l.linked) copy.linked = true;
@@ -4380,6 +6548,8 @@
         if (l.exportable) copy.exportable = true;
         if (l.kind) copy.kind = l.kind; // ex.: 'bleed-marks'/'adjustment' (paramétrica, sem raster)
         if (l.adjustment) copy.adjustment = JSON.parse(JSON.stringify(l.adjustment));
+        if (isSmartFilterLayer(l)) { copy.kind = 'smartfilter'; copy.smartFilter = JSON.parse(JSON.stringify(l.smartFilter)); }
+        if (hasLayerStyle(l)) copy.layerStyle = normalizeLayerStyle(l.layerStyle);
         if (isVectorLayer(l)) {
           copy.kind = 'vector';
           copy.vector = JSON.parse(JSON.stringify(l.vector));
@@ -4675,8 +6845,8 @@
       jl.id = base.id;
       jl.visible = base.visible !== false;
       jl.opacity = base.opacity != null ? base.opacity : 1;
-      jl.blend = base.blend || 'source-over';
       if (base.isGroup) jl.isGroup = true;
+      copyBlendProps(base, jl);
       if (base.groupId) jl.groupId = base.groupId;
       if (base.collapsed) jl.collapsed = true;
       if (base.linked) jl.linked = true;
@@ -4770,8 +6940,8 @@
     nl.id = jl.id;
     nl.visible = jl.visible !== false;
     nl.opacity = jl.opacity != null ? jl.opacity : 1;
-    nl.blend = jl.blend || 'source-over';
     if (jl.isGroup) nl.isGroup = true;
+    copyBlendProps(jl, nl);
     if (jl.groupId) nl.groupId = jl.groupId;
     if (jl.collapsed) nl.collapsed = true;
     if (jl.linked) nl.linked = true;
@@ -4939,6 +7109,9 @@
     const _hasAdj = entry => !!(entry && entry.payload &&
       (entry.payload.layers || []).some(ld => normalizeAdjustment(ld.adjustment))) ||
       state.layers.some(l => isAdjustmentLayer(l));
+    const _hasSmart = entry => !!(entry && entry.payload &&
+      (entry.payload.layers || []).some(ld => normalizeSmartFilter(ld.smartFilter))) ||
+      state.layers.some(l => isSmartFilterLayer(l));
     // Vetor + raster com pixels na MESMA posição de camada: a camada
     // junta não guarda os dois sem perder um lado ao desunir.
     const _vecMix = (a, b) => {
@@ -4978,6 +7151,17 @@
       state.layers.some(l => isLinkedLayer(l));
     if (_hasLinked(state.pages[leftIdx]) || _hasLinked(state.pages[rightIdx])) {
       if (window.setStatus) setStatus('⧉🧩 Junta: uma das páginas tem camada vinculada (objeto inteligente) e a Junta ainda não atravessa o vínculo sem perder um lado — trabalhe por página, desvincule ou mescle antes de juntar.');
+      return;
+    }
+    if (_hasSmart(state.pages[leftIdx]) || _hasSmart(state.pages[rightIdx])) {
+      if (window.setStatus) setStatus('⧉ Junta: uma das páginas tem filtro inteligente (🪄) e a Junta ainda não atravessa filtro inteligente sem perder dados — trabalhe por página ou mescle as visíveis antes de juntar.');
+      return;
+    }
+    const _hasStyle = entry => !!(entry && entry.payload &&
+      (entry.payload.layers || []).some(ld => normalizeLayerStyle(ld.layerStyle))) ||
+      state.layers.some(l => hasLayerStyle(l));
+    if (_hasStyle(state.pages[leftIdx]) || _hasStyle(state.pages[rightIdx])) {
+      if (window.setStatus) setStatus('⧉ Junta: uma das páginas tem estilo de camada (fx) e a Junta ainda não atravessa estilo sem perder um lado — trabalhe por página, remova o estilo ou mescle as visíveis antes de juntar.');
       return;
     }
     if (_hasAdj(state.pages[leftIdx]) || _hasAdj(state.pages[rightIdx])) {
@@ -5513,7 +7697,75 @@
   }
   // Serializa uma lista de camadas (não só as do state): a Junta usa para
   // gravar cada lado de volta na sua página, sem misturar as duas.
+  // Raster de reserva do filtro inteligente (5.1): composto abaixo
+  // (ou trecho recortado) já filtrado, sem opacidade/máscara/recorte
+  // embutidos — versão antiga desenha esse raster como camada comum
+  // e reaplica máscara/recorte/opacidade por cima. Atualiza ao
+  // serializar (salvar/trocar de página), nunca no render do palco.
+  function refreshSmartFilterFallbacks(layers, w, h) {
+    const list = layers || [];
+    list.forEach((l, idx) => {
+      if (!isSmartFilterLayer(l)) return;
+      try {
+        const plan = clipBasePlan(list);
+        const baseIdx = plan[idx];
+        const included = list.map((x, j) => {
+          if (x.isGroup || x.visible === false || x.isRef) return false;
+          if (baseIdx >= 0) return j >= baseIdx && j < idx;
+          return j < idx;
+        });
+        const below = composeLayersToCanvas(list, w, h, {
+          included, upto: idx, tag: 'smart-fallback',
+        });
+        const img = below.getContext('2d', { willReadFrequently: true })
+          .getImageData(0, 0, w, h);
+        const filtered = applyFilterRgba(img.data, w, h, l.smartFilter, {});
+        if (!filtered) return;
+        detachCowLayer(l);
+        if (l.canvas.width !== w || l.canvas.height !== h) {
+          l.canvas.width = w; l.canvas.height = h;
+          l.ctx = l.canvas.getContext('2d', { willReadFrequently: true });
+        }
+        const out = l.ctx.createImageData(w, h);
+        out.data.set(filtered);
+        l.ctx.putImageData(out, 0, 0);
+      } catch (e) { /* reserva antiga continua; salvar não quebra */ }
+    });
+  }
+  // Raster de reserva do estilo (5.3): data_url já estilizado a
+  // partir do raster cru (sem máscara/recorte embutidos — a versão
+  // antiga reaplica os dois por cima); a fonte sem estilo viaja em
+  // style_source_data_url para esta versão não queimar duas vezes.
+  // Cache por versão de pixel + parâmetros (salvar não recalcula à toa).
+  function layerStyleFallbackUrls(l) {
+    ensureComicRaster(l); ensureVectorRaster(l); ensureLinkedRaster(l);
+    const source = l.canvas.toDataURL('image/png');
+    if (!layerCanStyle(l) || !layerStyleActive(l.layerStyle)) {
+      return { dataUrl: source, sourceUrl: null };
+    }
+    const key = (l._pixVer || 0) + ':' + l.canvas.width + 'x' +
+      l.canvas.height + ':' +
+      JSON.stringify(normalizeLayerStyle(l.layerStyle));
+    const cache = l._styleFallbackCache;
+    if (cache && cache.key === key && cache.sourceUrl === source) {
+      return { dataUrl: cache.dataUrl, sourceUrl: source };
+    }
+    try {
+      const w = l.canvas.width, h = l.canvas.height;
+      const img = l.ctx.getImageData(0, 0, w, h);
+      img.data.set(applyLayerStyleRgba(img.data, w, h, l.layerStyle,
+      { fillOpacity: layerFillOpacity(l) }));
+      const tmp = makeMaskCanvas(w, h);
+      tmp.getContext('2d').putImageData(img, 0, 0);
+      const dataUrl = tmp.toDataURL('image/png');
+      l._styleFallbackCache = { key, dataUrl, sourceUrl: source };
+      return { dataUrl, sourceUrl: source };
+    } catch (e) {
+      return { dataUrl: source, sourceUrl: null };
+    }
+  }
   function serializeLayers(layers, w, h, activeLayer) {
+    refreshSmartFilterFallbacks(layers, w, h);
     return {
       w,
       h,
@@ -5523,7 +7775,17 @@
         name: l.name,
         visible: !!l.visible,
         opacity: l.opacity,
-        blend: l.blend || 'source-over',
+        blend: normalizeBlendMode(l.blend),
+        // Mesclagem avançada (5.4): fill/blend-if/modo da pasta.
+        // Ausente/padrão = arquivo antigo abre igual; versão antiga
+        // ignora as chaves (blend novo vira inválido no canvas dela
+        // e cai para Normal — declarado no plano).
+        ...(layerFillOpacity(l) < 1
+          ? { fillOpacity: layerFillOpacity(l) } : {}),
+        ...(blendIfActive(l.blendIf)
+          ? { blendIf: normalizeBlendIf(l.blendIf) } : {}),
+        ...(l.isGroup
+          ? { groupMode: normalizeGroupMode(l.groupMode) } : {}),
         isGroup: !!l.isGroup,
         groupId: l.groupId || null,
         collapsed: !!l.collapsed,
@@ -5545,11 +7807,15 @@
         // Ajuste (Fase 1.2): parâmetros, não pixels. Versão antiga ignora
         // kind/adjustment e abre uma camada vazia com o nome (declarado).
         kind: isAdjustmentLayer(l) ? 'adjustment'
-          : (isVectorLayer(l) ? 'vector'
-            : (isBalloonLayer(l) ? 'balloon'
-              : (isToneLayer(l) ? 'tone'
-                : (isLinkedLayer(l) ? 'linked' : (l.kind || null))))),
+          : (isSmartFilterLayer(l) ? 'smartfilter'
+            : (isVectorLayer(l) ? 'vector'
+              : (isBalloonLayer(l) ? 'balloon'
+                : (isToneLayer(l) ? 'tone'
+                  : (isLinkedLayer(l) ? 'linked' : (l.kind || null)))))),
         adjustment: isAdjustmentLayer(l) ? normalizeAdjustment(l.adjustment) : null,
+        // Filtro inteligente (Fase 5.1): parâmetros + data_url com o
+        // raster de reserva já filtrado (antiga abre o raster).
+        smartFilter: isSmartFilterLayer(l) ? normalizeSmartFilter(l.smartFilter) : null,
         // Vetor (Fase 2.2): traços editáveis + data_url raster de
         // fallback (versão antiga ignora vector e abre o raster).
         vector: isVectorLayer(l) ? normalizeVector(l.vector) : null,
@@ -5561,8 +7827,14 @@
         // fallback portátil (antiga abre o raster; fonte ausente
         // mantém raster e caminho em estado quebrado).
         linkSource: isLinkedLayer(l) ? normalizeLinkSource(l.linkSource) : null,
+        // Estilo de camada (Fase 5.3): parâmetros + data_url já
+        // estilizado (reserva p/ versão antiga) + fonte sem estilo.
+        layerStyle: (layerCanStyle(l) && hasLayerStyle(l))
+          ? normalizeLayerStyle(l.layerStyle) : null,
+        style_source_data_url: (l.isGroup || isAdjustmentLayer(l))
+          ? null : layerStyleFallbackUrls(l).sourceUrl,
         data_url: (l.isGroup || isAdjustmentLayer(l)) ? ''
-          : (ensureComicRaster(l), ensureVectorRaster(l), ensureLinkedRaster(l), l.canvas.toDataURL('image/png')),
+          : layerStyleFallbackUrls(l).dataUrl,
       })),
     };
   }
@@ -5733,6 +8005,10 @@
     // Ajuste não tem pixels: só a máscara dele aceita pintura.
     if (isAdjustmentLayer(l) && !editingMask(l)) {
       if (window.setStatus) setStatus('◐ Camada de ajuste não tem pixels — edite os parâmetros (duplo clique na camada) ou pinte a máscara dela (🎭).');
+      return null;
+    }
+    if (isSmartFilterLayer(l) && !editingMask(l)) {
+      if (window.setStatus) setStatus('🪄 Filtro inteligente não tem pixels próprios — edite os parâmetros (duplo clique na camada) ou pinte a máscara dele (🎭).');
       return null;
     }
     if (isLinkedLayer(l) && !editingMask(l)) {
@@ -7830,10 +10106,8 @@
   const ACT_MAX_STEPS = 100;
   const ACT_ADJ_TYPES = ['curves', 'levels', 'hue-saturation',
     'color-balance', 'black-white', 'gradient-map', 'invert', 'posterize'];
-  const ACT_BLENDS = ['source-over', 'multiply', 'screen', 'overlay',
-    'lighter', 'darken', 'lighten', 'color-dodge', 'color-burn',
-    'hard-light', 'soft-light', 'difference', 'exclusion', 'hue',
-    'saturation', 'color', 'luminosity'];
+  const ACT_FILTER_TYPES = Object.keys(FILTER_TYPES);
+  const ACT_BLENDS = BLEND_MODES.slice();
   // Esquema dos comandos seguros: parâmetros com tipo/faixa/padrão —
   // o formulário "adicionar passo" e a validação nascem daqui.
   const ACT_COMMANDS = {
@@ -7864,7 +10138,7 @@
         options: ACT_ADJ_TYPES.map(t => [t, t]) },
       { key: 'opacity', label: 'Opacidade (%)', type: 'number', def: 100, min: 0, max: 100 },
       { key: 'blend', label: 'Mesclagem', type: 'select', def: 'source-over',
-        options: ACT_BLENDS.map(b => [b, b]) },
+        options: ACT_BLENDS.map(b => [b, BLEND_MODE_LABELS[b] || b]) },
       { key: 'maskFromSelection', label: 'Mascarar pela seleção', type: 'check', def: false },
       { key: 'paramsJson', label: 'Parâmetros (JSON, avançado)', type: 'text', def: '' },
     ] },
@@ -7876,6 +10150,19 @@
       { key: 'blur', label: 'Desfoque (px)', type: 'number', def: 0, min: 0, max: 50 },
       { key: 'sharpen', label: 'Nitidez (%)', type: 'number', def: 0, min: 0, max: 100 },
     ] },
+    filter_effect: { label: 'Filtro e efeito 🪄 (galeria)', params: [
+      { key: 'type', label: 'Filtro', type: 'select', def: 'gaussian',
+        options: ACT_FILTER_TYPES.map(t => [t, FILTER_TYPES[t].label]) },
+      { key: 'mode', label: 'Modo', type: 'select', def: 'smart',
+        options: [['smart', 'Filtro inteligente reeditável acima'],
+                  ['apply', 'Aplicar na camada/seleção']] },
+      { key: 'opacity', label: 'Opacidade (%)', type: 'number', def: 100, min: 0, max: 100 },
+      { key: 'blend', label: 'Mesclagem', type: 'select', def: 'source-over',
+        options: ACT_BLENDS.map(b => [b, BLEND_MODE_LABELS[b] || b]) },
+      { key: 'maskFromSelection', label: 'Mascarar pela seleção (inteligente)', type: 'check', def: false },
+      { key: 'clipToBelow', label: 'Recortar pela camada de baixo (inteligente)', type: 'check', def: false },
+      { key: 'paramsJson', label: 'Parâmetros (JSON, avançado)', type: 'text', def: '' },
+    ] },
     remove_bg_corners: { label: 'Remover fundo dos cantos', params: [
       { key: 'tolerance', label: 'Tolerância', type: 'number', def: 24, min: 0, max: 255 },
     ] },
@@ -7886,9 +10173,12 @@
     layer_opacity: { label: 'Opacidade da camada ativa', params: [
       { key: 'value', label: 'Opacidade (%)', type: 'number', def: 100, min: 0, max: 100 },
     ] },
+    layer_fill: { label: 'Preenchimento (fill) da camada ativa', params: [
+      { key: 'value', label: 'Preenchimento (%)', type: 'number', def: 100, min: 0, max: 100 },
+    ] },
     layer_blend: { label: 'Mesclagem da camada ativa', params: [
       { key: 'mode', label: 'Modo', type: 'select', def: 'source-over',
-        options: ACT_BLENDS.map(b => [b, b]) },
+        options: ACT_BLENDS.map(b => [b, BLEND_MODE_LABELS[b] || b]) },
     ] },
     rename_layer: { label: 'Renomear camada ativa', params: [
       { key: 'name', label: 'Nome', type: 'text', def: '' },
@@ -7937,6 +10227,16 @@
     });
     if (raw.cmd === 'resize_canvas') {
       params.w = Math.round(params.w); params.h = Math.round(params.h);
+    }
+    if (raw.cmd === 'filter_effect') {
+      let p = (src.params && typeof src.params === 'object') ? src.params : null;
+      if (!p && params.paramsJson) {
+        try { p = JSON.parse(params.paramsJson); } catch (e) { p = null; }
+      }
+      delete params.paramsJson;
+      const norm = normalizeSmartFilter({ type: params.type, params: p || {} });
+      params.type = norm ? norm.type : 'gaussian';
+      params.params = norm ? norm.params : filterDefaults('gaussian');
     }
     if (raw.cmd === 'adjustment') {
       let p = (src.params && typeof src.params === 'object') ? src.params : null;
@@ -8013,6 +10313,10 @@
         : p.w + '×' + p.h) + (p.scaleContent ? ', escala desenho' : ', só tela') + ')';
     }
     if (s.cmd === 'adjustment') return base + ' (' + p.type + ', ' + Math.round(p.opacity) + '%)';
+    if (s.cmd === 'filter_effect') {
+      return base + ' (' + (FILTER_TYPES[p.type] ? FILTER_TYPES[p.type].label : p.type) +
+        ', ' + (p.mode === 'apply' ? 'na camada' : 'inteligente') + ')';
+    }
     if (s.cmd === 'filters') {
       return base + ' (brilho ' + Math.round(p.brightness) + '%, contraste ' +
         Math.round(p.contrast) + '%, saturação ' + Math.round(p.saturate) + '%)';
@@ -8024,7 +10328,7 @@
     if (s.cmd === 'flip_layer') return base + ' (' + (p.axis === 'v' ? 'vertical' : 'horizontal') + ')';
     if (s.cmd === 'rotate_canvas') return base + ' (' + (p.dir === '-1' ? 'anti-horário' : 'horário') + ')';
     if (s.cmd === 'invert_colors') return base + ' (' + (p.scope === 'all' ? 'todas' : 'camada ativa') + ')';
-    if (s.cmd === 'layer_opacity') return base + ' (' + Math.round(p.value) + '%)';
+    if (s.cmd === 'layer_opacity' || s.cmd === 'layer_fill') return base + ' (' + Math.round(p.value) + '%)';
     if (s.cmd === 'layer_blend') return base + ' (' + p.mode + ')';
     if (['expand_selection', 'contract_selection', 'feather_selection'].includes(s.cmd)) {
       return base + ' (' + Math.round(p.px) + 'px)';
@@ -8095,7 +10399,7 @@
     if (!step) return;
     const last = action.steps[action.steps.length - 1];
     if (last && last.cmd === cmd &&
-        ['layer_opacity', 'layer_blend'].includes(cmd)) {
+        ['layer_opacity', 'layer_blend', 'layer_fill'].includes(cmd)) {
       last.params = step.params;
     } else {
       if (action.steps.length >= ACT_MAX_STEPS) {
@@ -8168,7 +10472,7 @@
       case 'invert_colors': {
         const targets = p.scope === 'all'
           ? state.layers.filter(l => !l.isGroup && !l.isGuide3D &&
-              !isAdjustmentLayer(l) && !isLinkedLayer(l) && l.kind !== 'bleed-marks')
+              !isAdjustmentLayer(l) && !isSmartFilterLayer(l) && !isLinkedLayer(l) && l.kind !== 'bleed-marks')
           : [actRequireLayer(label)];
         if (p.scope !== 'all' && isLinkedLayer(targets[0])) {
           throw new Error(label + ': camada vinculada não inverte pixel ' +
@@ -8177,6 +10481,10 @@
         if (p.scope !== 'all' && isAdjustmentLayer(targets[0])) {
           throw new Error(label + ': camada de ajuste já é o efeito — ' +
             'use um ajuste "invert" ou selecione uma camada de desenho.');
+        }
+        if (p.scope !== 'all' && isSmartFilterLayer(targets[0])) {
+          throw new Error(label + ': filtro inteligente já é o efeito — ' +
+            'use um ajuste "invert" acima dele ou selecione uma camada de desenho.');
         }
         if (!targets.length) throw new Error(label + ': nenhuma camada para inverter.');
         const sel = state.selection || { x: 0, y: 0, w: state.w, h: state.h };
@@ -8218,17 +10526,27 @@
       }
       case 'filters': {
         const l = actRequireLayer(label);
-        if (isVectorLayer(l) || isAdjustmentLayer(l) || isComicLayer(l) || isLinkedLayer(l)) {
-          throw new Error(label + ': camada vetorial/ajuste/balão/vinculada não ' +
+        if (isVectorLayer(l) || isAdjustmentLayer(l) || isSmartFilterLayer(l) || isComicLayer(l) || isLinkedLayer(l)) {
+          throw new Error(label + ': camada vetorial/ajuste/filtro inteligente/balão/vinculada não ' +
             'leva filtro raster (dessincronizaria o editável) — use ' +
-            'uma camada de ajuste ◐ acima.');
+            'um filtro inteligente 🪄 acima.');
         }
         applyFiltersParams(p);
         return '';
       }
+      case 'filter_effect': {
+        const norm = normalizeSmartFilter({ type: p.type, params: p.params });
+        if (!norm) throw new Error(label + ': tipo/parâmetros de filtro inválidos.');
+        const note = window.edApplyFilterEffect(norm, {
+          mode: p.mode, opacity: p.opacity / 100, blend: p.blend,
+          maskFromSelection: !!p.maskFromSelection,
+          clipToBelow: !!p.clipToBelow, fromAction: true,
+        });
+        return note || '';
+      }
       case 'remove_bg_corners': {
         const l = actRequireLayer(label);
-        if (isVectorLayer(l) || isLinkedLayer(l)) {
+        if (isVectorLayer(l) || isLinkedLayer(l) || isSmartFilterLayer(l) || isAdjustmentLayer(l)) {
           throw new Error(label + ': operação raster em camada vetorial/vinculada.');
         }
         const oldTol = state.tol;
@@ -8254,9 +10572,18 @@
         renderLayersList(); renderAll();
         return '';
       }
+      case 'layer_fill': {
+        const l = actRequireLayer(label);
+        const fill = actNum(p.value, 0, 100, 100) / 100;
+        if (fill < 1) l.fillOpacity = fill; else delete l.fillOpacity;
+        state._thumbDirty = true;
+        renderLayersList(); renderAll();
+        return '';
+      }
       case 'layer_blend': {
         const l = actRequireLayer(label);
         l.blend = ACT_BLENDS.includes(p.mode) ? p.mode : 'source-over';
+        if (l.isGroup && l.blend !== 'source-over') l.groupMode = 'isolated';
         state._thumbDirty = true;
         renderLayersList(); renderAll();
         return '';
@@ -9899,8 +12226,22 @@
         }
         if (nl.textData) computeTextBox(nl);
       }
-      nl.blend = l.blend || 'source-over';
+      copyBlendProps(l, nl);
       if (l.adjustment) nl.adjustment = JSON.parse(JSON.stringify(l.adjustment));
+      if (isSmartFilterLayer(l)) {
+        nl.kind = 'smartfilter';
+        nl.smartFilter = JSON.parse(JSON.stringify(l.smartFilter));
+        if (scaleContent) {
+          // Parâmetro em px acompanha a escala do desenho.
+          const pxKeys = { gaussian: ['radius'], motion: ['distance'],
+            radial: ['amount'], sharpen: ['radius'], pixelate: ['size'],
+            watercolor: ['radius'], oil: ['radius'], halftone: ['size'] };
+          (pxKeys[nl.smartFilter.type] || []).forEach(k => {
+            nl.smartFilter.params[k] = nl.smartFilter.params[k] * fs;
+          });
+          nl.smartFilter = normalizeSmartFilter(nl.smartFilter);
+        }
+      }
       if (isVectorLayer(l)) {
         nl.kind = 'vector';
         nl.vector = { version: 1, strokes: scaleContent
@@ -9912,6 +12253,11 @@
         nl._vecCacheVer = 0; // re-renderiza no tamanho novo (sem reamostrar linha)
       }
       if (l.clipToBelow) nl.clipToBelow = true;
+      if (hasLayerStyle(l)) {
+        nl.layerStyle = scaleContent
+          ? scaledLayerStyle(l.layerStyle, fs)
+          : normalizeLayerStyle(l.layerStyle);
+      }
       if (scaleContent) nl.ctx.drawImage(l.canvas, 0, 0, w, h);
       else nl.ctx.drawImage(l.canvas, dx || 0, dy || 0);
       if (l.mask) {
@@ -10459,12 +12805,20 @@
     // Em spread, o fit é do conjunto (duas páginas + vão); em página única, da página.
     const content = spreadContentSize();
     const fit = computeFit(rect.width, rect.height, content.w, content.h);
-    if (!fit) return; // palco ainda sem tamanho real (aba escondida/colapsado): não inventa fit
+    if (!fit) {
+      // Palco ainda sem tamanho real (aba escondida/colapsado): não
+      // inventa fit — o ResizeObserver enquadra quando ele aparecer
+      // (onViewportResize). Se o palco existe mas é pequeno demais
+      // para o fit, pelo menos pinta a página/HUD no zoom atual em
+      // vez de deixar o canvas preto com o HUD inicial.
+      if (rect.width >= 1 && rect.height >= 1) renderAll();
+      return;
+    }
     state.zoom = fit.zoom;
     state.panX = fit.panX;
     state.panY = fit.panY;
     state.viewRot = 0; // enquadrar também endireita a vista girada no toque
-    state.lastFit = { zoom: fit.zoom, panX: fit.panX, panY: fit.panY, w: content.w, h: content.h };
+    state.lastFit = { zoom: fit.zoom, panX: fit.panX, panY: fit.panY, w: content.w, h: content.h, vpW: rect.width, vpH: rect.height };
     syncOptButtons();
     renderAll();
   };
@@ -10479,9 +12833,19 @@
     if (!r.width || !r.height) return; // aba escondida: espera aparecer
     const prev = edVpSize;
     edVpSize = { w: r.width, h: r.height };
-    if (!prev || (Math.abs(prev.w - r.width) < 1 && Math.abs(prev.h - r.height) < 1)) return;
+    if (prev && Math.abs(prev.w - r.width) < 1 && Math.abs(prev.h - r.height) < 1) return;
     const f = state.lastFit;
     const content = spreadContentSize();
+    if (!prev) {
+      // Primeira medida real do palco. Se o editor inicializou com a
+      // aba escondida (lazy load pedido de fora), o fit da abertura
+      // não aconteceu: enquadra agora. Sem isto a página ficava no
+      // zoom/pan padrão (canto, sem fit) ou o canvas nem pintava.
+      if (!f || f.w !== content.w || f.h !== content.h ||
+          Math.abs((f.vpW || 0) - r.width) >= 1 || Math.abs((f.vpH || 0) - r.height) >= 1)
+        window.edFitView();
+      return;
+    }
     if (!prev.w || !prev.h || (f && f.zoom === state.zoom && f.panX === state.panX && f.panY === state.panY && f.w === content.w && f.h === content.h)) {
       window.edFitView();
       return;
@@ -10517,7 +12881,10 @@
     const panelSrc = l.panelPoly ? l : (grp && grp.panelPoly ? grp : linkedPanel);
     return {
       visible: !!l.visible && (grp ? !!grp.visible : true),
-      opacity: grp ? (l.opacity * grp.opacity) : l.opacity,
+      // Pasta isolada (5.4): opacidade vale no buffer da pasta, não
+      // em cada filha. Pass-through mantém o histórico (multiplica).
+      opacity: (grp && !groupIsIsolated(grp))
+        ? (l.opacity * grp.opacity) : l.opacity,
       isRef: !!l.isRef || (grp ? !!grp.isRef : false),
       panelPoly: panelSrc ? panelSrc.panelPoly : null,
       panelOverflow: panelSrc ? !!panelSrc.panelOverflow : false,
@@ -10631,7 +12998,7 @@
       name.dataset.a11yFocusKey = 'layer-main-' + (l.id || i);
       name.setAttribute('role', 'option');
       name.setAttribute('aria-selected', String(i === state.activeLayer));
-      name.setAttribute('aria-label', 'Camada ' + l.name + (isVectorLayer(l) ? ', vetorial, ' + l.vector.strokes.length + ' traço(s)' : '') + (isAdjustmentLayer(l) ? ', ajuste ' + ADJUSTMENT_TYPES[l.adjustment.type].label : '') + (l.isGroup ? (l.panelPoly ? ', quadro de quadrinhos' : ', pasta') : '') + (isBalloonLayer(l) ? ', balão editável' + (l._balloonOverflow ? ', texto não cabe' : '') : '') + (isToneLayer(l) ? ', retícula procedural' : '') + (l.visible ? ', visível' : ', oculta') + ', opacidade ' + Math.round(l.opacity * 100) + '%' + (l.mask ? ', com máscara' + (l.mask.enabled === false ? ' desativada' : '') + (i === state.activeLayer && editingMask(l) ? ', editando a máscara' : '') : '') + (l.clipToBelow ? ', recortada pela camada de baixo' : ''));
+      name.setAttribute('aria-label', 'Camada ' + l.name + (isVectorLayer(l) ? ', vetorial, ' + l.vector.strokes.length + ' traço(s)' : '') + (isAdjustmentLayer(l) ? ', ajuste ' + ADJUSTMENT_TYPES[l.adjustment.type].label : '') + (isSmartFilterLayer(l) ? ', filtro inteligente ' + FILTER_TYPES[l.smartFilter.type].label : '') + (l.isGroup ? (l.panelPoly ? ', quadro de quadrinhos' : ', pasta') : '') + (isBalloonLayer(l) ? ', balão editável' + (l._balloonOverflow ? ', texto não cabe' : '') : '') + (isToneLayer(l) ? ', retícula procedural' : '') + (l.visible ? ', visível' : ', oculta') + ', opacidade ' + Math.round(l.opacity * 100) + '%' + (l.mask ? ', com máscara' + (l.mask.enabled === false ? ' desativada' : '') + (i === state.activeLayer && editingMask(l) ? ', editando a máscara' : '') : '') + (l.clipToBelow ? ', recortada pela camada de baixo' : '') + (hasLayerStyle(l) ? ', com estilo fx' + (layerStyleActive(l.layerStyle) ? ' ligado' : ' desligado') : '') + (layerNeedsPixelComposite(l) ? ', mesclagem ' + (BLEND_MODE_LABELS[normalizeBlendMode(l.blend)] || l.blend) + (blendIfActive(l.blendIf) ? ' com blend-if' : '') : '') + (layerFillOpacity(l) < 1 ? ', preenchimento ' + Math.round(layerFillOpacity(l) * 100) + '%' : '') + (l.isGroup ? ', grupo ' + (groupIsIsolated(l) ? 'isolado' : 'pass-through') : ''));
       name.tabIndex = i === state.activeLayer ? 0 : -1;
       name.onkeydown = e => {
         if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
@@ -10660,13 +13027,14 @@
           e.preventDefault(); row.onclick();
         }
       };
-      name.textContent = (l.clipToBelow ? '↳ ' : '') + (l.isRef ? '📌 ' : '') + (l.isGroup ? (l.panelPoly ? '▭ ' : '📁 ') : '') + (isVectorLayer(l) ? '✒ ' : '') + (isBalloonLayer(l) ? '💬 ' : '') + (isToneLayer(l) ? '▒ ' : '') + (isAdjustmentLayer(l) ? '◐ ' : '') + (isLinkedLayer(l) ? '🧩 ' : '') + (l.textData ? (l.textData.kind === 'wordart' ? '💥 ' : '🅣 ') : '') + l.name;
+      name.textContent = (l.clipToBelow ? '↳ ' : '') + (l.isRef ? '📌 ' : '') + (l.isGroup ? (l.panelPoly ? '▭ ' : '📁 ') : '') + (isVectorLayer(l) ? '✒ ' : '') + (isBalloonLayer(l) ? '💬 ' : '') + (isToneLayer(l) ? '▒ ' : '') + (isAdjustmentLayer(l) ? '◐ ' : '') + (isSmartFilterLayer(l) ? '🪄 ' : '') + (isLinkedLayer(l) ? '🧩 ' : '') + (l.textData ? (l.textData.kind === 'wordart' ? '💥 ' : '🅣 ') : '') + l.name;
       if (isLinkedLayer(l)) name.title = 'Camada vinculada (objeto inteligente) a ' + linkSourceLabel(l.linkSource) + (l._linkStatus === 'broken' ? ' — ⛓‍💥 FONTE QUEBRADA: ' + (l._linkError || '') + ' (raster de reserva preservado)' : l._linkStatus === 'changed' ? ' — ⚠ fonte mudou, esperando Atualizar' : '') + ' — duplo clique abre o painel; máscara/recorte valem, pintar exige desvincular';
       else if (isBalloonLayer(l)) name.title = 'Balão editável (forma, rabinho e texto) — duplo clique edita; arraste corpo/rabinho/canto no palco' + (l._balloonOverflow ? ' — ⚠ texto não cabe (nada cortado, transborda)' : '');
       else if (isToneLayer(l)) name.title = 'Retícula (screentone procedural ou padrão seu) — duplo clique edita padrão/escala/ângulo/opacidade; seleção/máscara/recorte/quadro limitam onde aparece';
       else if (l.isGroup && l.panelPoly) name.title = 'Quadro de quadrinhos (pasta com máscara poligonal) — duplo clique edita os vértices; filhas ficam recortadas pelo polígono';
       else if (isVectorLayer(l)) name.title = 'Camada vetorial (' + l.vector.strokes.length + ' traço(s) editáveis) — duplo clique para editar os pontos; pincel/lápis desenham, borracha apaga trecho';
       else if (isAdjustmentLayer(l)) name.title = 'Camada de ajuste (' + ADJUSTMENT_TYPES[l.adjustment.type].label + ') — duplo clique para editar os parâmetros';
+      else if (isSmartFilterLayer(l)) name.title = 'Filtro inteligente (' + FILTER_TYPES[l.smartFilter.type].label + ') — duplo clique para reeditar os parâmetros; afeta o composto abaixo sem queimar pixel';
       else if (l.textData) name.title = 'Camada de texto editável — duplo clique para editar o texto';
       else if (l.psdText && l.psdText.text) name.title = 'Texto PSD guardado (raster preservado): ' + String(l.psdText.text).slice(0, 120);
       if (l.isRef) row.style.borderStyle = 'dashed';
@@ -10678,6 +13046,7 @@
         if (l.panelPoly) { window.edEditPanel(i); return; }
         if (isVectorLayer(l)) { window.edEditVectorPoints(i); return; }
         if (isAdjustmentLayer(l)) { state.activeLayer = i; window.edEditAdjustment(i); return; }
+        if (isSmartFilterLayer(l)) { state.activeLayer = i; window.edEditSmartFilter(i); return; }
         if (l.textData) { state.activeLayer = i; window.edEditTextLayer(); return; }
         const nn = prompt('Nome da camada:', l.name);
         if (nn && nn.trim()) { l.name = nn.trim(); renderLayersList(); }
@@ -10736,6 +13105,24 @@
       }
       else if (l.linked) { const lk = document.createElement('span'); lk.className = 'ed-layer-flag'; lk.textContent = '🔗'; lk.title = 'Vinculada ao quadrinho (acompanha o quadro)'; row.append(lk, opBadge); }
       else row.append(opBadge);
+      if (hasLayerStyle(l)) {
+        const fxBtn = document.createElement('button');
+        fxBtn.type = 'button';
+        fxBtn.className = 'ed-layer-btn ed-layer-fx' +
+          (layerStyleActive(l.layerStyle) ? ' on' : '');
+        fxBtn.textContent = 'fx';
+        fxBtn.title = 'Estilo da camada (' +
+          (layerStyleActive(l.layerStyle) ? 'ligado' : 'desligado') +
+          ') — clique para reeditar';
+        fxBtn.setAttribute('aria-label',
+          'Editar estilo fx da camada ' + l.name);
+        fxBtn.dataset.a11yFocusKey = 'layer-fx-' + (l.id || i);
+        fxBtn.onclick = e => {
+          e.stopPropagation();
+          window.edOpenLayerStyle(i);
+        };
+        row.insertBefore(fxBtn, opBadge);
+      }
       list.appendChild(row);
       if (l.panelPoly) {
         const sub = document.createElement('div');
@@ -10782,7 +13169,12 @@
       const pct = Math.round(cur.opacity * 100);
       $('ed-op').value = pct;
       $('ed-op-lbl').textContent = pct + '%';
-      if ($('ed-blend')) $('ed-blend').value = cur.blend || 'source-over';
+      if ($('ed-fill')) {
+        const fillPct = Math.round(layerFillOpacity(cur) * 100);
+        $('ed-fill').value = fillPct;
+        if ($('ed-fill-lbl')) $('ed-fill-lbl').textContent = fillPct + '%';
+      }
+      if ($('ed-blend')) $('ed-blend').value = normalizeBlendMode(cur.blend);
     }
   }
 
@@ -10807,6 +13199,22 @@
       mk('◐ Ajuste', 'Editar os parâmetros deste ajuste (não destrutivo)', () => window.edEditAdjustment(i));
     }
     mk('◐+ Ajuste', 'Nova camada de ajuste acima desta (curvas, níveis, matiz/saturação, balanço de cor, preto e branco, mapa de gradiente, inverter, posterizar)', () => window.edOpenAdjustmentPicker(i));
+    if (isSmartFilterLayer(l)) {
+      mk('🪄 Filtro', 'Reeditar os parâmetros deste filtro inteligente (não destrutivo)', () => window.edEditSmartFilter(i));
+    }
+    mk('🪄+ Filtro', 'Galeria de filtros e efeitos: aplicar na camada/seleção ou como filtro inteligente reeditável acima desta (gaussiano, movimento, radial, nitidez, ruído, pixelizar, lens flare, aquarela, óleo, posterizar, meio-tom)', () => window.edOpenFilterGallery(i));
+    mk('◑ Mesclagem', 'Mesclagem avançada: modo completo, preenchimento (fill) separado da opacidade, blend-if por luminância e grupo pass-through/isolado — prévia ao vivo, um Ctrl+Z',
+      () => window.edOpenBlendOptions(i),
+      layerNeedsPixelComposite(l) || layerFillOpacity(l) < 1 ||
+        (l.isGroup && groupIsIsolated(l)));
+    if (layerCanStyle(l)) {
+      mk('fx Estilo', 'Estilo da camada editável: contorno, sombra projetada, brilho interno/externo, relevo e sobreposição de cor/gradiente/padrão — prévia ao vivo, liga/desliga por efeito, um Ctrl+Z por edição',
+        () => window.edOpenLayerStyle(i),
+        layerStyleActive(l.layerStyle));
+    }
+    if (filterApplyTarget(l)) {
+      mk('🫠 Liquify', 'Liquify e deformação: empurrar/inchar/murchar/girar com pincel, congelar área e malha de pontos, com prévia ao vivo — aplicar em resolução cheia, um Ctrl+Z', () => window.edOpenLiquify(i));
+    }
     if (isVectorLayer(l)) {
       mk('✒ Pontos', 'Editar os pontos dos traços vetoriais (mover nó, largura, apagar trecho/traço)', () => window.edEditVectorPoints(i), state.tool === 'vector');
     }
@@ -10860,7 +13268,7 @@
           () => window.edEditMask(i, !editingMask(l)), editingMask(l));
       }
       const below = state.layers[i - 1];
-      const canClip = !!below && !below.isGroup && !below.isGuide3D && below.kind !== 'bleed-marks' && !isAdjustmentLayer(below);
+      const canClip = !!below && !below.isGroup && !below.isGuide3D && below.kind !== 'bleed-marks' && !isAdjustmentLayer(below) && !isSmartFilterLayer(below);
       mk('↳ Recorte', l.clipToBelow ? 'Recortada pela camada de baixo (clipping) — clique para soltar (Ctrl+Alt+G)' : 'Recortar pela camada de baixo (clipping mask, Ctrl+Alt+G): só aparece onde a de baixo é opaca',
         () => window.edToggleClipToBelow(i), !!l.clipToBelow).disabled = !l.clipToBelow && !canClip;
     }
@@ -10885,6 +13293,7 @@
     if (isVectorLayer(l)) return 'vector';
     if (isLinkedLayer(l)) return 'linked';
     if (isAdjustmentLayer(l)) return 'adjustment';
+    if (isSmartFilterLayer(l)) return 'smartfilter';
     if (l.textData) return 'text';
     if (l.isRef) return 'ref';
     return 'raster';
@@ -10930,7 +13339,24 @@
     if (props.opacity != null && Number.isFinite(Number(props.opacity))) {
       set('opacity', Math.max(0, Math.min(1, Number(props.opacity))));
     }
-    if (typeof props.blend === 'string' && props.blend) set('blend', props.blend);
+    if (typeof props.blend === 'string' && props.blend) {
+      set('blend', normalizeBlendMode(props.blend));
+      if (l.isGroup && l.blend !== 'source-over') {
+        set('groupMode', 'isolated');
+      }
+    }
+    if (props.fillOpacity != null &&
+        Number.isFinite(Number(props.fillOpacity))) {
+      const fill = normalizeFillOpacity(props.fillOpacity);
+      if (fill < 1) set('fillOpacity', fill);
+      else if (l.fillOpacity != null) {
+        delete l.fillOpacity;
+        changed = true;
+      }
+    }
+    if (typeof props.groupMode === 'string' && l.isGroup) {
+      set('groupMode', normalizeGroupMode(props.groupMode));
+    }
     if (typeof props.linked === 'boolean' && !l.isGroup) set('linked', props.linked);
     if (typeof props.isRef === 'boolean' && l.kind !== 'bleed-marks') set('isRef', props.isRef);
     if (typeof props.exportable === 'boolean' && l.isGuide3D) set('exportable', props.exportable);
@@ -10969,6 +13395,9 @@
     }
     if (c.kind === 'adjustment') {
       items.push(item('edit-adjustment', '◐', 'Editar ajuste…'));
+    }
+    if (c.kind === 'smartfilter') {
+      items.push(item('edit-smartfilter', '🪄', 'Reeditar filtro inteligente…'));
     }
     if (c.kind === 'balloon') {
       items.push(item('balloon-edit', '💬', 'Editar balão (texto/forma)…'));
@@ -11013,6 +13442,19 @@
     items.push({ sep: true }, ...order, { sep: true });
     items.push(item('duplicate', '⧉', c.kind === 'group' ? 'Duplicar pasta (com filhas)' : 'Duplicar camada'));
     items.push(item('adjust-add', '◐', 'Nova camada de ajuste acima…'));
+    items.push(item('filter-gallery', '🪄', 'Filtros e efeitos (galeria)…'));
+    items.push(item('liquify', '🫠', 'Liquify e deformação…',
+      !c.canLiquify, c.canLiquify ? '' :
+        'Camada editável/vinculada não deforma direto; rasterize uma cópia ou deforme a máscara.'));
+    items.push(item('blend-options', '◑',
+      'Mesclagem avançada (fill/blend-if/grupo)…'));
+    items.push(item('layer-style', 'fx', 'Estilo da camada…',
+      !c.canStyle, c.canStyle ? '' :
+        'Ajuste/filtro inteligente/pasta/Guia 3D não têm alfa próprio para estilo.'));
+    if (c.hasStyle) {
+      items.push(item('layer-style-toggle', 'fx',
+        c.styleEnabled ? 'Desligar estilo da camada' : 'Ligar estilo da camada'));
+    }
     items.push(item('vector-add', '✒', 'Nova camada vetorial acima'));
     items.push(item('panel-add', '▭', 'Novo quadro de quadrinhos acima'));
     items.push(item('balloon-add', '💬', 'Novo balão de fala acima'));
@@ -11069,9 +13511,10 @@
     else if (below.isGroup) { canMergeDown = false; mergeDownHint = 'Abaixo é uma pasta.'; }
     else if (l.textData || below.textData) { canMergeDown = false; mergeDownHint = 'Texto editável: converta em imagem antes de mesclar.'; }
     else if (isComicLayer(l) || isComicLayer(below)) { /* mescla rasterizando com aviso, como vetor */ }
-    else if (isAdjustmentLayer(l) || isAdjustmentLayer(below)) {
+    else if (isAdjustmentLayer(l) || isAdjustmentLayer(below) ||
+             isSmartFilterLayer(l) || isSmartFilterLayer(below)) {
       canMergeDown = false;
-      mergeDownHint = 'Ajuste não mescla para baixo; use Mesclar visíveis.';
+      mergeDownHint = 'Ajuste/filtro inteligente não mescla para baixo; use Mesclar visíveis.';
     }
     else if (l.isRef || below.isRef || l.isGuide3D || below.isGuide3D || below.kind === 'bleed-marks') {
       canMergeDown = false; mergeDownHint = 'Referência/guia não mescla.';
@@ -11089,13 +13532,16 @@
       viewingMask: state.maskViewLayerId === l.id,
       hasSelection: hasSelection(),
       clipToBelow: !!l.clipToBelow,
-      canClip: !!below && !below.isGroup && !below.isGuide3D && below.kind !== 'bleed-marks' && !isAdjustmentLayer(below),
+      canClip: !!below && !below.isGroup && !below.isGuide3D && below.kind !== 'bleed-marks' && !isAdjustmentLayer(below) && !isSmartFilterLayer(below),
       clipHint: !below ? 'Não há camada abaixo.'
-        : isAdjustmentLayer(below) ? 'Abaixo é um ajuste (sem alfa para recortar).'
+        : (isAdjustmentLayer(below) || isSmartFilterLayer(below)) ? 'Abaixo é ajuste/filtro inteligente (sem alfa próprio para recortar).'
         : 'Abaixo não é uma camada de desenho.',
       visibleCount: state.layers.filter(x => !x.isGroup && resolveLayerProps(x).visible && !resolveLayerProps(x).isRef).length,
       linkedCount: state.layers.filter(x => !x.isGroup && x.linked).length,
       childCount: l.isGroup ? state.layers.filter(x => x.groupId === l.id).length : 0,
+      canLiquify: !!filterApplyTarget(l),
+      canStyle: layerCanStyle(l), hasStyle: hasLayerStyle(l),
+      styleEnabled: !!(l.layerStyle && l.layerStyle.enabled !== false),
       hasPanel: !!panelOwnerLayer(l),
     };
   }
@@ -11115,8 +13561,8 @@
   function cloneLayerDeep(src, newName) {
     const copy = createLayer(newName || src.name, state.w, state.h);
     copy.visible = src.visible; copy.opacity = src.opacity;
-    copy.blend = src.blend || 'source-over';
     if (src.isGroup) copy.isGroup = true;
+    copyBlendProps(src, copy);
     if (src.groupId) copy.groupId = src.groupId;
     if (src.collapsed) copy.collapsed = true;
     if (src.linked) copy.linked = true;
@@ -11134,6 +13580,8 @@
     if (src.btmask) copy.btmask = JSON.parse(JSON.stringify(src.btmask));
     if (src.kind) copy.kind = src.kind;
     if (src.adjustment) copy.adjustment = JSON.parse(JSON.stringify(src.adjustment));
+    if (isSmartFilterLayer(src)) { copy.kind = 'smartfilter'; copy.smartFilter = JSON.parse(JSON.stringify(src.smartFilter)); }
+    if (hasLayerStyle(src)) copy.layerStyle = normalizeLayerStyle(src.layerStyle);
     if (isVectorLayer(src)) {
       copy.kind = 'vector';
       copy.vector = JSON.parse(JSON.stringify(src.vector));
@@ -12989,6 +15437,10 @@
       if (window.setStatus) setStatus('🧩 Aplicar a máscara queimaria o alfa e a próxima atualização da fonte o traria de volta — descarte a máscara, ou desvincule (vira raster) e aplique depois.');
       return;
     }
+    if (isSmartFilterLayer(l) || isAdjustmentLayer(l)) {
+      if (window.setStatus) setStatus('🪄◐ Aplicar a máscara queimaria o alfa no raster de reserva e o efeito continuaria por cima — descarte a máscara, ou mescle as visíveis para queimar o efeito com a máscara.');
+      return;
+    }
     if (!confirm('Aplicar a máscara de "' + l.name + '"? Ela é queimada na transparência da camada e deixa de ser editável (Ctrl+Z desfaz).')) return;
     pushUndo();
     const baked = maskedCanvas(l);
@@ -13022,7 +15474,7 @@
     if (!layerCanMask(l)) return;
     const below = state.layers[i - 1];
     if (!l.clipToBelow && (!below || below.isGroup || below.isGuide3D || below.kind === 'bleed-marks' || isAdjustmentLayer(below))) {
-      if (window.setStatus) setStatus('↳ Clipping precisa de uma camada de desenho logo abaixo (ajuste não tem alfa para recortar).');
+      if (window.setStatus) setStatus('↳ Clipping precisa de uma camada de desenho logo abaixo (ajuste/filtro inteligente não têm alfa próprio para recortar).');
       return;
     }
     pushUndo();
@@ -13560,7 +16012,7 @@
     // Avançado: camada (opacidade/blend/recorte/visível).
     const below = state.layers[i - 1];
     const canClip = !!below && !below.isGroup && !below.isGuide3D &&
-      below.kind !== 'bleed-marks' && !isAdjustmentLayer(below);
+      below.kind !== 'bleed-marks' && !isAdjustmentLayer(below) && !isSmartFilterLayer(below);
     advBody.append(
       sliderRow('Opacidade do ajuste', 0, 100, 1,
         () => Math.round(l.opacity * 100), v => { l.opacity = v / 100; }),
@@ -13657,6 +16109,2101 @@
   function _closeLayerCtxEsc(ev) {
     if (ev.key === 'Escape') { ev.preventDefault(); closeLayerContextMenu(true); }
   }
+  // ---- UI de filtros e efeitos (Fase 5.1) ----
+  // Galeria sob demanda (ações da camada, menu de contexto, botão no
+  // modal Filtros & Cores existente — sem toolbar/ribbon nova e
+  // sanduíches intactos): prévia reduzida por filtro (cache com teto,
+  // gerada só ao abrir), parâmetros do filtro escolhido, aplicar na
+  // camada/seleção ou criar filtro inteligente reeditável acima
+  // (inclusive sobre vinculada/ajuste). Imagem grande roda em
+  // faixas com progresso e Cancelar — cancelar não grava nada e o
+  // aplicar inteiro é um Ctrl+Z. Reeditar (duplo clique na camada
+  // 🪄) mostra prévia ao vivo no palco, reduzida ao arrastar.
+  const FILTER_THUMB_CACHE_MAX = 32;
+  const _filterThumbCache = new Map();
+  function filterThumbCachePut(key, canvas) {
+    if (_filterThumbCache.has(key)) _filterThumbCache.delete(key);
+    _filterThumbCache.set(key, canvas);
+    while (_filterThumbCache.size > FILTER_THUMB_CACHE_MAX) {
+      _filterThumbCache.delete(_filterThumbCache.keys().next().value);
+    }
+  }
+  function filterHashKey(text) {
+    let n = 2166136261;
+    for (let i = 0; i < text.length; i++) {
+      n ^= text.charCodeAt(i);
+      n = Math.imul(n, 16777619);
+    }
+    return (n >>> 0).toString(36);
+  }
+  // Camada pode receber filtro destrutivo? Raster comum ou a máscara
+  // de qualquer camada mascarável (filtrar a máscara é legítimo).
+  function filterApplyTarget(l) {
+    if (!l || l.isGroup || l.isGuide3D || l.kind === 'bleed-marks') return null;
+    if (editingMask(l)) return 'mask';
+    if (isVectorLayer(l) || isAdjustmentLayer(l) || isSmartFilterLayer(l) ||
+        isComicLayer(l) || isLinkedLayer(l) || l.textData) return null;
+    return 'layer';
+  }
+  // Base de recorte se um filtro inteligente fosse criado acima de
+  // idx com clipToBelow (mesma sequência do clipBasePlan).
+  function smartClipBaseIdx(idx) {
+    const plan = clipBasePlan(
+      [...state.layers.slice(0, idx + 1), { clipToBelow: true }]);
+    return plan[plan.length - 1];
+  }
+  function smartInputIncluded(idx, clip, forEdit) {
+    // idx = camada acima da qual o filtro nasce (criar) ou o próprio
+    // filtro (reeditar). Entrada: composto abaixo dele, ou só o
+    // trecho da base quando recortado.
+    const upto = forEdit ? idx : idx + 1;
+    let baseIdx = -1;
+    if (clip) {
+      baseIdx = forEdit ? clipBasePlan(state.layers)[idx]
+        : smartClipBaseIdx(idx);
+    }
+    const included = state.layers.map((x, j) => {
+      if (j >= upto || x.isGroup) return false;
+      const rp = resolveLayerProps(x);
+      if (!rp.visible || rp.isRef) return false;
+      if (x.isGuide3D && !x.exportable) return false;
+      if (baseIdx >= 0 && j < baseIdx) return false;
+      return true;
+    });
+    return { included, upto, baseIdx };
+  }
+  function smartInputCanvas(idx, clip, forEdit, scale) {
+    const { included, upto } = smartInputIncluded(idx, clip, forEdit);
+    return composeLayersToCanvas(state.layers, state.w, state.h, {
+      scale: scale || 1, included, upto, useCache: scale === 1,
+      tag: 'smart-input',
+    });
+  }
+  // Cria o filtro inteligente acima de idx (um undo; opts.fallback =
+  // canvas já filtrado em resolução cheia, quando o diálogo já rodou
+  // o job com progresso/cancelar).
+  function addSmartFilterLayer(norm, idx, opts) {
+    const o = opts || {};
+    const at = idx != null ? idx : state.activeLayer;
+    pushUndo();
+    const count = state.layers.filter(l =>
+      isSmartFilterLayer(l) && l.smartFilter.type === norm.type).length + 1;
+    const l = createLayer(
+      FILTER_TYPES[norm.type].label + ' ' + count, state.w, state.h);
+    l.kind = 'smartfilter';
+    l.smartFilter = normalizeSmartFilter(norm);
+    if (o.opacity != null) l.opacity = clampNum(o.opacity, 0, 1, 1);
+    if (o.blend) l.blend = o.blend;
+    if (o.clipToBelow) l.clipToBelow = true;
+    if (o.maskFromSelection && hasSelection()) {
+      const mc = makeMaskCanvas(state.w, state.h, '#000000');
+      mc.getContext('2d').drawImage(selectionAlphaCanvas(), 0, 0);
+      attachMask(l, mc, true);
+    }
+    if (o.fallback) l.ctx.drawImage(o.fallback, 0, 0);
+    state.layers.splice(Math.min(at + 1, state.layers.length), 0, l);
+    state.activeLayer = state.layers.indexOf(l);
+    state.editTarget = 'layer';
+    state.maskViewLayerId = null;
+    state._thumbDirty = true;
+    if (!o.fallback) refreshSmartFilterFallbacks(state.layers, state.w, state.h);
+    renderLayersList();
+    renderAll();
+    return l;
+  }
+  // Aplicação síncrona (ações/macros 4.2 e lote): mesmo núcleo da
+  // galeria, sem diálogo. Devolve nota ou lança Error com o motivo
+  // (o executor da ação para e relata, sem gravar metade).
+  window.edApplyFilterEffect = function (filter, opts) {
+    const o = opts || {};
+    const norm = normalizeSmartFilter(filter);
+    if (!norm) throw new Error('Filtro inválido.');
+    const idx = o.idx != null ? o.idx : state.activeLayer;
+    const target = state.layers[idx];
+    if (!target || target.isGroup || target.isGuide3D) {
+      throw new Error('Selecione uma camada de desenho para o filtro.');
+    }
+    if (o.mode === 'apply') {
+      const kind = filterApplyTarget(target);
+      if (!kind) {
+        throw new Error('"' + target.name + '" não leva filtro destrutivo ' +
+          '(vetorial/ajuste/filtro inteligente/balão/retícula/vinculada/texto) — ' +
+          'use o modo filtro inteligente acima dela.');
+      }
+      if (target.visible === false) throw new Error('Camada ativa oculta.');
+      const ctx = kind === 'mask' ? target.mask.ctx : target.ctx;
+      const img = ctx.getImageData(0, 0, state.w, state.h);
+      const sel = hasSelection() ? selectionAlphaPlane() : null;
+      const result = applyFilterRgba(img.data, state.w, state.h, norm, {
+        opacity: o.opacity != null ? o.opacity : 1,
+        blend: o.blend || 'source-over',
+        selectionAlpha: sel,
+        maskRgba: (kind === 'layer' && target.mask &&
+          target.mask.enabled !== false && o.limitByMask)
+          ? scaledMaskRgba(target, state.w, state.h) : null,
+      });
+      if (!result) throw new Error('Filtro cancelado.');
+      pushUndo();
+      detachCowLayer(target);
+      const out = ctx.createImageData(state.w, state.h);
+      out.data.set(result);
+      ctx.putImageData(out, 0, 0);
+      if (kind === 'mask') touchMask(target);
+      touchLayerPixels(target);
+      state._thumbDirty = true;
+      renderLayersList();
+      renderAll();
+      if (!o.fromAction) {
+        actRecord('filter_effect', {
+          type: norm.type, mode: 'apply', params: norm.params,
+          opacity: Math.round((o.opacity != null ? o.opacity : 1) * 100),
+          blend: o.blend || 'source-over',
+          maskFromSelection: false, clipToBelow: false });
+      }
+      return sel ? 'só na seleção' : '';
+    }
+    const masked = !!o.maskFromSelection && hasSelection();
+    const clip = !!o.clipToBelow && smartClipBaseIdx(idx) >= 0 &&
+      !isAdjustmentLayer(state.layers[smartClipBaseIdx(idx)]) &&
+      !isSmartFilterLayer(state.layers[smartClipBaseIdx(idx)]);
+    const l = addSmartFilterLayer(norm, idx, {
+      opacity: o.opacity, blend: o.blend,
+      maskFromSelection: masked, clipToBelow: clip,
+    });
+    if (!o.fromAction) {
+      actRecord('filter_effect', {
+        type: norm.type, mode: 'smart', params: norm.params,
+        opacity: Math.round(l.opacity * 100),
+        blend: l.blend || 'source-over',
+        maskFromSelection: masked, clipToBelow: clip });
+    }
+    return o.maskFromSelection && !masked
+      ? 'sem seleção aqui: filtro criado sem máscara' : '';
+  };
+  window.edOpenFilterGallery = function (idx) {
+    const at = idx != null ? idx : state.activeLayer;
+    const l = state.layers[at];
+    if (!l || l.isGroup || l.kind === 'bleed-marks') {
+      if (window.setStatus) setStatus('🪄 Selecione uma camada para aplicar filtro ou criar um filtro inteligente acima dela.');
+      return;
+    }
+    if (isSmartFilterLayer(l)) { window.edEditSmartFilter(at); return; }
+    openFilterDialog({ mode: filterApplyTarget(l) ? 'apply' : 'smart', idx: at });
+  };
+  window.edEditSmartFilter = function (idx) {
+    const i = idx != null ? idx : state.activeLayer;
+    const l = state.layers[i];
+    if (!isSmartFilterLayer(l)) return;
+    state.activeLayer = i;
+    openFilterDialog({ mode: 'edit', idx: i });
+  };
+  function openFilterDialog(cfg) {
+    closeLayerContextMenu(false);
+    const old = $('ed-filter-modal');
+    if (old) old.remove();
+    const idx = cfg.idx;
+    const layer = state.layers[idx];
+    const editing = cfg.mode === 'edit';
+    let mode = cfg.mode;
+    let type = editing ? layer.smartFilter.type : 'gaussian';
+    let params = editing
+      ? { ...layer.smartFilter.params } : filterDefaults(type);
+    let opacity = editing ? layer.opacity : 1;
+    let blend = editing ? (layer.blend || 'source-over') : 'source-over';
+    let visible = editing ? !!layer.visible : true;
+    let clip = editing ? !!layer.clipToBelow : false;
+    let maskFromSelection = false;
+    let onlySelection = hasSelection();
+    let limitByMask = !!(layer.mask && layer.mask.enabled !== false &&
+      !editingMask(layer));
+    const snapshot = editing ? {
+      smartFilter: JSON.parse(JSON.stringify(layer.smartFilter)),
+      opacity: layer.opacity, blend: layer.blend || 'source-over',
+      clipToBelow: !!layer.clipToBelow, visible: !!layer.visible,
+    } : null;
+    let pushed = false;
+    let running = null; // {cancelled} do job em andamento
+    const ensureUndo = () => { if (!pushed) { pushUndo(); pushed = true; } };
+    const canApply = !!filterApplyTarget(layer);
+    const clipBase = editing ? clipBasePlan(state.layers)[idx]
+      : smartClipBaseIdx(idx);
+    const canClip = clipBase >= 0 &&
+      !isAdjustmentLayer(state.layers[clipBase]) &&
+      !isSmartFilterLayer(state.layers[clipBase]);
+
+    const ov = document.createElement('div');
+    ov.id = 'ed-filter-modal';
+    ov.className = 'overlay';
+    ov.style.display = 'flex';
+    const box = document.createElement('div');
+    box.className = 'modal-box ed-filter-box';
+    box.setAttribute('role', 'dialog');
+    box.setAttribute('aria-modal', 'true');
+    box.setAttribute('aria-label', editing
+      ? 'Reeditar filtro inteligente ' + layer.name
+      : 'Galeria de filtros e efeitos');
+    const title = document.createElement('h3');
+    title.style.margin = '0';
+    title.textContent = editing
+      ? '🪄 ' + FILTER_TYPES[type].label + ' — ' + layer.name
+      : '🪄 Filtros e efeitos';
+    const hint = document.createElement('p');
+    hint.className = 'ed-adj-hint';
+    hint.textContent = editing
+      ? 'Prévia ao vivo no palco (reduzida ao arrastar) e aqui. ' +
+        'Nada é queimado: o filtro continua reeditável sobre o composto abaixo.'
+      : 'Escolha um filtro, ajuste os parâmetros e veja a prévia. ' +
+        'Aplicar queima na camada/seleção (um Ctrl+Z); filtro ' +
+        'inteligente fica reeditável acima — inclusive sobre ' +
+        'vinculada 🧩 e ajuste ◐.';
+    const grid = document.createElement('div');
+    grid.className = 'ed-filter-grid';
+    grid.setAttribute('role', 'listbox');
+    grid.setAttribute('aria-label', 'Filtros');
+    const preview = document.createElement('canvas');
+    preview.className = 'ed-filter-preview';
+    preview.setAttribute('role', 'img');
+    preview.setAttribute('aria-label', 'Prévia reduzida do filtro');
+    const controls = document.createElement('div');
+    controls.className = 'ed-adj-controls';
+    const optionsBox = document.createElement('div');
+    optionsBox.className = 'ed-adj-controls';
+    const advanced = document.createElement('details');
+    advanced.className = 'ed-adj-advanced';
+    const advSummary = document.createElement('summary');
+    advSummary.textContent = 'Avançado (força, mesclagem)';
+    const advBody = document.createElement('div');
+    advanced.append(advSummary, advBody);
+    const progressWrap = document.createElement('div');
+    progressWrap.className = 'ed-filter-progress';
+    progressWrap.style.display = 'none';
+    const progressBar = document.createElement('div');
+    progressBar.className = 'ed-filter-progress-bar';
+    const progressFill = document.createElement('div');
+    progressFill.className = 'ed-filter-progress-fill';
+    progressBar.appendChild(progressFill);
+    const progressLabel = document.createElement('span');
+    progressLabel.setAttribute('role', 'status');
+    progressWrap.append(progressBar, progressLabel);
+    const footer = document.createElement('div');
+    footer.className = 'ed-adj-footer';
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'mini-btn';
+    cancelBtn.textContent = 'Cancelar';
+    const applyBtn = document.createElement('button');
+    applyBtn.type = 'button';
+    applyBtn.className = 'mini-btn key-save';
+    footer.append(cancelBtn, applyBtn);
+    box.append(title, hint, grid, preview, controls, optionsBox,
+               advanced, progressWrap, footer);
+    ov.appendChild(box);
+    document.body.appendChild(ov);
+
+    // Fonte da prévia (reduzida, lazy: só ao abrir a galeria).
+    const previewScale = filterPreviewScale(state.w, state.h);
+    const pw = Math.max(1, Math.round(state.w * previewScale));
+    const ph = Math.max(1, Math.round(state.h * previewScale));
+    preview.width = pw;
+    preview.height = ph;
+    let previewSource = null;
+    let previewSourceKey = '';
+    const buildPreviewSource = () => {
+      const key = [mode, clip ? 'clip' : '', idx,
+        layer.id, layer._pixVer || 0,
+        layer.mask ? layer.mask.ver : 0, state._selVer || 0].join(':');
+      if (previewSource && key === previewSourceKey) return previewSource;
+      let srcCanvas;
+      if (mode === 'apply') {
+        srcCanvas = makeMaskCanvas(pw, ph);
+        const g = srcCanvas.getContext('2d');
+        g.imageSmoothingEnabled = previewScale < 1;
+        const from = editingMask(layer) ? layer.mask.canvas : layer.canvas;
+        g.drawImage(from, 0, 0, pw, ph);
+      } else {
+        srcCanvas = smartInputCanvas(idx, clip, editing, previewScale);
+      }
+      previewSource = srcCanvas;
+      previewSourceKey = key;
+      return srcCanvas;
+    };
+    const scaledPlane = canvas => {
+      if (!canvas) return null;
+      const tmp = makeMaskCanvas(pw, ph);
+      tmp.getContext('2d').drawImage(canvas, 0, 0, pw, ph);
+      const data = tmp.getContext('2d', { willReadFrequently: true })
+        .getImageData(0, 0, pw, ph).data;
+      const plane = new Uint8Array(pw * ph);
+      for (let i = 0, px = 0; i + 3 < data.length; i += 4, px++) {
+        plane[px] = data[i + 3];
+      }
+      return plane;
+    };
+    const renderPreview = () => {
+      try {
+        const srcCanvas = buildPreviewSource();
+        const img = srcCanvas.getContext('2d', { willReadFrequently: true })
+          .getImageData(0, 0, pw, ph);
+        const norm = normalizeSmartFilter({ type, params });
+        let maskRgba = null;
+        let clipAlpha = null;
+        let selectionAlpha = null;
+        if (mode === 'apply') {
+          if (onlySelection && hasSelection()) {
+            selectionAlpha = scaledPlane(selectionAlphaCanvas());
+          }
+          if (limitByMask && layer.mask && !editingMask(layer)) {
+            const tmp = makeMaskCanvas(pw, ph, '#ffffff');
+            tmp.getContext('2d').drawImage(layer.mask.canvas, 0, 0, pw, ph);
+            maskRgba = tmp.getContext('2d', { willReadFrequently: true })
+              .getImageData(0, 0, pw, ph).data;
+          }
+        } else if (editing) {
+          if (layer.mask && layer.mask.enabled !== false) {
+            const tmp = makeMaskCanvas(pw, ph, '#ffffff');
+            tmp.getContext('2d').drawImage(layer.mask.canvas, 0, 0, pw, ph);
+            maskRgba = tmp.getContext('2d', { willReadFrequently: true })
+              .getImageData(0, 0, pw, ph).data;
+          }
+          if (clip && clipBase >= 0) {
+            clipAlpha = clipAlphaOf(state.layers[clipBase],
+              resolveLayerProps(state.layers[clipBase]).opacity, null,
+              state.w, state.h, pw, ph);
+          }
+        } else if (maskFromSelection && hasSelection()) {
+          selectionAlpha = scaledPlane(selectionAlphaCanvas());
+        }
+        const out = applyFilterRgba(img.data, pw, ph, norm, {
+          scale: previewScale, opacity, blend,
+          maskRgba, clipAlpha, selectionAlpha,
+        });
+        const g = preview.getContext('2d');
+        // Xadrez atrás: transparência da prévia continua visível.
+        g.fillStyle = '#2d3343';
+        g.fillRect(0, 0, pw, ph);
+        if (out) {
+          const tmp = makeMaskCanvas(pw, ph);
+          const tg = tmp.getContext('2d');
+          const timg = tg.createImageData(pw, ph);
+          timg.data.set(out);
+          tg.putImageData(timg, 0, 0);
+          g.drawImage(tmp, 0, 0);
+        }
+      } catch (e) { /* prévia é vista: falhar não quebra o diálogo */ }
+    };
+    const liveEdit = reduced => {
+      if (!editing) { renderPreview(); return; }
+      ensureUndo();
+      layer.smartFilter = normalizeSmartFilter({ type, params });
+      layer.opacity = opacity;
+      layer.blend = blend;
+      layer.visible = visible;
+      layer.clipToBelow = clip;
+      state._adjPreviewReduced = !!reduced;
+      state._thumbDirty = true;
+      renderAll();
+      state._adjPreviewReduced = false;
+      renderPreview();
+    };
+
+    // Cartões da galeria com prévia (cache com teto; fonte reduzida
+    // uma vez, cada filtro no seu cartão).
+    const buildGrid = () => {
+      grid.innerHTML = '';
+      grid.style.display = editing ? 'none' : '';
+      if (editing) return;
+      const srcCanvas = buildPreviewSource();
+      const tw = 112, th = Math.max(48, Math.round(112 * ph / Math.max(1, pw)));
+      const thumbScale = tw / state.w;
+      const srcKey = filterHashKey(
+        adjustmentSegmentKey(state.layers, state.layers.length,
+          state.w, state.h, 'filter-thumb') + ':' + mode + ':' + idx);
+      Object.keys(FILTER_TYPES).forEach(t => {
+        const meta = FILTER_TYPES[t];
+        const card = document.createElement('button');
+        card.type = 'button';
+        card.className = 'ed-filter-card' + (t === type ? ' active' : '');
+        card.setAttribute('role', 'option');
+        card.setAttribute('aria-selected', String(t === type));
+        card.setAttribute('aria-label', meta.label + ' (' + meta.cat + ')');
+        const cacheKey = srcKey + ':' + t;
+        let thumb = _filterThumbCache.get(cacheKey);
+        if (!thumb || thumb.width !== tw || thumb.height !== th) {
+          thumb = makeMaskCanvas(tw, th);
+          try {
+            const tmp = makeMaskCanvas(tw, th);
+            tmp.getContext('2d').drawImage(srcCanvas, 0, 0, tw, th);
+            const img = tmp.getContext('2d', { willReadFrequently: true })
+              .getImageData(0, 0, tw, th);
+            const out = applyFilterRgba(img.data, tw, th,
+              { type: t, params: filterDefaults(t) },
+              { scale: thumbScale });
+            const g = thumb.getContext('2d');
+            g.fillStyle = '#2d3343';
+            g.fillRect(0, 0, tw, th);
+            if (out) {
+              const oc = makeMaskCanvas(tw, th);
+              const og = oc.getContext('2d');
+              const oimg = og.createImageData(tw, th);
+              oimg.data.set(out);
+              og.putImageData(oimg, 0, 0);
+              g.drawImage(oc, 0, 0);
+            }
+          } catch (e) { /* cartão sem prévia ainda escolhe o filtro */ }
+          filterThumbCachePut(cacheKey, thumb);
+        } else {
+          filterThumbCachePut(cacheKey, thumb); // LRU: uso recente fica
+        }
+        const label = document.createElement('span');
+        label.textContent = meta.icon + ' ' + meta.label;
+        card.append(thumb, label);
+        card.onclick = () => {
+          if (running) return;
+          type = t;
+          params = filterDefaults(t);
+          buildGrid();
+          buildControls();
+          renderPreview();
+        };
+        grid.appendChild(card);
+      });
+    };
+
+    const sliderRow = (label, min, max, step, get, set) => {
+      const row = document.createElement('label');
+      row.className = 'ed-adj-row';
+      const name = document.createElement('span');
+      name.textContent = label;
+      const range = document.createElement('input');
+      range.type = 'range';
+      range.min = min; range.max = max; range.step = step;
+      range.value = get();
+      range.setAttribute('aria-label', label);
+      const num = document.createElement('input');
+      num.type = 'number';
+      num.min = min; num.max = max; num.step = step;
+      num.value = get();
+      num.setAttribute('aria-label', label + ' (número)');
+      range.oninput = () => {
+        set(Number(range.value));
+        num.value = range.value;
+        liveEdit(true);
+      };
+      range.onchange = () => liveEdit(false);
+      num.onchange = () => {
+        const v = clampNum(num.value, min, max, get());
+        set(v);
+        range.value = v;
+        num.value = v;
+        liveEdit(false);
+      };
+      row.append(name, range, num);
+      return row;
+    };
+    const checkRow = (label, get, set, disabled) => {
+      const row = document.createElement('label');
+      row.className = 'chk ed-adj-check';
+      const inp = document.createElement('input');
+      inp.type = 'checkbox';
+      inp.checked = !!get();
+      inp.disabled = !!disabled;
+      inp.onchange = () => { set(inp.checked); };
+      row.append(inp, document.createTextNode(label));
+      return row;
+    };
+    function buildControls() {
+      controls.innerHTML = '';
+      FILTER_TYPES[type].params.forEach(spec => {
+        if (spec.type === 'check') {
+          controls.appendChild(checkRow(spec.label,
+            () => params[spec.key],
+            v => { params[spec.key] = v; liveEdit(false); }));
+        } else if (spec.type === 'color') {
+          const row = document.createElement('label');
+          row.className = 'ed-adj-row';
+          const name = document.createElement('span');
+          name.textContent = spec.label;
+          const inp = document.createElement('input');
+          inp.type = 'color';
+          inp.value = params[spec.key];
+          inp.setAttribute('aria-label', spec.label);
+          inp.oninput = () => { params[spec.key] = inp.value; liveEdit(true); };
+          inp.onchange = () => liveEdit(false);
+          row.append(name, inp);
+          controls.appendChild(row);
+        } else if (spec.type === 'select') {
+          const row = document.createElement('label');
+          row.className = 'ed-adj-row';
+          const name = document.createElement('span');
+          name.textContent = spec.label;
+          const sel = document.createElement('select');
+          sel.setAttribute('aria-label', spec.label);
+          spec.options.forEach(([v, t]) => {
+            const op = document.createElement('option');
+            op.value = v; op.textContent = t;
+            sel.appendChild(op);
+          });
+          sel.value = params[spec.key];
+          sel.onchange = () => { params[spec.key] = sel.value; liveEdit(false); };
+          row.append(name, sel);
+          controls.appendChild(row);
+        } else {
+          controls.appendChild(sliderRow(spec.label, spec.min, spec.max,
+            spec.step, () => params[spec.key],
+            v => { params[spec.key] = v; }));
+        }
+      });
+      buildOptions();
+    }
+    function buildOptions() {
+      optionsBox.innerHTML = '';
+      if (!editing) {
+        const modeRow = document.createElement('div');
+        modeRow.className = 'ed-filter-mode';
+        const mkRadio = (value, label, disabled, hintText) => {
+          const lab = document.createElement('label');
+          lab.className = 'chk ed-adj-check';
+          lab.title = hintText || '';
+          const inp = document.createElement('input');
+          inp.type = 'radio';
+          inp.name = 'ed-filter-mode';
+          inp.value = value;
+          inp.checked = mode === value;
+          inp.disabled = !!disabled;
+          inp.onchange = () => {
+            mode = value;
+            previewSource = null;
+            buildGrid();
+            buildOptions();
+            renderPreview();
+            syncApplyLabel();
+          };
+          lab.append(inp, document.createTextNode(label));
+          return lab;
+        };
+        modeRow.append(
+          mkRadio('apply',
+            editingMask(layer) ? 'Aplicar na máscara' : 'Aplicar na camada/seleção',
+            !canApply,
+            canApply ? 'Queima o efeito nos pixels (um Ctrl+Z desfaz)'
+              : 'Esta camada não leva filtro destrutivo; use o inteligente'),
+          mkRadio('smart', 'Filtro inteligente reeditável acima', false,
+            'Camada 🪄 com parâmetros: reeditar, mascarar, recortar, desligar'));
+        optionsBox.appendChild(modeRow);
+      }
+      if (mode === 'apply' && !editing) {
+        if (hasSelection()) {
+          optionsBox.appendChild(checkRow(
+            'Só dentro da seleção (alfa/feather respeitado)',
+            () => onlySelection,
+            v => { onlySelection = v; renderPreview(); }));
+        }
+        if (layer.mask && !editingMask(layer)) {
+          optionsBox.appendChild(checkRow(
+            'Limitar pela máscara da camada',
+            () => limitByMask,
+            v => { limitByMask = v; renderPreview(); },
+            layer.mask.enabled === false));
+        }
+      }
+      if (mode === 'smart' && !editing) {
+        if (hasSelection()) {
+          optionsBox.appendChild(checkRow(
+            'Mascarar pela seleção atual (só afeta dentro dela)',
+            () => maskFromSelection,
+            v => { maskFromSelection = v; renderPreview(); }));
+        }
+        optionsBox.appendChild(checkRow(
+          'Recortar pela camada de baixo (clipping: só o objeto)',
+          () => clip,
+          v => { clip = v; previewSource = null; renderPreview(); },
+          !canClip));
+        if (!canClip) {
+          const note = document.createElement('p');
+          note.className = 'ed-adj-hint';
+          note.textContent = 'Recorte indisponível: abaixo é ajuste/' +
+            'filtro inteligente/pasta (sem alfa próprio) — o filtro ' +
+            'vale para o composto abaixo inteiro.';
+          optionsBox.appendChild(note);
+        }
+      }
+      if (editing) {
+        optionsBox.appendChild(checkRow(
+          'Recortar pela camada de baixo (clipping)',
+          () => clip,
+          v => { clip = v; previewSource = null; liveEdit(false); },
+          !canClip && !clip));
+        const maskBtn = document.createElement('button');
+        maskBtn.type = 'button';
+        maskBtn.className = 'mini-btn';
+        maskBtn.textContent = layer.mask ? '🎭 Editar máscara' : '🎭 Adicionar máscara';
+        maskBtn.onclick = () => {
+          closeDialog(true);
+          if (layer.mask) window.edEditMask(idx, true);
+          else window.edAddLayerMask('white', idx);
+        };
+        optionsBox.appendChild(maskBtn);
+      }
+      advBody.innerHTML = '';
+      advBody.appendChild(sliderRow(
+        editing || mode === 'smart' ? 'Opacidade (%)' : 'Força (%)',
+        0, 100, 1, () => Math.round(opacity * 100),
+        v => { opacity = v / 100; }));
+      // sliderRow chama liveEdit no arraste; força/opacidade também.
+      const blendRow = document.createElement('label');
+      blendRow.className = 'ed-adj-row';
+      const blendName = document.createElement('span');
+      blendName.textContent = 'Mesclagem';
+      const blendSel = document.createElement('select');
+      blendSel.setAttribute('aria-label', 'Mesclagem do filtro');
+      [...($('ed-blend') ? $('ed-blend').options : [])].forEach(o => {
+        const op = document.createElement('option');
+        op.value = o.value; op.textContent = o.textContent;
+        blendSel.appendChild(op);
+      });
+      if (!blendSel.options.length) {
+        const op = document.createElement('option');
+        op.value = 'source-over'; op.textContent = 'Normal';
+        blendSel.appendChild(op);
+      }
+      blendSel.value = blend;
+      blendSel.onchange = () => { blend = blendSel.value; liveEdit(false); };
+      blendRow.append(blendName, blendSel);
+      advBody.appendChild(blendRow);
+      if (editing) {
+        advBody.appendChild(checkRow('Visível (ligado)',
+          () => visible, v => { visible = v; liveEdit(false); }));
+      }
+      syncApplyLabel();
+    }
+    function syncApplyLabel() {
+      applyBtn.textContent = running ? '⏳ Aplicando…'
+        : editing ? '✔ Aplicar'
+        : mode === 'smart' ? '🪄 Criar filtro inteligente'
+        : '✔ Aplicar na camada';
+      applyBtn.disabled = !!running;
+      cancelBtn.textContent = running ? '⏹ Cancelar aplicação' : 'Cancelar';
+    }
+    const closeDialog = keep => {
+      if (editing && !keep && pushed) {
+        layer.smartFilter = snapshot.smartFilter;
+        layer.opacity = snapshot.opacity;
+        layer.blend = snapshot.blend;
+        layer.clipToBelow = snapshot.clipToBelow;
+        layer.visible = snapshot.visible;
+        state.undoStack.pop();
+        state._thumbDirty = true;
+        renderLayersList();
+        renderAll();
+      }
+      ov.remove();
+    };
+    cancelBtn.onclick = () => {
+      if (running) { running.cancelled = true; return; }
+      closeDialog(false);
+    };
+    ov.addEventListener('pointerdown', ev => {
+      if (ev.target === ov && !running) closeDialog(false);
+    });
+    ov.addEventListener('keydown', ev => {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        if (running) running.cancelled = true;
+        else closeDialog(false);
+      }
+    });
+    applyBtn.onclick = async () => {
+      if (running) return;
+      const norm = normalizeSmartFilter({ type, params });
+      if (!norm) return;
+      // Fonte em resolução cheia + força conforme o modo.
+      let inputData;
+      let jobOpts = {};
+      if (mode === 'apply' && !editing) {
+        const ctx = editingMask(layer) ? layer.mask.ctx : layer.ctx;
+        inputData = ctx.getImageData(0, 0, state.w, state.h).data;
+        jobOpts = {
+          opacity, blend,
+          selectionAlpha: onlySelection && hasSelection()
+            ? selectionAlphaPlane() : null,
+          maskRgba: limitByMask && layer.mask && !editingMask(layer)
+            ? scaledMaskRgba(layer, state.w, state.h) : null,
+        };
+      } else {
+        const input = smartInputCanvas(idx, clip, editing, 1);
+        inputData = input.getContext('2d', { willReadFrequently: true })
+          .getImageData(0, 0, state.w, state.h).data;
+        jobOpts = {}; // reserva crua: força/máscara/recorte reaplicam
+      }
+      const job = createFilterJob(inputData, state.w, state.h, norm, jobOpts);
+      if (!job) return;
+      running = { cancelled: false };
+      progressWrap.style.display = 'flex';
+      progressFill.style.width = '0%';
+      progressLabel.textContent = 'Aplicando ' +
+        FILTER_TYPES[type].label + '… 0%';
+      syncApplyLabel();
+      const big = state.w * state.h > 400000;
+      while (!job.done && !running.cancelled) {
+        job.step();
+        const pct = Math.round(job.progress * 100);
+        progressFill.style.width = pct + '%';
+        progressLabel.textContent = 'Aplicando ' +
+          FILTER_TYPES[type].label + '… ' + pct + '%';
+        if (big && !job.done) {
+          await new Promise(res => setTimeout(res, 0));
+        }
+      }
+      const wasCancelled = running.cancelled;
+      running = null;
+      progressWrap.style.display = 'none';
+      syncApplyLabel();
+      if (wasCancelled || !job.result()) {
+        if (window.setStatus) setStatus('🪄 Aplicação do filtro cancelada — nada foi gravado.');
+        return; // diálogo fica aberto, arte intacta
+      }
+      const result = job.result();
+      if (editing) {
+        ensureUndo();
+        layer.smartFilter = norm;
+        layer.opacity = opacity;
+        layer.blend = blend;
+        layer.visible = visible;
+        layer.clipToBelow = clip;
+        detachCowLayer(layer);
+        const out = layer.ctx.createImageData(state.w, state.h);
+        out.data.set(result);
+        layer.ctx.putImageData(out, 0, 0);
+        state._thumbDirty = true;
+        renderLayersList();
+        renderAll();
+        closeDialog(true);
+        if (window.setStatus) setStatus('🪄 Filtro inteligente "' +
+          layer.name + '" atualizado (continua reeditável; Ctrl+Z desfaz).');
+        return;
+      }
+      if (mode === 'apply') {
+        pushUndo();
+        detachCowLayer(layer);
+        const ctx = editingMask(layer) ? layer.mask.ctx : layer.ctx;
+        const out = ctx.createImageData(state.w, state.h);
+        out.data.set(result);
+        ctx.putImageData(out, 0, 0);
+        if (editingMask(layer)) touchMask(layer);
+        touchLayerPixels(layer);
+        state._thumbDirty = true;
+        renderLayersList();
+        renderAll();
+        actRecord('filter_effect', {
+          type: norm.type, mode: 'apply', params: norm.params,
+          opacity: Math.round(opacity * 100), blend,
+          maskFromSelection: false, clipToBelow: false });
+        closeDialog(true);
+        if (window.setStatus) setStatus('🪄 ' + FILTER_TYPES[type].label +
+          ' aplicado em "' + layer.name + '"' +
+          (onlySelection && hasSelection() ? ' (só na seleção)' : '') +
+          ' — um Ctrl+Z desfaz.');
+        return;
+      }
+      const fallback = makeMaskCanvas(state.w, state.h);
+      const fg = fallback.getContext('2d');
+      const fimg = fg.createImageData(state.w, state.h);
+      fimg.data.set(result);
+      fg.putImageData(fimg, 0, 0);
+      const created = addSmartFilterLayer(norm, idx, {
+        opacity, blend, clipToBelow: clip,
+        maskFromSelection, fallback,
+      });
+      actRecord('filter_effect', {
+        type: norm.type, mode: 'smart', params: norm.params,
+        opacity: Math.round(opacity * 100), blend,
+        maskFromSelection, clipToBelow: clip });
+      closeDialog(true);
+      if (window.setStatus) setStatus('🪄 Filtro inteligente "' +
+        created.name + '" criado acima de "' + layer.name +
+        '": reedite com duplo clique, mascare 🎭, recorte ↳ ou ' +
+        'desligue pelo olho — nada queimado nos pixels de baixo.');
+    };
+    buildGrid();
+    buildControls();
+    renderPreview();
+    const first = grid.querySelector('button') || applyBtn;
+    if (first) first.focus();
+  }
+
+
+  // ---- UI da mesclagem avançada (Fase 5.4) ----
+  // Painel sob demanda (ações da camada + menu de contexto; sem
+  // toolbar/ribbon nova, sanduíches intactos): modo de mesclagem
+  // completo, opacidade, preenchimento (fill) separado, blend-if
+  // por luminância (esta camada/abaixo x preto/branco, rampa suave
+  // entre os dois valores de cada par) e, em pasta, pass-through x
+  // isolado. Prévia ao vivo (reduzida no arraste), um undo por
+  // edição confirmada, cancelar restaura sem empilhar undo.
+  window.edOpenBlendOptions = function (idx) {
+    const i = idx != null ? idx : state.activeLayer;
+    const l = state.layers[i];
+    if (!l || l.kind === 'bleed-marks') return;
+    closeLayerContextMenu(false);
+    state.activeLayer = i;
+    const old = $('ed-blend-modal');
+    if (old) old.remove();
+    const snapshot = {
+      blend: normalizeBlendMode(l.blend),
+      opacity: l.opacity,
+      fillOpacity: layerFillOpacity(l),
+      blendIf: blendIfActive(l.blendIf)
+        ? normalizeBlendIf(l.blendIf) : null,
+      groupMode: normalizeGroupMode(l.groupMode),
+    };
+    if (!l.blendIf) l.blendIf = blendIfDefaults();
+    let pushed = false;
+    const ensureUndo = () => {
+      if (pushed) return;
+      const cur = { blend: l.blend, opacity: l.opacity,
+                    fillOpacity: l.fillOpacity, blendIf: l.blendIf,
+                    groupMode: l.groupMode };
+      l.blend = snapshot.blend;
+      l.opacity = snapshot.opacity;
+      if (snapshot.fillOpacity < 1) l.fillOpacity = snapshot.fillOpacity;
+      else delete l.fillOpacity;
+      if (snapshot.blendIf) l.blendIf = snapshot.blendIf;
+      else delete l.blendIf;
+      l.groupMode = snapshot.groupMode;
+      pushUndo();
+      l.blend = cur.blend;
+      l.opacity = cur.opacity;
+      if (cur.fillOpacity == null) delete l.fillOpacity;
+      else l.fillOpacity = cur.fillOpacity;
+      l.blendIf = cur.blendIf;
+      l.groupMode = cur.groupMode;
+      pushed = true;
+    };
+    const live = reduced => {
+      state._adjPreviewReduced = !!reduced;
+      state._thumbDirty = true;
+      renderAll();
+      if (!reduced) state._adjPreviewReduced = false;
+    };
+    const ov = document.createElement('div');
+    ov.id = 'ed-blend-modal';
+    ov.className = 'overlay';
+    ov.style.display = 'flex';
+    const box = document.createElement('div');
+    box.className = 'modal-box ed-adj-box';
+    box.setAttribute('role', 'dialog');
+    box.setAttribute('aria-modal', 'true');
+    box.setAttribute('aria-label', 'Mesclagem avançada de ' + l.name);
+    const title = document.createElement('h3');
+    title.style.margin = '0';
+    title.textContent = '◑ Mesclagem — ' + l.name;
+    const hint = document.createElement('p');
+    hint.className = 'ed-adj-hint';
+    hint.textContent = l.isGroup
+      ? 'Pass-through: as filhas mesclam com o que está abaixo da ' +
+        'pasta. Isolado: as filhas compõem entre si e a pasta entra ' +
+        'com o modo/opacidade/preenchimento/blend-if dela.'
+      : 'Preenchimento (fill) escala só o conteúdo: efeito de ' +
+        'estilo fx fica. Blend-if esconde por luminância com rampa ' +
+        'suave entre os dois valores de cada par.';
+    box.append(title, hint);
+    const sliderRows = [];
+    const syncSliderRows = () => sliderRows.forEach(r => {
+      r.range.value = r.get();
+      r.num.value = r.get();
+    });
+    const sliderRow = (label, min, max, get, set) => {
+      const row = document.createElement('label');
+      row.className = 'ed-adj-row';
+      const name = document.createElement('span');
+      name.textContent = label;
+      const range = document.createElement('input');
+      range.type = 'range';
+      range.min = min; range.max = max; range.step = 1;
+      range.value = get();
+      range.setAttribute('aria-label', label);
+      const num = document.createElement('input');
+      num.type = 'number';
+      num.min = min; num.max = max; num.step = 1;
+      num.value = get();
+      num.setAttribute('aria-label', label + ' (número)');
+      range.oninput = () => {
+        ensureUndo();
+        set(Number(range.value));
+        syncSliderRows();
+        live(true);
+      };
+      range.onchange = () => live(false);
+      num.onchange = () => {
+        ensureUndo();
+        const v = clampNum(num.value, min, max, get());
+        set(v);
+        syncSliderRows();
+        live(false);
+      };
+      row.append(name, range, num);
+      sliderRows.push({ range, num, get });
+      return row;
+    };
+    const blendRow = document.createElement('label');
+    blendRow.className = 'ed-adj-row';
+    const blendName = document.createElement('span');
+    blendName.textContent = 'Modo';
+    const blendSel = document.createElement('select');
+    blendSel.setAttribute('aria-label', 'Modo de mesclagem');
+    BLEND_MODES.forEach(mode => {
+      const op = document.createElement('option');
+      op.value = mode;
+      op.textContent = BLEND_MODE_LABELS[mode] || mode;
+      blendSel.appendChild(op);
+    });
+    blendSel.value = normalizeBlendMode(l.blend);
+    blendSel.onchange = () => {
+      ensureUndo();
+      l.blend = blendSel.value;
+      if (l.isGroup && l.blend !== 'source-over') {
+        l.groupMode = 'isolated';
+        const gm = box.querySelector('#ed-blend-group-mode');
+        if (gm) gm.value = 'isolated';
+      }
+      live(false);
+    };
+    blendRow.append(blendName, blendSel);
+    box.appendChild(blendRow);
+    if (l.isGroup) {
+      const gmRow = document.createElement('label');
+      gmRow.className = 'ed-adj-row';
+      const gmName = document.createElement('span');
+      gmName.textContent = 'Grupo';
+      const gmSel = document.createElement('select');
+      gmSel.id = 'ed-blend-group-mode';
+      gmSel.setAttribute('aria-label', 'Modo do grupo');
+      [['pass-through', 'Pass-through (atravessa)'],
+       ['isolated', 'Isolado (compõe dentro)']].forEach(([v, t]) => {
+        const op = document.createElement('option');
+        op.value = v; op.textContent = t;
+        gmSel.appendChild(op);
+      });
+      gmSel.value = groupIsIsolated(l) ? 'isolated' : 'pass-through';
+      gmSel.onchange = () => {
+        ensureUndo();
+        l.groupMode = gmSel.value;
+        live(false);
+      };
+      gmRow.append(gmName, gmSel);
+      box.appendChild(gmRow);
+    }
+    box.appendChild(sliderRow('Opacidade (%)', 0, 100,
+      () => Math.round(l.opacity * 100),
+      v => { l.opacity = v / 100; }));
+    box.appendChild(sliderRow('Preenchimento (%)', 0, 100,
+      () => Math.round(layerFillOpacity(l) * 100),
+      v => {
+        if (v < 100) l.fillOpacity = v / 100;
+        else delete l.fillOpacity;
+        if (l.isGroup && v < 100) l.groupMode = 'isolated';
+      }));
+    const adv = document.createElement('details');
+    const advSummary = document.createElement('summary');
+    advSummary.textContent = 'Blend-if (mesclar por luminância)';
+    adv.appendChild(advSummary);
+    if (blendIfActive(l.blendIf)) adv.open = true;
+    const advHint = document.createElement('p');
+    advHint.className = 'ed-adj-hint';
+    advHint.textContent = 'Par = início/fim da rampa suave (0–255). ' +
+      'Preto esconde os escuros, branco esconde os claros. ' +
+      'Padrão 0/0 e 255/255 = desligado.';
+    adv.appendChild(advHint);
+    const biRows = [
+      ['thisBlack', 'Esta camada · pretos'],
+      ['thisWhite', 'Esta camada · brancos'],
+      ['underBlack', 'Abaixo · pretos'],
+      ['underWhite', 'Abaixo · brancos'],
+    ];
+    biRows.forEach(([key, label]) => {
+      [0, 1].forEach(pos => {
+        adv.appendChild(sliderRow(
+          label + (pos ? ' (fim)' : ' (início)'), 0, 255,
+          () => normalizeBlendIf(l.blendIf)[key][pos],
+          v => {
+            const bi = normalizeBlendIf(l.blendIf) || blendIfDefaults();
+            bi[key][pos] = Math.round(v);
+            // Slider dividido: um extremo empurra o outro em vez de
+            // reordenar (reordenar zerava o início ao arrastar).
+            if (pos === 0 && bi[key][1] < bi[key][0]) {
+              bi[key][1] = bi[key][0];
+            }
+            if (pos === 1 && bi[key][0] > bi[key][1]) {
+              bi[key][0] = bi[key][1];
+            }
+            l.blendIf = normalizeBlendIf(bi);
+            if (l.isGroup && blendIfActive(l.blendIf)) {
+              l.groupMode = 'isolated';
+            }
+          }));
+      });
+    });
+    box.appendChild(adv);
+    const footer = document.createElement('div');
+    footer.className = 'ed-adj-footer';
+    const resetBtn = document.createElement('button');
+    resetBtn.type = 'button';
+    resetBtn.className = 'mini-btn';
+    resetBtn.textContent = 'Limpar blend-if';
+    resetBtn.onclick = () => {
+      ensureUndo();
+      l.blendIf = blendIfDefaults();
+      const defaults = [0, 0, 255, 255, 0, 0, 255, 255];
+      adv.querySelectorAll('.ed-adj-row').forEach((row, r) => {
+        row.querySelectorAll('input').forEach(inp => {
+          inp.value = defaults[r];
+        });
+      });
+      live(false);
+    };
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'mini-btn';
+    cancelBtn.textContent = 'Cancelar';
+    const applyBtn = document.createElement('button');
+    applyBtn.type = 'button';
+    applyBtn.className = 'mini-btn key-save';
+    applyBtn.textContent = 'Aplicar';
+    footer.append(resetBtn, cancelBtn, applyBtn);
+    box.appendChild(footer);
+    ov.appendChild(box);
+    document.body.appendChild(ov);
+    let closed = false;
+    function close(apply) {
+      if (closed) return;
+      closed = true;
+      ov.remove();
+      state._adjPreviewReduced = false;
+      if (!apply && pushed) {
+        l.blend = snapshot.blend;
+        l.opacity = snapshot.opacity;
+        if (snapshot.fillOpacity < 1) l.fillOpacity = snapshot.fillOpacity;
+        else delete l.fillOpacity;
+        if (snapshot.blendIf) l.blendIf = snapshot.blendIf;
+        else delete l.blendIf;
+        l.groupMode = snapshot.groupMode;
+        state.undoStack.pop(); // undo da 1ª mudança sai junto
+      }
+      if (apply) {
+        l.blend = normalizeBlendMode(l.blend);
+        if (!blendIfActive(l.blendIf)) delete l.blendIf;
+        else l.blendIf = normalizeBlendIf(l.blendIf);
+        if (layerFillOpacity(l) >= 1) delete l.fillOpacity;
+        if (l.isGroup) l.groupMode = normalizeGroupMode(l.groupMode);
+        if (pushed && window.setStatus) {
+          setStatus('◑ Mesclagem de "' + l.name + '": ' +
+            (BLEND_MODE_LABELS[l.blend] || l.blend) +
+            ', opacidade ' + Math.round(l.opacity * 100) +
+            '%, preenchimento ' +
+            Math.round(layerFillOpacity(l) * 100) + '%' +
+            (blendIfActive(l.blendIf) ? ', blend-if ativo' : '') +
+            (l.isGroup ? ', grupo ' +
+              (groupIsIsolated(l) ? 'isolado' : 'pass-through') : '') +
+            ' — um Ctrl+Z desfaz.');
+        }
+      } else if (!pushed && !snapshot.blendIf) {
+        delete l.blendIf;
+      }
+      state._thumbDirty = true;
+      renderLayersList();
+      renderAll();
+      const el = document.querySelector(
+        '#ed-layers-list .ed-layer-name[aria-selected="true"]');
+      if (el) el.focus();
+    }
+    cancelBtn.onclick = () => close(false);
+    applyBtn.onclick = () => close(true);
+    ov.addEventListener('pointerdown', ev => {
+      if (ev.target === ov) close(false);
+    });
+    ov.addEventListener('keydown', ev => {
+      if (ev.key === 'Escape') { ev.preventDefault(); close(false); }
+    });
+    renderLayersList();
+    blendSel.focus();
+  };
+
+  // ---- UI dos estilos de camada (Fase 5.3) ----
+  // Painel sob demanda (ações da camada, menu de contexto, botão fx
+  // na linha da camada e botão no modal Filtros & Cores — sem
+  // toolbar/ribbon nova, sanduíches intactos). Cada efeito liga/
+  // desliga sozinho, parâmetros recolhidos por efeito, prévia ao
+  // vivo reduzida no diálogo + palco; um undo por edição confirmada
+  // (cancelar restaura e retira o undo da primeira mudança, como o
+  // ajuste da 1.2). Remover apaga os parâmetros (um undo).
+  window.edOpenLayerStyle = function (idx) {
+    const i = idx != null ? idx : state.activeLayer;
+    const l = state.layers[i];
+    if (!l) return;
+    if (!layerCanStyle(l)) {
+      if (window.setStatus) setStatus('fx "' + l.name + '" não leva estilo de camada ' +
+        '(ajuste ◐/filtro inteligente 🪄/pasta/Guia 3D não têm alfa próprio) — ' +
+        'aplique o estilo numa camada de desenho abaixo do ajuste/filtro.');
+      return;
+    }
+    closeLayerContextMenu(false);
+    state.activeLayer = i;
+    const old = $('ed-style-modal');
+    if (old) old.remove();
+    const snapshot = hasLayerStyle(l)
+      ? normalizeLayerStyle(l.layerStyle) : null;
+    // Sem estilo ainda: rascunho já nasce com contorno+sombra ligados
+    // para a prévia mostrar algo; cancelar não grava nada.
+    if (!snapshot) {
+      l.layerStyle = layerStyleDefaults();
+      l.layerStyle.effects.stroke.enabled = true;
+      l.layerStyle.effects.shadow.enabled = true;
+    } else {
+      l.layerStyle = normalizeLayerStyle(l.layerStyle);
+    }
+    let pushed = false;
+    let changed = false;
+    // O rascunho já mora na camada para a prévia; o undo da primeira
+    // mudança precisa fotografar o estado ANTES do diálogo (sem
+    // estilo, se não havia), não o rascunho.
+    const ensureUndo = () => {
+      if (pushed) return;
+      const cur = l.layerStyle;
+      if (snapshot) l.layerStyle = JSON.parse(JSON.stringify(snapshot));
+      else delete l.layerStyle;
+      pushUndo();
+      l.layerStyle = cur;
+      pushed = true;
+    };
+    const ov = document.createElement('div');
+    ov.id = 'ed-style-modal';
+    ov.className = 'overlay';
+    ov.style.display = 'flex';
+    const box = document.createElement('div');
+    box.className = 'modal-box ed-style-box';
+    box.setAttribute('role', 'dialog');
+    box.setAttribute('aria-modal', 'true');
+    box.setAttribute('aria-label', 'Estilo da camada ' + l.name);
+    const title = document.createElement('h3');
+    title.style.margin = '0';
+    title.textContent = 'fx Estilo da camada — ' + l.name;
+    const hint = document.createElement('p');
+    hint.className = 'ed-adj-hint';
+    hint.textContent = 'Efeitos editáveis calculados do alfa da camada ' +
+      '(máscara 🎭 e recorte ↳ moldam o efeito). Prévia ao vivo; ' +
+      'nada é queimado nos pixels.';
+    const preview = document.createElement('canvas');
+    preview.className = 'ed-style-preview';
+    preview.setAttribute('role', 'img');
+    preview.setAttribute('aria-label',
+      'Prévia do estilo sobre o composto da página');
+    let previewQueued = false;
+    const renderPreview = () => {
+      if (previewQueued) return;
+      previewQueued = true;
+      requestAnimationFrame(() => {
+        previewQueued = false;
+        try {
+          const scale = adjustmentPreviewScale(state.w, state.h, 420000, 720);
+          const included = state.layers.map(x =>
+            !x.isGroup && resolveLayerProps(x).visible &&
+            !resolveLayerProps(x).isRef);
+          const comp = composeLayersToCanvas(state.layers, state.w, state.h, {
+            scale, included, useCache: false, tag: 'style-preview',
+          });
+          preview.width = comp.width;
+          preview.height = comp.height;
+          const g = preview.getContext('2d');
+          g.fillStyle = '#ffffff';
+          g.fillRect(0, 0, comp.width, comp.height);
+          g.drawImage(comp, 0, 0);
+        } catch (e) { /* prévia é auxílio; o palco continua valendo */ }
+      });
+    };
+    const live = () => {
+      changed = true;
+      ensureUndo();
+      l.layerStyle = normalizeLayerStyle(l.layerStyle);
+      state._adjPreviewReduced = true;
+      state._thumbDirty = true;
+      renderAll();
+      state._adjPreviewReduced = false;
+      renderPreview();
+    };
+    const controls = document.createElement('div');
+    controls.className = 'ed-adj-controls';
+    const masterRow = document.createElement('label');
+    masterRow.className = 'ed-adj-check';
+    const masterChk = document.createElement('input');
+    masterChk.type = 'checkbox';
+    masterChk.checked = l.layerStyle.enabled !== false;
+    masterChk.onchange = () => {
+      l.layerStyle.enabled = masterChk.checked;
+      live();
+    };
+    masterRow.append(masterChk,
+      document.createTextNode(' Estilo ligado (desligar mantém os parâmetros)'));
+    controls.appendChild(masterRow);
+    const sliderRow = (label, min, max, get, set) => {
+      const row = document.createElement('label');
+      row.className = 'ed-adj-row';
+      const name = document.createElement('span');
+      name.textContent = label;
+      const range = document.createElement('input');
+      range.type = 'range';
+      range.min = min; range.max = max; range.step = 1;
+      range.value = get();
+      range.setAttribute('aria-label', label);
+      const num = document.createElement('input');
+      num.type = 'number';
+      num.min = min; num.max = max; num.step = 1;
+      num.value = get();
+      num.setAttribute('aria-label', label + ' (valor)');
+      range.oninput = () => { set(Number(range.value)); num.value = range.value; live(); };
+      num.onchange = () => {
+        const v = Math.max(min, Math.min(max, Number(num.value) || 0));
+        set(v); range.value = v; num.value = v; live();
+      };
+      row.append(name, range, num);
+      return row;
+    };
+    LAYER_STYLE_ORDER.forEach(name => {
+      const spec = LAYER_STYLE_SPEC[name];
+      const details = document.createElement('details');
+      details.className = 'ed-style-effect';
+      if (l.layerStyle.effects[name].enabled) details.open = true;
+      const summary = document.createElement('summary');
+      const chk = document.createElement('input');
+      chk.type = 'checkbox';
+      chk.checked = !!l.layerStyle.effects[name].enabled;
+      chk.setAttribute('aria-label', 'Ligar ' + spec.label);
+      chk.onclick = ev => ev.stopPropagation();
+      chk.onchange = () => {
+        l.layerStyle.effects[name].enabled = chk.checked;
+        details.open = chk.checked;
+        live();
+      };
+      summary.append(chk,
+        document.createTextNode(' ' + spec.icon + ' ' + spec.label));
+      details.appendChild(summary);
+      const body = document.createElement('div');
+      body.className = 'ed-style-effect-body';
+      const fx = () => l.layerStyle.effects[name];
+      Object.keys(spec.num).forEach(k => {
+        const s = spec.num[k];
+        body.appendChild(sliderRow(s[3], s[0], s[1],
+          () => fx()[k], v => { fx()[k] = v; }));
+      });
+      Object.keys(spec.color).forEach(k => {
+        const row = document.createElement('label');
+        row.className = 'ed-adj-row';
+        const lab = document.createElement('span');
+        lab.textContent = spec.color[k][1];
+        const input = document.createElement('input');
+        input.type = 'color';
+        input.value = fx()[k];
+        input.setAttribute('aria-label', spec.label + ': ' + spec.color[k][1]);
+        input.oninput = () => { fx()[k] = input.value; live(); };
+        row.append(lab, input);
+        body.appendChild(row);
+      });
+      Object.keys(spec.sel).forEach(k => {
+        const row = document.createElement('label');
+        row.className = 'ed-adj-row';
+        const lab = document.createElement('span');
+        lab.textContent = spec.sel[k][1];
+        const sel = document.createElement('select');
+        sel.setAttribute('aria-label', spec.label + ': ' + spec.sel[k][1]);
+        spec.sel[k][0].forEach(([value, text]) => {
+          const op = document.createElement('option');
+          op.value = value; op.textContent = text;
+          sel.appendChild(op);
+        });
+        sel.value = fx()[k];
+        sel.onchange = () => { fx()[k] = sel.value; live(); };
+        row.append(lab, sel);
+        body.appendChild(row);
+      });
+      Object.keys(spec.check || {}).forEach(k => {
+        const row = document.createElement('label');
+        row.className = 'ed-adj-check';
+        const input = document.createElement('input');
+        input.type = 'checkbox';
+        input.checked = !!fx()[k];
+        input.onchange = () => { fx()[k] = input.checked; live(); };
+        row.append(input,
+          document.createTextNode(' ' + spec.check[k][1]));
+        body.appendChild(row);
+      });
+      details.appendChild(body);
+      controls.appendChild(details);
+    });
+    const footer = document.createElement('div');
+    footer.className = 'ed-adj-footer';
+    const removeBtn = document.createElement('button');
+    removeBtn.type = 'button';
+    removeBtn.className = 'mini-btn';
+    removeBtn.textContent = '🗑 Remover estilo';
+    removeBtn.disabled = !snapshot;
+    removeBtn.title = snapshot
+      ? 'Apaga os parâmetros do estilo (Ctrl+Z desfaz)'
+      : 'Esta camada ainda não tem estilo gravado';
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'mini-btn';
+    cancelBtn.textContent = 'Cancelar';
+    const applyBtn = document.createElement('button');
+    applyBtn.type = 'button';
+    applyBtn.className = 'mini-btn key-save';
+    applyBtn.textContent = 'Aplicar';
+    footer.append(removeBtn, cancelBtn, applyBtn);
+    box.append(title, hint, preview, controls, footer);
+    ov.appendChild(box);
+    document.body.appendChild(ov);
+    let closed = false;
+    function close(action) {
+      if (closed) return;
+      closed = true;
+      ov.remove();
+      state._adjPreviewReduced = false;
+      if (action === 'cancel') {
+        if (snapshot) l.layerStyle = snapshot;
+        else delete l.layerStyle;
+        if (pushed) state.undoStack.pop(); // undo da 1ª mudança sai junto
+      } else if (action === 'remove') {
+        ensureUndo();
+        delete l.layerStyle;
+        if (window.setStatus) {
+          setStatus('fx Estilo removido de "' + l.name + '" (Ctrl+Z desfaz).');
+        }
+      } else {
+        if (changed || !snapshot) ensureUndo();
+        l.layerStyle = normalizeLayerStyle(l.layerStyle);
+        if (window.setStatus) {
+          setStatus(layerStyleActive(l.layerStyle)
+            ? 'fx Estilo aplicado em "' + l.name + '" — reabra em fx Estilo para reeditar; um Ctrl+Z desfaz a edição.'
+            : 'fx Estilo de "' + l.name + '" guardado desligado/sem efeito (parâmetros preservados).');
+        }
+      }
+      state._thumbDirty = true;
+      renderLayersList();
+      renderAll();
+      const el = document.querySelector(
+        '#ed-layers-list .ed-layer-name[aria-selected="true"]');
+      if (el) el.focus();
+    }
+    removeBtn.onclick = () => close('remove');
+    cancelBtn.onclick = () => close('cancel');
+    applyBtn.onclick = () => close('apply');
+    ov.addEventListener('pointerdown', ev => {
+      if (ev.target === ov) close('cancel');
+    });
+    ov.addEventListener('keydown', ev => {
+      if (ev.key === 'Escape') { ev.preventDefault(); close('cancel'); }
+    });
+    renderPreview();
+    renderAll();
+    masterChk.focus();
+  };
+  // Liga/desliga o estilo inteiro sem abrir o diálogo (menu de
+  // contexto); parâmetros ficam guardados.
+  window.edToggleLayerStyle = function (idx) {
+    const i = idx != null ? idx : state.activeLayer;
+    const l = state.layers[i];
+    if (!l || !hasLayerStyle(l)) return;
+    pushUndo();
+    l.layerStyle = normalizeLayerStyle(l.layerStyle);
+    l.layerStyle.enabled = l.layerStyle.enabled === false;
+    state._thumbDirty = true;
+    renderLayersList();
+    renderAll();
+    if (window.setStatus) setStatus('fx Estilo de "' + l.name + '" ' +
+      (l.layerStyle.enabled ? 'ligado.' : 'desligado (parâmetros guardados).'));
+  };
+
+  // ---- UI do liquify e da malha (Fase 5.2) ----
+  // Painel sob demanda (ações da camada, menu de contexto, botão no
+  // modal Filtros & Cores — sem toolbar/ribbon nova, sanduíches
+  // intactos): prévia reduzida ao vivo sobre a camada (ou a máscara
+  // em edição), pincel empurrar/inchar/murchar/girar/reconstruir,
+  // congelar/descongelar (nasce da máscara da 1.1, sem mutá-la) e
+  // malha de pontos arrastáveis gerando o mesmo campo. Nada grava
+  // até o Aplicar: resolução cheia em faixas com progresso e
+  // cancelar, um Ctrl+Z; cancelar o painel deixa a arte intacta.
+  window.edOpenLiquify = function (idx) {
+    const at = idx != null ? idx : state.activeLayer;
+    const l = state.layers[at];
+    if (!l || l.isGroup || l.kind === 'bleed-marks' || l.isGuide3D) {
+      if (window.setStatus) setStatus('🫠 Selecione uma camada de desenho para o liquify.');
+      return;
+    }
+    if (!filterApplyTarget(l)) {
+      if (window.setStatus) setStatus('🫠 "' + l.name + '" não leva liquify direto ' +
+        '(vetorial/ajuste/filtro inteligente/balão/retícula/vinculada/texto) — ' +
+        'rasterize uma cópia ou pinte a máscara dela (🎭) e deforme a máscara.');
+      return;
+    }
+    if (l.visible === false) {
+      if (window.setStatus) setStatus('🫠 Camada ativa oculta — mostre-a para deformar vendo o resultado.');
+      return;
+    }
+    state.activeLayer = at;
+    openLiquifyDialog(at);
+  };
+  function openLiquifyDialog(idx) {
+    closeLayerContextMenu(false);
+    const old = $('ed-liquify-modal');
+    if (old) old.remove();
+    const layer = state.layers[idx];
+    const onMask = editingMask(layer);
+    let mode = 'liquify'; // 'liquify' | 'mesh'
+    let tool = 'push';
+    let brushRadius = Math.max(8, Math.round(
+      Math.min(state.w, state.h) / 6));
+    let strength = 0.5;
+    let twirlDir = -1; // -1 = conteúdo gira no sentido horário
+    let onlySelection = hasSelection();
+    let limitByMask = !!(layer.mask && layer.mask.enabled !== false &&
+      !onMask);
+    let showFrozen = true;
+    let running = null;
+
+    const field = createLiquifyField(state.w, state.h);
+    const meshField = createLiquifyField(state.w, state.h);
+    meshField.frozen = field.frozen; // gelo compartilhado entre modos
+    let mesh = createLiquifyMesh(5, 5);
+    let meshSel = -1;
+    if (layer.mask && !onMask) {
+      const mr = scaledMaskRgba(layer, field.fw, field.fh);
+      if (mr) liquifySetFrozenFromMask(field, mr, field.fw, field.fh);
+    }
+    const activeField = () => mode === 'mesh' ? meshField : field;
+    const activeMoved = () => liquifyFieldMoved(activeField());
+
+    const ov = document.createElement('div');
+    ov.id = 'ed-liquify-modal';
+    ov.className = 'overlay';
+    ov.style.display = 'flex';
+    const box = document.createElement('div');
+    box.className = 'modal-box ed-liquify-box';
+    box.setAttribute('role', 'dialog');
+    box.setAttribute('aria-modal', 'true');
+    box.setAttribute('aria-label',
+      'Liquify e deformação da camada ' + layer.name);
+    const title = document.createElement('h3');
+    title.style.margin = '0';
+    title.textContent = '🫠 Liquify e deformação — ' + layer.name +
+      (onMask ? ' (máscara)' : '');
+    const hint = document.createElement('p');
+    hint.className = 'ed-adj-hint';
+    hint.textContent = 'Prévia reduzida ao vivo; a arte original só ' +
+      'muda no Aplicar (resolução cheia, um Ctrl+Z, progresso e ' +
+      'cancelar em imagem grande). Cancelar deixa tudo intacto.' +
+      (layer.mask && !onMask
+        ? ' Onde a máscara oculta já nasce congelado 🧊.' : '') +
+      (hasSelection() ? ' Seleção ativa limita a deformação.' : '');
+    const modeRow = document.createElement('div');
+    modeRow.className = 'ed-liquify-tools';
+    modeRow.setAttribute('role', 'group');
+    modeRow.setAttribute('aria-label', 'Modo de deformação');
+    const toolRow = document.createElement('div');
+    toolRow.className = 'ed-liquify-tools';
+    toolRow.setAttribute('role', 'group');
+    toolRow.setAttribute('aria-label', 'Ferramenta do liquify');
+    const stage = document.createElement('div');
+    stage.className = 'ed-liquify-stage';
+    const preview = document.createElement('canvas');
+    preview.className = 'ed-liquify-preview';
+    preview.setAttribute('role', 'img');
+    preview.setAttribute('aria-label',
+      'Prévia reduzida da deformação (arraste para deformar)');
+    const overlay = document.createElement('canvas');
+    overlay.className = 'ed-liquify-overlay';
+    overlay.tabIndex = 0;
+    overlay.setAttribute('aria-label',
+      'Área de deformação: arraste com mouse, toque ou caneta. ' +
+      'Teclas 1 a 7 trocam a ferramenta, colchetes mudam o pincel, ' +
+      'setas movem o ponto selecionado da malha, Esc cancela.');
+    stage.append(preview, overlay);
+    const controls = document.createElement('div');
+    controls.className = 'ed-adj-controls';
+    const meshRow = document.createElement('div');
+    meshRow.className = 'ed-liquify-tools';
+    const advanced = document.createElement('details');
+    advanced.className = 'ed-adj-advanced';
+    const advSummary = document.createElement('summary');
+    advSummary.textContent = 'Avançado (seleção, máscara, congelado)';
+    const advBody = document.createElement('div');
+    advanced.append(advSummary, advBody);
+    const progressWrap = document.createElement('div');
+    progressWrap.className = 'ed-filter-progress';
+    progressWrap.style.display = 'none';
+    const progressBar = document.createElement('div');
+    progressBar.className = 'ed-filter-progress-bar';
+    const progressFill = document.createElement('div');
+    progressFill.className = 'ed-filter-progress-fill';
+    progressBar.appendChild(progressFill);
+    const progressLabel = document.createElement('span');
+    progressLabel.setAttribute('role', 'status');
+    progressWrap.append(progressBar, progressLabel);
+    const footer = document.createElement('div');
+    footer.className = 'ed-adj-footer';
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'mini-btn';
+    cancelBtn.textContent = 'Cancelar';
+    const applyBtn = document.createElement('button');
+    applyBtn.type = 'button';
+    applyBtn.className = 'mini-btn key-save';
+    applyBtn.textContent = '✔ Aplicar na camada';
+    footer.append(cancelBtn, applyBtn);
+    box.append(title, hint, modeRow, toolRow, stage, controls,
+               meshRow, advanced, progressWrap, footer);
+    ov.appendChild(box);
+    document.body.appendChild(ov);
+
+    // Fonte da prévia reduzida (lazy: só ao abrir o painel).
+    const previewScale = filterPreviewScale(state.w, state.h);
+    const pw = Math.max(1, Math.round(state.w * previewScale));
+    const ph = Math.max(1, Math.round(state.h * previewScale));
+    preview.width = pw; preview.height = ph;
+    overlay.width = pw; overlay.height = ph;
+    const srcCanvas = makeMaskCanvas(pw, ph);
+    const sg = srcCanvas.getContext('2d');
+    sg.imageSmoothingEnabled = previewScale < 1;
+    sg.drawImage(onMask ? layer.mask.canvas : layer.canvas, 0, 0, pw, ph);
+    const srcData = sg.getImageData(0, 0, pw, ph).data;
+    const outData = new Uint8ClampedArray(srcData);
+    let previewSel = null;
+    let previewMask = null;
+    const refreshLimitPlanes = () => {
+      previewSel = null;
+      previewMask = null;
+      if (onlySelection && hasSelection()) {
+        const tmp = makeMaskCanvas(pw, ph);
+        tmp.getContext('2d').drawImage(selectionAlphaCanvas(), 0, 0, pw, ph);
+        const data = tmp.getContext('2d', { willReadFrequently: true })
+          .getImageData(0, 0, pw, ph).data;
+        previewSel = new Uint8Array(pw * ph);
+        for (let i = 0, px = 0; i + 3 < data.length; i += 4, px++) {
+          previewSel[px] = data[i + 3];
+        }
+      }
+      if (limitByMask && layer.mask && !onMask) {
+        previewMask = scaledMaskRgba(layer, pw, ph);
+      }
+    };
+    refreshLimitPlanes();
+
+    let frozenTint = null;
+    let frozenDirty = true;
+    let cursor = null; // {x, y} em px da página
+    const drawOverlay = () => {
+      const g = overlay.getContext('2d');
+      g.clearRect(0, 0, pw, ph);
+      if (showFrozen) {
+        if (frozenDirty || !frozenTint) {
+          frozenTint = makeMaskCanvas(field.fw, field.fh);
+          const tg = frozenTint.getContext('2d');
+          const img = tg.createImageData(field.fw, field.fh);
+          for (let i = 0; i < field.frozen.length; i++) {
+            if (!field.frozen[i]) continue;
+            const j = i * 4;
+            img.data[j] = 64; img.data[j + 1] = 140;
+            img.data[j + 2] = 255;
+            img.data[j + 3] = Math.round(field.frozen[i] * 0.45);
+          }
+          tg.putImageData(img, 0, 0);
+          frozenDirty = false;
+        }
+        g.imageSmoothingEnabled = true;
+        g.drawImage(frozenTint, 0, 0, pw, ph);
+      }
+      if (mode === 'mesh') {
+        g.strokeStyle = 'rgba(120,200,255,.85)';
+        g.lineWidth = 1;
+        for (let r = 0; r < mesh.rows; r++) {
+          g.beginPath();
+          for (let c = 0; c < mesh.cols; c++) {
+            const [x, y] = liquifyMeshPoint(mesh, state.w, state.h, c, r);
+            const px = x * pw / state.w, py = y * ph / state.h;
+            if (c === 0) g.moveTo(px, py); else g.lineTo(px, py);
+          }
+          g.stroke();
+        }
+        for (let c = 0; c < mesh.cols; c++) {
+          g.beginPath();
+          for (let r = 0; r < mesh.rows; r++) {
+            const [x, y] = liquifyMeshPoint(mesh, state.w, state.h, c, r);
+            const px = x * pw / state.w, py = y * ph / state.h;
+            if (r === 0) g.moveTo(px, py); else g.lineTo(px, py);
+          }
+          g.stroke();
+        }
+        for (let r = 0; r < mesh.rows; r++) {
+          for (let c = 0; c < mesh.cols; c++) {
+            const [x, y] = liquifyMeshPoint(mesh, state.w, state.h, c, r);
+            const px = x * pw / state.w, py = y * ph / state.h;
+            g.beginPath();
+            g.arc(px, py, r * mesh.cols + c === meshSel ? 5 : 3.5, 0, 7);
+            g.fillStyle = r * mesh.cols + c === meshSel
+              ? '#ffd166' : '#78c8ff';
+            g.fill();
+            g.strokeStyle = 'rgba(0,0,0,.6)';
+            g.stroke();
+          }
+        }
+      } else if (cursor) {
+        g.beginPath();
+        g.arc(cursor.x * pw / state.w, cursor.y * ph / state.h,
+          Math.max(2, brushRadius * pw / state.w), 0, 7);
+        g.strokeStyle = 'rgba(255,255,255,.9)';
+        g.lineWidth = 1.5;
+        g.stroke();
+        g.strokeStyle = 'rgba(0,0,0,.55)';
+        g.lineWidth = 0.75;
+        g.stroke();
+      }
+    };
+    const renderPreview = rectFull => {
+      try {
+        const opts = {
+          ratio: previewScale, out: outData,
+          selectionAlpha: previewSel, maskRgba: previewMask,
+        };
+        if (rectFull) {
+          opts.rect = {
+            x0: rectFull.x0 * pw / state.w - 2,
+            y0: rectFull.y0 * ph / state.h - 2,
+            x1: rectFull.x1 * pw / state.w + 2,
+            y1: rectFull.y1 * ph / state.h + 2,
+          };
+        }
+        applyLiquifyRgba(srcData, pw, ph, activeField(), opts);
+        const g = preview.getContext('2d');
+        g.fillStyle = '#2d3343';
+        g.fillRect(0, 0, pw, ph);
+        const tmp = makeMaskCanvas(pw, ph);
+        const tg = tmp.getContext('2d');
+        const img = tg.createImageData(pw, ph);
+        img.data.set(outData);
+        tg.putImageData(img, 0, 0);
+        g.drawImage(tmp, 0, 0);
+      } catch (e) { /* prévia é vista: falhar não quebra o painel */ }
+      drawOverlay();
+      syncApply();
+    };
+    // Prévia ao vivo sem travar: junta os retângulos sujos do
+    // arrasto e redesenha uma vez por quadro.
+    let pendingRect = null;
+    let rafId = 0;
+    const queuePreview = rectFull => {
+      if (rectFull) {
+        pendingRect = pendingRect ? {
+          x0: Math.min(pendingRect.x0, rectFull.x0),
+          y0: Math.min(pendingRect.y0, rectFull.y0),
+          x1: Math.max(pendingRect.x1, rectFull.x1),
+          y1: Math.max(pendingRect.y1, rectFull.y1),
+        } : { ...rectFull };
+      } else pendingRect = null;
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        const r = pendingRect;
+        pendingRect = null;
+        renderPreview(r);
+      });
+    };
+    function syncApply() {
+      applyBtn.disabled = !!running || activeMoved() < 0.01;
+      applyBtn.textContent = running ? '⏳ Aplicando…'
+        : onMask ? '✔ Aplicar na máscara' : '✔ Aplicar na camada';
+      cancelBtn.textContent = running ? '⏹ Cancelar aplicação' : 'Cancelar';
+    }
+
+    const mkToggle = (parent, label, titleText, get, set) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'mini-btn';
+      b.textContent = label;
+      b.title = titleText;
+      const sync = () => {
+        b.classList.toggle('ed-act-on', !!get());
+        b.setAttribute('aria-pressed', String(!!get()));
+      };
+      b.onclick = () => { if (!running) { set(); syncAll(); } };
+      b._sync = sync;
+      parent.appendChild(b);
+      return b;
+    };
+    const syncAll = () => {
+      [...modeRow.children, ...toolRow.children].forEach(b => {
+        if (b._sync) b._sync();
+      });
+      toolRow.style.display = mode === 'liquify' ? '' : 'none';
+      meshRow.style.display = mode === 'mesh' ? '' : 'none';
+      renderPreview(null);
+    };
+    mkToggle(modeRow, '🫠 Liquify (pincel)',
+      'Empurrar/inchar/murchar/girar com pincel sobre o campo de deslocamento',
+      () => mode === 'liquify', () => { mode = 'liquify'; });
+    mkToggle(modeRow, '▦ Malha de deformação',
+      'Arraste os pontos da malha; ela gera o mesmo campo de deslocamento',
+      () => mode === 'mesh', () => { mode = 'mesh'; });
+    Object.keys(LIQUIFY_TOOLS).forEach((t, i) => {
+      const meta = LIQUIFY_TOOLS[t];
+      mkToggle(toolRow, meta.icon + ' ' + meta.label,
+        meta.label + ' (tecla ' + (i + 1) + ')' +
+        (t === 'freeze' ? ': área congelada não deforma'
+          : t === 'reconstruct' ? ': volta o campo ao original onde passar'
+          : ''),
+        () => tool === t, () => { tool = t; });
+    });
+
+    const sliderRow = (label, min, max, step, get, set) => {
+      const row = document.createElement('label');
+      row.className = 'ed-adj-row';
+      const name = document.createElement('span');
+      name.textContent = label;
+      const range = document.createElement('input');
+      range.type = 'range';
+      range.min = min; range.max = max; range.step = step;
+      range.value = get();
+      range.setAttribute('aria-label', label);
+      const num = document.createElement('input');
+      num.type = 'number';
+      num.min = min; num.max = max; num.step = step;
+      num.value = get();
+      num.setAttribute('aria-label', label + ' (número)');
+      range.oninput = () => {
+        set(Number(range.value));
+        num.value = range.value;
+        drawOverlay();
+      };
+      num.onchange = () => {
+        const v = clampNum(num.value, min, max, get());
+        set(v);
+        range.value = v;
+        num.value = v;
+        drawOverlay();
+      };
+      row.append(name, range, num);
+      row._sync = () => { range.value = get(); num.value = get(); };
+      return row;
+    };
+    const sizeRow = sliderRow('Tamanho do pincel (px)', 4,
+      Math.max(32, Math.min(1200, Math.max(state.w, state.h))), 1,
+      () => brushRadius, v => { brushRadius = v; });
+    const strengthRow = sliderRow('Força (%)', 1, 100, 1,
+      () => Math.round(strength * 100), v => { strength = v / 100; });
+    controls.append(sizeRow, strengthRow);
+
+    const meshSizeSel = (label, get, set) => {
+      const lab = document.createElement('label');
+      lab.className = 'chk ed-adj-check';
+      const sel = document.createElement('select');
+      sel.setAttribute('aria-label', label);
+      [3, 4, 5, 6, 7].forEach(n => {
+        const op = document.createElement('option');
+        op.value = n;
+        op.textContent = n + ' pontos';
+        sel.appendChild(op);
+      });
+      sel.value = get();
+      sel.onchange = () => set(Number(sel.value));
+      lab.append(document.createTextNode(label + ' '), sel);
+      return lab;
+    };
+    const rebuildMesh = (cols, rows) => {
+      mesh = createLiquifyMesh(cols, rows);
+      meshSel = -1;
+      liquifyBakeMesh(mesh, meshField);
+      renderPreview(null);
+    };
+    meshRow.append(
+      meshSizeSel('Colunas', () => mesh.cols,
+        v => rebuildMesh(v, mesh.rows)),
+      meshSizeSel('Linhas', () => mesh.rows,
+        v => rebuildMesh(mesh.cols, v)));
+    const meshReset = document.createElement('button');
+    meshReset.type = 'button';
+    meshReset.className = 'mini-btn';
+    meshReset.textContent = '↩ Endireitar malha';
+    meshReset.onclick = () => rebuildMesh(mesh.cols, mesh.rows);
+    meshRow.appendChild(meshReset);
+
+    const checkRow = (label, get, set, disabled) => {
+      const row = document.createElement('label');
+      row.className = 'chk ed-adj-check';
+      const inp = document.createElement('input');
+      inp.type = 'checkbox';
+      inp.checked = !!get();
+      inp.disabled = !!disabled;
+      inp.onchange = () => set(inp.checked);
+      row.append(inp, document.createTextNode(label));
+      return row;
+    };
+    if (hasSelection()) {
+      advBody.appendChild(checkRow(
+        'Só dentro da seleção (alfa/feather respeitado)',
+        () => onlySelection,
+        v => { onlySelection = v; refreshLimitPlanes(); renderPreview(null); }));
+    }
+    if (layer.mask && !onMask) {
+      advBody.appendChild(checkRow(
+        'Limitar pela máscara da camada',
+        () => limitByMask,
+        v => { limitByMask = v; refreshLimitPlanes(); renderPreview(null); },
+        layer.mask.enabled === false));
+    }
+    advBody.appendChild(checkRow('Mostrar área congelada (azul)',
+      () => showFrozen, v => { showFrozen = v; drawOverlay(); }));
+    const twirlRow = document.createElement('label');
+    twirlRow.className = 'ed-adj-row';
+    const twirlName = document.createElement('span');
+    twirlName.textContent = 'Sentido do girar';
+    const twirlSel = document.createElement('select');
+    twirlSel.setAttribute('aria-label', 'Sentido do girar');
+    [['-1', 'Horário'], ['1', 'Anti-horário']].forEach(([v, t]) => {
+      const op = document.createElement('option');
+      op.value = v; op.textContent = t;
+      twirlSel.appendChild(op);
+    });
+    twirlSel.value = String(twirlDir);
+    twirlSel.onchange = () => { twirlDir = Number(twirlSel.value); };
+    twirlRow.append(twirlName, twirlSel);
+    advBody.appendChild(twirlRow);
+    const advBtns = document.createElement('div');
+    advBtns.className = 'ed-liquify-tools';
+    const mkAdvBtn = (label, titleText, fn) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'mini-btn';
+      b.textContent = label;
+      b.title = titleText;
+      b.onclick = () => { if (!running) fn(); };
+      advBtns.appendChild(b);
+      return b;
+    };
+    mkAdvBtn('↩ Reconstruir tudo',
+      'Zera o campo do pincel (a malha tem o próprio endireitar)',
+      () => { liquifyResetField(field, true); renderPreview(null); });
+    if (layer.mask && !onMask) {
+      mkAdvBtn('🧊 Congelar pela máscara',
+        'Congela onde a máscara da camada oculta (não muta a máscara)',
+        () => {
+          const mr = scaledMaskRgba(layer, field.fw, field.fh);
+          if (mr) liquifySetFrozenFromMask(field, mr, field.fw, field.fh);
+          frozenDirty = true;
+          liquifyBakeMesh(mesh, meshField);
+          renderPreview(null);
+        });
+    }
+    mkAdvBtn('☀ Descongelar tudo', 'Libera toda a área congelada',
+      () => {
+        field.frozen.fill(0);
+        frozenDirty = true;
+        liquifyBakeMesh(mesh, meshField);
+        renderPreview(null);
+      });
+    advBody.appendChild(advBtns);
+
+    // ---- Ponteiro: pincel no campo / arrasto de ponto da malha ----
+    const toPage = e => {
+      const r = overlay.getBoundingClientRect();
+      return {
+        x: (e.clientX - r.left) / Math.max(1, r.width) * state.w,
+        y: (e.clientY - r.top) / Math.max(1, r.height) * state.h,
+      };
+    };
+    const pressureOf = e => e.pointerType === 'pen' && e.pressure > 0
+      ? Math.max(0.05, e.pressure) : 1;
+    let drag = null; // {x, y, meshIdx, timer}
+    const stamp = (pt, dragX, dragY, pressure) => {
+      const rect = liquifyBrush(field, tool, pt.x, pt.y, brushRadius, {
+        dragX, dragY, strength, pressure, dir: twirlDir,
+      });
+      if (tool === 'freeze' || tool === 'thaw') {
+        frozenDirty = true;
+        liquifyBakeMesh(mesh, meshField);
+        queuePreview(null);
+      } else if (rect) queuePreview(rect);
+    };
+    overlay.addEventListener('pointerdown', e => {
+      if (running) return;
+      e.preventDefault();
+      try { overlay.setPointerCapture(e.pointerId); } catch (err) { }
+      overlay.focus();
+      const pt = toPage(e);
+      cursor = pt;
+      if (mode === 'mesh') {
+        const r = overlay.getBoundingClientRect();
+        const tol = 16 / Math.max(1, r.width) * state.w;
+        let best = -1, bestD = Infinity;
+        for (let row = 0; row < mesh.rows; row++) {
+          for (let c = 0; c < mesh.cols; c++) {
+            const [x, y] = liquifyMeshPoint(mesh, state.w, state.h, c, row);
+            const d = Math.hypot(x - pt.x, y - pt.y);
+            if (d < bestD) { bestD = d; best = row * mesh.cols + c; }
+          }
+        }
+        meshSel = bestD <= tol ? best : -1;
+        drag = { x: pt.x, y: pt.y, meshIdx: meshSel, timer: 0 };
+        drawOverlay();
+        return;
+      }
+      drag = { x: pt.x, y: pt.y, meshIdx: -1, timer: 0 };
+      if (tool !== 'push') {
+        stamp(pt, 0, 0, pressureOf(e));
+        // Segurar parado continua inchar/murchar/girar/congelar.
+        drag.timer = setInterval(() => {
+          if (drag) stamp({ x: drag.x, y: drag.y }, 0, 0, 1);
+        }, 60);
+      }
+    });
+    overlay.addEventListener('pointermove', e => {
+      const pt = toPage(e);
+      cursor = pt;
+      if (!drag || running) { drawOverlay(); return; }
+      const dx = pt.x - drag.x, dy = pt.y - drag.y;
+      if (mode === 'mesh') {
+        if (drag.meshIdx >= 0 && (dx || dy)) {
+          mesh.offsets[drag.meshIdx * 2] += dx;
+          mesh.offsets[drag.meshIdx * 2 + 1] += dy;
+          liquifyBakeMesh(mesh, meshField);
+          queuePreview(null);
+        }
+      } else if (tool === 'push') {
+        // Fatia o arrasto em passos do tamanho do pincel: sem
+        // buraco quando o ponteiro anda rápido.
+        const dist = Math.hypot(dx, dy);
+        const steps = Math.max(1,
+          Math.ceil(dist / Math.max(2, brushRadius / 4)));
+        for (let i = 1; i <= steps; i++) {
+          stamp({ x: drag.x + dx * i / steps,
+                  y: drag.y + dy * i / steps },
+                dx / steps, dy / steps, pressureOf(e));
+        }
+      } else {
+        stamp(pt, 0, 0, pressureOf(e));
+      }
+      drag.x = pt.x;
+      drag.y = pt.y;
+    });
+    const endDrag = () => {
+      if (drag && drag.timer) clearInterval(drag.timer);
+      drag = null;
+      renderPreview(null);
+    };
+    overlay.addEventListener('pointerup', endDrag);
+    overlay.addEventListener('pointercancel', endDrag);
+    overlay.addEventListener('pointerleave', () => {
+      cursor = null;
+      if (!drag) drawOverlay();
+    });
+
+    const closeDialog = () => {
+      if (drag && drag.timer) clearInterval(drag.timer);
+      if (rafId) cancelAnimationFrame(rafId);
+      ov.remove();
+    };
+    cancelBtn.onclick = () => {
+      if (running) { running.cancelled = true; return; }
+      closeDialog();
+      if (window.setStatus) setStatus('🫠 Liquify cancelado — camada intacta.');
+    };
+    ov.addEventListener('pointerdown', e => {
+      if (e.target === ov && !running) closeDialog();
+    });
+    ov.addEventListener('keydown', e => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        if (running) running.cancelled = true;
+        else closeDialog();
+        return;
+      }
+      if (running || /INPUT|SELECT|TEXTAREA/.test(
+          (e.target && e.target.tagName) || '')) return;
+      const tools = Object.keys(LIQUIFY_TOOLS);
+      if (e.key >= '1' && e.key <= '7') {
+        mode = 'liquify';
+        tool = tools[Number(e.key) - 1];
+        syncAll();
+      } else if (e.key === '[' || e.key === ']') {
+        brushRadius = clampNum(
+          brushRadius * (e.key === '[' ? 0.85 : 1.18), 4, 1200, brushRadius);
+        sizeRow._sync();
+        drawOverlay();
+      } else if (mode === 'mesh' && meshSel >= 0 &&
+                 e.key.startsWith('Arrow')) {
+        e.preventDefault();
+        const step = e.shiftKey ? 10 : 1;
+        if (e.key === 'ArrowLeft') mesh.offsets[meshSel * 2] -= step;
+        if (e.key === 'ArrowRight') mesh.offsets[meshSel * 2] += step;
+        if (e.key === 'ArrowUp') mesh.offsets[meshSel * 2 + 1] -= step;
+        if (e.key === 'ArrowDown') mesh.offsets[meshSel * 2 + 1] += step;
+        liquifyBakeMesh(mesh, meshField);
+        renderPreview(null);
+      }
+    });
+
+    applyBtn.onclick = async () => {
+      if (running || activeMoved() < 0.01) return;
+      const ctx = onMask ? layer.mask.ctx : layer.ctx;
+      const inputData = ctx.getImageData(0, 0, state.w, state.h).data;
+      const job = createLiquifyJob(inputData, state.w, state.h,
+        activeField(), {
+          selectionAlpha: onlySelection && hasSelection()
+            ? selectionAlphaPlane() : null,
+          maskRgba: limitByMask && layer.mask && !onMask
+            ? scaledMaskRgba(layer, state.w, state.h) : null,
+        });
+      if (!job) return;
+      running = { cancelled: false };
+      progressWrap.style.display = 'flex';
+      progressFill.style.width = '0%';
+      progressLabel.textContent = 'Aplicando deformação… 0%';
+      syncApply();
+      const big = state.w * state.h > 400000;
+      while (!job.done && !running.cancelled) {
+        job.step();
+        const pct = Math.round(job.progress * 100);
+        progressFill.style.width = pct + '%';
+        progressLabel.textContent = 'Aplicando deformação… ' + pct + '%';
+        if (big && !job.done) {
+          await new Promise(res => setTimeout(res, 0));
+        }
+      }
+      const wasCancelled = running.cancelled;
+      running = null;
+      progressWrap.style.display = 'none';
+      syncApply();
+      if (wasCancelled || !job.result()) {
+        if (window.setStatus) setStatus('🫠 Aplicação cancelada — nada foi gravado, camada intacta.');
+        return; // painel fica aberto com o campo preservado
+      }
+      pushUndo();
+      detachCowLayer(layer);
+      const outCtx = onMask ? layer.mask.ctx : layer.ctx;
+      const out = outCtx.createImageData(state.w, state.h);
+      out.data.set(job.result());
+      outCtx.putImageData(out, 0, 0);
+      if (onMask) touchMask(layer);
+      touchLayerPixels(layer);
+      state._thumbDirty = true;
+      renderLayersList();
+      renderAll();
+      closeDialog();
+      if (window.setStatus) setStatus('🫠 ' +
+        (mode === 'mesh' ? 'Malha de deformação aplicada' : 'Liquify aplicado') +
+        ' em "' + layer.name + '"' + (onMask ? ' (máscara)' : '') +
+        (onlySelection && hasSelection() ? ' (só na seleção)' : '') +
+        ' — um Ctrl+Z desfaz.');
+    };
+
+    syncAll();
+    overlay.focus();
+  }
   function showLayerContextMenu(e, idx) {
     e.preventDefault();
     e.stopPropagation();
@@ -13747,6 +18294,12 @@
       case 'duplicate': duplicateLayerAt(idx); break;
       case 'edit-adjustment': window.edEditAdjustment(idx); break;
       case 'adjust-add': window.edOpenAdjustmentPicker(idx); break;
+      case 'edit-smartfilter': window.edEditSmartFilter(idx); break;
+      case 'filter-gallery': window.edOpenFilterGallery(idx); break;
+      case 'liquify': window.edOpenLiquify(idx); break;
+      case 'blend-options': window.edOpenBlendOptions(idx); break;
+      case 'layer-style': window.edOpenLayerStyle(idx); break;
+      case 'layer-style-toggle': window.edToggleLayerStyle(idx); break;
       case 'vector-add': window.edAddVectorLayer(idx); break;
       case 'panel-add': window.edAddPanel(idx); break;
       case 'balloon-add': window.edAddBalloon(idx); break;
@@ -13850,8 +18403,13 @@
       '<label class="chk"><input id="ed-lp-visible" type="checkbox"' + (l.visible ? ' checked' : '') + '> Visível</label>' +
       '<label>Opacidade (%) <input id="ed-lp-opacity" type="number" min="0" max="100" value="' + Math.round(l.opacity * 100) + '" style="width:70px"></label>' +
       '<label>Mesclagem <select id="ed-lp-blend">' + blendOpts + '</select></label>' +
+      '<label>Preenchimento/fill (%) <input id="ed-lp-fill" type="number" min="0" max="100" value="' + Math.round(layerFillOpacity(l) * 100) + '" style="width:70px"></label>' +
       (l.isGroup
-        ? '<label class="chk"><input id="ed-lp-collapsed" type="checkbox"' + (l.collapsed ? ' checked' : '') + '> Pasta recolhida</label>'
+        ? '<label>Grupo <select id="ed-lp-group-mode">' +
+          '<option value="pass-through"' + (groupIsIsolated(l) ? '' : ' selected') + '>Pass-through (atravessa)</option>' +
+          '<option value="isolated"' + (groupIsIsolated(l) ? ' selected' : '') + '>Isolado (compõe dentro)</option>' +
+          '</select></label>' +
+          '<label class="chk"><input id="ed-lp-collapsed" type="checkbox"' + (l.collapsed ? ' checked' : '') + '> Pasta recolhida</label>'
         : '<label class="chk"><input id="ed-lp-linked" type="checkbox"' + (l.linked ? ' checked' : '') + '> Vinculada (🔗)</label>' +
           '<label class="chk"><input id="ed-lp-ref" type="checkbox"' + (l.isRef ? ' checked' : '') + '> Referência/guia (📌, nunca exportada)</label>' +
           (l.isGuide3D ? '<label class="chk"><input id="ed-lp-exportable" type="checkbox"' + (l.exportable ? ' checked' : '') + '> Exportável</label>' : '') +
@@ -13885,8 +18443,12 @@
         visible: ov.querySelector('#ed-lp-visible').checked,
         opacity: (Number(ov.querySelector('#ed-lp-opacity').value) || 0) / 100,
         blend: ov.querySelector('#ed-lp-blend').value,
+        fillOpacity: (Number(ov.querySelector('#ed-lp-fill').value) || 0) / 100,
       };
-      if (l.isGroup) props.collapsed = ov.querySelector('#ed-lp-collapsed').checked;
+      if (l.isGroup) {
+        props.collapsed = ov.querySelector('#ed-lp-collapsed').checked;
+        props.groupMode = ov.querySelector('#ed-lp-group-mode').value;
+      }
       else {
         props.linked = ov.querySelector('#ed-lp-linked').checked;
         props.isRef = ov.querySelector('#ed-lp-ref').checked;
@@ -15090,8 +19652,10 @@
       return;
     }
     if (isAdjustmentLayer(state.layers[state.activeLayer]) ||
-        isAdjustmentLayer(state.layers[state.activeLayer - 1])) {
-      if (window.setStatus) setStatus('◐ Mesclar com a de baixo não vale para camada de ajuste (o efeito é sobre o composto) — use Mesclar visíveis para queimar o ajuste, ou exclua/desligue o ajuste.');
+        isAdjustmentLayer(state.layers[state.activeLayer - 1]) ||
+        isSmartFilterLayer(state.layers[state.activeLayer]) ||
+        isSmartFilterLayer(state.layers[state.activeLayer - 1])) {
+      if (window.setStatus) setStatus('◐🪄 Mesclar com a de baixo não vale para ajuste/filtro inteligente (o efeito é sobre o composto) — use Mesclar visíveis para queimar o efeito, ou exclua/desligue a camada.');
       return;
     }
     pushUndo();
@@ -15099,13 +19663,32 @@
     const bot = state.layers[state.activeLayer - 1];
     detachCowLayer(bot); // mesclar desenha na de baixo (snapshot 4.1)
     const plan = clipBasePlan(state.layers);
-    const src = plan[state.activeLayer] === state.activeLayer - 1
-      ? clippedCanvas(top, bot) : maskedCanvas(top);
-    bot.ctx.save();
-    bot.ctx.globalAlpha = top.opacity;
-    bot.ctx.globalCompositeOperation = top.blend || 'source-over';
-    bot.ctx.drawImage(src, 0, 0);
-    bot.ctx.restore();
+    // Mesclar queima o estilo da de cima (aparência preservada); o
+    // estilo da de baixo continua valendo sobre o resultado, como
+    // no Photoshop (a camada resultante herda a de baixo).
+    const topFill = layerFillOpacity(top);
+    const topStyled = layerCanStyle(top) && layerStyleActive(top.layerStyle);
+    const src = styledCanvas(top,
+      plan[state.activeLayer] === state.activeLayer - 1 ? bot : null,
+      { fillOpacity: topFill });
+    if (layerNeedsPixelComposite(top) || topFill < 1) {
+      // Modo novo/blend-if/fill: queima por pixel sobre o raster da
+      // de baixo (blend contra ela, como o mesclar de sempre).
+      const img = bot.ctx.getImageData(0, 0, state.w, state.h);
+      const srcImg = src.getContext('2d', { willReadFrequently: true })
+        .getImageData(0, 0, state.w, state.h);
+      compositeBlendRgba(img.data, srcImg.data, state.w, state.h, {
+        blend: top.blend, blendIf: top.blendIf,
+        alphaScale: top.opacity * (topStyled ? 1 : topFill),
+      });
+      bot.ctx.putImageData(img, 0, 0);
+    } else {
+      bot.ctx.save();
+      bot.ctx.globalAlpha = top.opacity;
+      bot.ctx.globalCompositeOperation = normalizeBlendMode(top.blend);
+      bot.ctx.drawImage(src, 0, 0);
+      bot.ctx.restore();
+    }
     if (isVectorLayer(bot)) { delete bot.kind; delete bot.vector; }
     if (isComicLayer(bot)) { delete bot.kind; delete bot.balloon; delete bot.tone; }
     if (isLinkedLayer(bot)) { delete bot.kind; delete bot.linkSource; }
@@ -15134,13 +19717,13 @@
         !confirm('🧩 Mesclar desvincula o(s) objeto(s) inteligente(s): viram pixels e param de acompanhar a fonte (Ctrl+Z desfaz). Mesclar assim mesmo?')) {
       return;
     }
-    if (picked.some(l => isAdjustmentLayer(l))) {
-      const adjIdx0 = state.layers.findIndex(l => picked.includes(l) && isAdjustmentLayer(l));
+    if (picked.some(l => isAdjustmentLayer(l) || isSmartFilterLayer(l))) {
+      const adjIdx0 = state.layers.findIndex(l => picked.includes(l) && (isAdjustmentLayer(l) || isSmartFilterLayer(l)));
       const belowOutside0 = state.layers.slice(0, adjIdx0).some(l =>
         !l.isGroup && !picked.includes(l) && resolveLayerProps(l).visible &&
         !resolveLayerProps(l).isRef);
       if (belowOutside0) {
-        alert('◐ O ajuste afeta camadas abaixo que não entraram na mescla. Use "Mesclar visíveis" para queimar o ajuste sem mudar a aparência.');
+        alert('◐🪄 O ajuste/filtro inteligente afeta camadas abaixo que não entraram na mescla. Use "Mesclar visíveis" para queimar o efeito sem mudar a aparência.');
         return;
       }
     }
@@ -15153,13 +19736,27 @@
       out.panelHiddenFrame = !!panelOwner.panelHiddenFrame;
       if (panelOwner.panelFrame) out.panelFrame = JSON.parse(JSON.stringify(panelOwner.panelFrame));
     }
-    if (picked.some(l => isAdjustmentLayer(l))) {
-      // Ajuste no subconjunto: compõe só o que entrou, em ordem. Se há
+    const pickedAdvanced = picked.some(l =>
+      layerNeedsPixelComposite(l) || layerFillOpacity(l) < 1 ||
+      (l.groupId && groupIsIsolated(findGroup(l.groupId))));
+    if (picked.some(l => isAdjustmentLayer(l) || isSmartFilterLayer(l)) ||
+        pickedAdvanced) {
+      // Ajuste/mesclagem avançada no subconjunto: compõe só o que
+      // entrou, em ordem (grupo isolado só isola se todas as filhas
+      // visíveis entraram; senão o subconjunto compõe direto). Se há
       // camada visível abaixo do ajuste fora do subconjunto, o efeito
       // sobre ela se perderia — bloqueia em vez de mudar a aparência.
       const included = state.layers.map(l => picked.includes(l));
+      const isolatedWhole = state.layers.every(l =>
+        !l.isGroup || !groupIsIsolated(l) ||
+        groupDescendantIndices(state.layers, l).every(j => {
+          const x = state.layers[j];
+          return x.isGroup || !resolveLayerProps(x).visible ||
+            resolveLayerProps(x).isRef || picked.includes(x);
+        }));
       const comp = composeLayersToCanvas(state.layers, state.w, state.h, {
         included, useCache: false, drawPanelFrames: true, tag: 'merge',
+        flattenIsolated: !isolatedWhole,
       });
       out.ctx.drawImage(comp, 0, 0);
       const firstIdx2 = state.layers.findIndex(l => picked.includes(l));
@@ -15180,15 +19777,15 @@
       if (base && !picked.includes(base)) return;
       const rp = resolveLayerProps(l);
       out.ctx.save();
-      out.ctx.globalAlpha = rp.opacity;
-      out.ctx.globalCompositeOperation = l.blend || 'source-over';
+      out.ctx.globalAlpha = rp.opacity * layerFillOpacity(l);
+      out.ctx.globalCompositeOperation = normalizeBlendMode(l.blend);
       if (rp.panelPoly && !rp.panelOverflow) {
         out.ctx.beginPath();
         rp.panelPoly.forEach(([px, py], k) => { if (k === 0) out.ctx.moveTo(px, py); else out.ctx.lineTo(px, py); });
         out.ctx.closePath();
         out.ctx.clip();
       }
-      out.ctx.drawImage(base ? clippedCanvas(l, base) : maskedCanvas(l), 0, 0);
+      out.ctx.drawImage(styledCanvas(l, base, { fillOpacity: layerFillOpacity(l) }), 0, 0);
       out.ctx.restore();
     });
     const firstIdx = state.layers.findIndex(l => picked.includes(l));
@@ -15225,10 +19822,32 @@
   window.edSetLayerBlend = function (val) {
     const cur = curLayer();
     if (!cur) return;
-    cur.blend = val || 'source-over';
+    cur.blend = normalizeBlendMode(val);
+    if (cur.isGroup && cur.blend !== 'source-over' &&
+        normalizeGroupMode(cur.groupMode) !== 'isolated') {
+      // Blend de pasta só vale isolando (pass-through ignora).
+      cur.groupMode = 'isolated';
+      if (window.setStatus) setStatus('📁 Pasta "' + cur.name +
+        '" virou grupo isolado: o modo de mesclagem dela passa a ' +
+        'valer sobre o composto abaixo (filhas compõem entre si).');
+      renderLayersList();
+    }
     state._thumbDirty = true;
     renderAll();
     actRecord('layer_blend', { mode: cur.blend }); // ações (4.2)
+  };
+
+  window.edSetLayerFill = function (val) {
+    const cur = curLayer();
+    if (!cur) return;
+    const fill = Math.max(0, Math.min(1, parseInt(val, 10) / 100));
+    if (fill < 1) cur.fillOpacity = fill; else delete cur.fillOpacity;
+    state._thumbDirty = true;
+    const pct = Math.round(fill * 100) + '%';
+    if ($('ed-fill-lbl')) $('ed-fill-lbl').textContent = pct;
+    renderAll();
+    actRecord('layer_fill',
+      { value: Math.round(fill * 100) }); // coalesce (4.2)
   };
 
   // ---------------- Desenho & Remoção de Fundo ----------------
@@ -15327,7 +19946,7 @@
     if (!aligned || !state.cloneOffset) state.cloneOffset = { x: state.cloneSrc.x - pt.x, y: state.cloneSrc.y - pt.y };
     const all = ($('ed-clone-sample')?.value || 'layer') === 'all';
     const l = curLayer();
-    const src = all ? flattenToCanvas() : (() => { const c = document.createElement('canvas'); c.width = state.w; c.height = state.h; c.getContext('2d').drawImage(maskedCanvas(l), 0, 0); return c; })();
+    const src = all ? flattenToCanvas() : (() => { const c = document.createElement('canvas'); c.width = state.w; c.height = state.h; c.getContext('2d').drawImage(styledCanvas(l, null, { fillOpacity: layerFillOpacity(l) }), 0, 0); return c; })();
     state.cloneJob = { src, ox: state.cloneOffset.x, oy: state.cloneOffset.y };
     return true;
   }
@@ -15452,6 +20071,10 @@
   window.edRemoveBgCorners = function () {
     const l = curLayer();
     if (!l) return;
+    if ((isSmartFilterLayer(l) || isAdjustmentLayer(l)) && !editingMask(l)) {
+      if (window.setStatus) setStatus('🪄◐ Remover fundo é operação raster — em ajuste/filtro inteligente use a máscara 🎭.');
+      return;
+    }
     if (isLinkedLayer(l) && !editingMask(l)) {
       if (window.setStatus) setStatus('🧩 Remover fundo é operação raster — na vinculada use a máscara 🎭 ou desvincule antes.');
       return;
@@ -15484,6 +20107,10 @@
   window.edRemoveSelectedColor = function () {
     const l = curLayer();
     if (!l) return;
+    if ((isSmartFilterLayer(l) || isAdjustmentLayer(l)) && !editingMask(l)) {
+      if (window.setStatus) setStatus('🪄◐ Remover cor é operação raster — em ajuste/filtro inteligente use a máscara 🎭.');
+      return;
+    }
     if (isLinkedLayer(l) && !editingMask(l)) {
       if (window.setStatus) setStatus('🧩 Remover cor é operação raster — na vinculada use a máscara 🎭 ou desvincule antes.');
       return;
@@ -15538,7 +20165,7 @@
   window.edApplyTranspColor = function (allLayers) {
     const keyHex = $('ed-transp-color')?.value || '#ff00ff';
     const all = allLayers ? state.layers : [curLayer()].filter(Boolean);
-    const targets = all.filter(l => (!isVectorLayer(l) && !isLinkedLayer(l)) || editingMask(l));
+    const targets = all.filter(l => (!isVectorLayer(l) && !isLinkedLayer(l) && !isSmartFilterLayer(l) && !isAdjustmentLayer(l)) || editingMask(l));
     if (targets.length < all.length && window.setStatus) {
       setStatus('✒🧩 Camada(s) vetorial(is)/vinculada(s) pulada(s) na cor transparente (operação raster dessincronizaria o editável/fonte).');
     }
@@ -15956,17 +20583,23 @@
     });
     const layers = payload.layers || [];
     const imgs = await Promise.all(layers.map(ld => loadImg(ld.data_url)));
+    const styleSrcs = await Promise.all(
+      layers.map(ld => loadImg(ld.style_source_data_url)));
     const masks = await Promise.all(layers.map(ld => loadImg(ld.mask_data_url)));
     // Página parceira com ajuste: compõe a pilha inteira (fundo branco,
     // como o achatado do spread) com o mesmo compositor do palco.
-    if (layers.some(ld => normalizeAdjustment(ld.adjustment))) {
+    if (layers.some(ld => normalizeAdjustment(ld.adjustment) ||
+        normalizeSmartFilter(ld.smartFilter) ||
+        layerStyleActive(ld.layerStyle) ||
+        layerNeedsPixelComposite(ld) ||
+        (ld.isGroup && groupIsIsolated(ld)))) {
       const pseudo = layers.map((ld, i) => {
         const nl = createLayer(ld.name || 'Camada', w, h);
         nl.id = ld.id || nl.id;
         nl.visible = ld.visible !== false;
         nl.opacity = ld.opacity != null ? ld.opacity : 1;
-        nl.blend = ld.blend || 'source-over';
         if (ld.isGroup) nl.isGroup = true;
+        copyBlendProps(ld, nl);
         if (ld.groupId) nl.groupId = ld.groupId;
         if (ld.isRef) nl.isRef = true;
         if (ld.isGuide3D) nl.isGuide3D = true;
@@ -15979,7 +20612,14 @@
         if (ld.clipToBelow) nl.clipToBelow = true;
         const adj = normalizeAdjustment(ld.adjustment);
         if (adj && !nl.isGroup) { nl.kind = 'adjustment'; nl.adjustment = adj; }
-        if (imgs[i] && !nl.isGroup && !isAdjustmentLayer(nl)) nl.ctx.drawImage(imgs[i], 0, 0, w, h);
+        const smart = !adj ? normalizeSmartFilter(ld.smartFilter) : null;
+        if (smart && ld.kind === 'smartfilter' && !nl.isGroup) {
+          nl.kind = 'smartfilter'; nl.smartFilter = smart;
+        }
+        const _st = normalizeLayerStyle(ld.layerStyle);
+        if (_st && layerCanStyle(nl)) nl.layerStyle = _st;
+        const _img = (nl.layerStyle && styleSrcs[i]) ? styleSrcs[i] : imgs[i];
+        if (_img && !nl.isGroup && !isAdjustmentLayer(nl)) nl.ctx.drawImage(_img, 0, 0, w, h);
         if (masks[i] && !nl.isGroup) {
           const mc = makeMaskCanvas(w, h, '#ffffff');
           mc.getContext('2d').drawImage(masks[i], 0, 0, w, h);
@@ -15992,7 +20632,8 @@
         const grp = l.groupId ? groupOf(l.groupId) : null;
         return {
           visible: !!l.visible && (grp ? !!grp.visible : true),
-          opacity: grp ? l.opacity * grp.opacity : l.opacity,
+          opacity: (grp && !groupIsIsolated(grp))
+            ? l.opacity * grp.opacity : l.opacity,
           isRef: !!l.isRef || (grp ? !!grp.isRef : false),
           panelPoly: l.panelPoly || (grp ? grp.panelPoly : null),
           panelOverflow: !!(l.panelOverflow || (grp && grp.panelOverflow)),
@@ -16059,8 +20700,10 @@
       const overflowLd = ld.panelPoly ? ld.panelOverflow
         : (grpLd ? grpLd.panelOverflow : false);
       octx.save();
-      octx.globalAlpha = ld.opacity != null ? ld.opacity : 1;
-      octx.globalCompositeOperation = ld.blend || 'source-over';
+      octx.globalAlpha = (ld.opacity != null ? ld.opacity : 1) *
+        layerFillOpacity(ld) *
+        (grpLd && !groupIsIsolated(grpLd) ? grpLd.opacity : 1);
+      octx.globalCompositeOperation = normalizeBlendMode(ld.blend);
       if (polyLd && !overflowLd) {
         octx.beginPath();
         polyLd.forEach(([px, py], k) => { if (k === 0) octx.moveTo(px, py); else octx.lineTo(px, py); });
@@ -16136,6 +20779,10 @@
     const disp = $('ed-display');
     if (!vp || !disp) return;
     const rect = vp.getBoundingClientRect();
+    // Palco escondido (aba fechada): não encolhe o canvas para 1×1 —
+    // ao reaparecer ele seria esticado pelo CSS como um borrão preto
+    // até o próximo render. Quem repinta é o ResizeObserver/fit.
+    if (rect.width < 1 || rect.height < 1) return;
     const vpW = Math.max(1, Math.floor(rect.width));
     const vpH = Math.max(1, Math.floor(rect.height));
     if (disp.width !== vpW || disp.height !== vpH) {
@@ -16256,8 +20903,10 @@
       if (!rp.visible) return;
       if (!l.isGroup) {
         ctx.save();
-        ctx.globalAlpha = rp.opacity;
-        ctx.globalCompositeOperation = l.blend || 'source-over';
+        // Direto só sem mesclagem avançada/estilo (senão compositor):
+        // fill multiplica o alfa igual à opacidade.
+        ctx.globalAlpha = rp.opacity * layerFillOpacity(l);
+        ctx.globalCompositeOperation = normalizeBlendMode(l.blend);
         if (rp.panelPoly && !rp.panelOverflow) {
           ctx.beginPath();
           rp.panelPoly.forEach(([px, py], k) => {
@@ -16278,8 +20927,8 @@
         } else if (clipPlan[idx] >= 0 && !resolveLayerProps(state.layers[clipPlan[idx]]).visible) {
           // Base oculta: a recortada some junto (como no Photoshop).
         } else {
-          const src = clipPlan[idx] >= 0
-            ? clippedCanvas(l, state.layers[clipPlan[idx]]) : maskedCanvas(l);
+          const src = styledCanvas(l,
+            clipPlan[idx] >= 0 ? state.layers[clipPlan[idx]] : null);
           ctx.drawImage(src, ox, oy, drawW, drawH);
         }
         if (idx === state.activeLayer && state.floatingSel && !state.selDrag) {
@@ -17246,6 +21895,11 @@
       if (!quickMaskOn() && isAdjustmentLayer(l) && !editingMask(l) &&
           !['pan', 'eyedropper', 'select', 'lasso', 'lasso_free'].includes(state.tool)) {
         if (window.setStatus) setStatus('◐ Camada de ajuste não tem pixels — edite os parâmetros (duplo clique na camada) ou pinte a máscara dela (🎭).');
+        return;
+      }
+      if (!quickMaskOn() && isSmartFilterLayer(l) && !editingMask(l) &&
+          !['pan', 'eyedropper', 'select', 'lasso', 'lasso_free'].includes(state.tool)) {
+        if (window.setStatus) setStatus('🪄 Filtro inteligente não tem pixels próprios — edite os parâmetros (duplo clique na camada) ou pinte a máscara dele (🎭).');
         return;
       }
       if (!quickMaskOn() && isVectorLayer(l) && !editingMask(l) &&
@@ -18325,7 +22979,7 @@
       if (e.code === 'Space') { state.spaceDown = false; vp.style.cursor = state.tool === 'pan' ? 'grab' : 'crosshair'; }
     });
     window.addEventListener('resize', () => {
-      if ($('view-editor')?.classList.contains('active')) renderAll();
+      if ($('view-editors')?.classList.contains('active')) renderAll();
     });
     if (window.ResizeObserver) {
       try { new ResizeObserver(() => onViewportResize()).observe(vp); } catch (e) { /* navegador antigo: segue sem */ }
@@ -18377,8 +23031,8 @@
       if (rp.isRef && !(opts && opts.previewRaster && l.kind !== 'bleed-marks')) return;
       if (!l.isGroup) {
         octx.save();
-        octx.globalAlpha = rp.opacity;
-        octx.globalCompositeOperation = l.blend || 'source-over';
+        octx.globalAlpha = rp.opacity * layerFillOpacity(l);
+        octx.globalCompositeOperation = normalizeBlendMode(l.blend);
         if (rp.panelPoly && !rp.panelOverflow) {
           octx.beginPath();
           rp.panelPoly.forEach(([px, py], k) => { if (k === 0) octx.moveTo(px, py); else octx.lineTo(px, py); });
@@ -18388,8 +23042,8 @@
         if (clipPlan[idx] >= 0 && !included[clipPlan[idx]]) {
           // Base fora do achatado (oculta/referência): recortada fora também.
         } else {
-          const src = clipPlan[idx] >= 0
-            ? clippedCanvas(l, state.layers[clipPlan[idx]]) : maskedCanvas(l);
+          const src = styledCanvas(l,
+            clipPlan[idx] >= 0 ? state.layers[clipPlan[idx]] : null);
           octx.drawImage(src, 0, 0);
         }
         octx.restore();
@@ -18896,7 +23550,7 @@
 
   // Precisa do projeto editável? (mais de uma camada ou recursos que se perdem ao achatar)
   function needsBtpic() {
-    return state.layers.length > 1 || state.layers.some(l => l.isGroup || l.isRef || l.isGuide3D || l.panelPoly || isVectorLayer(l) || l.mask || isComicLayer(l) || isLinkedLayer(l) || l.clipToBelow || isAdjustmentLayer(l) || l.opacity < 1 || (l.blend && l.blend !== 'source-over'));
+    return state.layers.length > 1 || state.layers.some(l => l.isGroup || l.isRef || l.isGuide3D || l.panelPoly || isVectorLayer(l) || l.mask || isComicLayer(l) || isLinkedLayer(l) || l.clipToBelow || isAdjustmentLayer(l) || isSmartFilterLayer(l) || l.opacity < 1 || (l.blend && l.blend !== 'source-over'));
   }
 
   window.edSaveBtpic = async function (baseName, dest) {
@@ -18929,8 +23583,8 @@
         nl.id = ld.id || nl.id;
         nl.visible = ld.visible !== false;
         nl.opacity = ld.opacity != null ? ld.opacity : 1;
-        nl.blend = ld.blend || 'source-over';
         if (ld.isGroup) nl.isGroup = true;
+        copyBlendProps(ld, nl);
         if (ld.groupId) nl.groupId = ld.groupId;
         if (ld.collapsed) nl.collapsed = true;
         if (ld.linked) nl.linked = true;
@@ -18965,19 +23619,34 @@
       const _link = (!_adj && !_vec && !_bal && !_tone && !nl.isGroup)
         ? normalizeLinkSource(ld.linkSource) : null;
       if (_link && ld.kind === 'linked') { nl.kind = 'linked'; nl.linkSource = _link; }
-      if (ld.data_url && !nl.isGroup && !isAdjustmentLayer(nl)) {
+      // Filtro inteligente: parâmetros válidos viram camada reeditável
+      // (o data_url é o raster de reserva); inválido/futuro segue
+      // como raster do data_url, sem fingir (fallback).
+      const _smart = (!_adj && !_vec && !_bal && !_tone && !_link && !nl.isGroup)
+        ? normalizeSmartFilter(ld.smartFilter) : null;
+      if (_smart && ld.kind === 'smartfilter') {
+        nl.kind = 'smartfilter'; nl.smartFilter = _smart;
+      }
+      // Estilo de camada (5.3): parâmetros válidos voltam editáveis
+      // e a fonte é o raster SEM estilo; inválido/futuro segue como
+      // raster do data_url (que já vem estilizado), sem fingir.
+      const _style = normalizeLayerStyle(ld.layerStyle);
+      if (_style && layerCanStyle(nl)) nl.layerStyle = _style;
+      const _srcUrl = (nl.layerStyle && ld.style_source_data_url)
+        ? ld.style_source_data_url : ld.data_url;
+      if (_srcUrl && !nl.isGroup && !isAdjustmentLayer(nl)) {
         await new Promise(res => {
           const im = new Image();
           im.onload = () => { nl.ctx.drawImage(im, 0, 0, w, h); res(); };
           im.onerror = res;
-          im.src = ld.data_url;
+          im.src = _srcUrl;
         });
       }
       if (isVectorLayer(nl)) {
         // Cache lazy: com raster no arquivo, ele é o cache válido e
         // nada re-renderiza até editar; sem raster, renderiza agora.
         nl._vecVer = 1;
-        if (ld.data_url) nl._vecCacheVer = 1;
+        if (_srcUrl) nl._vecCacheVer = 1;
         else renderVectorLayer(nl, true);
       }
       if (isLinkedLayer(nl)) {
@@ -18985,12 +23654,12 @@
         // é verificada em seguida (lazy, scheduleLinkedCheck).
         nl._linkVer = 1;
         nl._linkCacheVer = 1;
-        nl._linkStatus = ld.data_url ? '' : 'broken';
-        nl._linkError = ld.data_url ? '' : 'Sem raster de reserva no arquivo.';
+        nl._linkStatus = _srcUrl ? '' : 'broken';
+        nl._linkError = _srcUrl ? '' : 'Sem raster de reserva no arquivo.';
       }
       if (isComicLayer(nl)) {
         nl._comicVer = 1;
-        if (ld.data_url) nl._comicCacheVer = 1;
+        if (_srcUrl) nl._comicCacheVer = 1;
         else ensureComicRaster(nl);
         if (isBalloonLayer(nl)) {
           nl._balloonOverflow = balloonTextLayout(nl.balloon,
@@ -20332,6 +25001,31 @@
     return btoa(bin);
   }
 
+  // Estilo no PSD (5.3): raster já estilizado a partir do cru (a
+  // máscara/clipping viajam nos campos próprios e reaplicam por
+  // cima; sombra fora do recorte pode ser cortada — aviso no
+  // exportar). Parâmetros não viajam editáveis no PSD.
+  function styledRawCanvas(l) {
+    ensureVectorRaster(l); ensureComicRaster(l); ensureLinkedRaster(l);
+    if (!layerCanStyle(l) || !layerStyleActive(l.layerStyle)) return l.canvas;
+    const w = l.canvas.width, h = l.canvas.height;
+    const img = l.ctx.getImageData(0, 0, w, h);
+    img.data.set(applyLayerStyleRgba(img.data, w, h, l.layerStyle, {}));
+    const tmp = makeMaskCanvas(w, h);
+    tmp.getContext('2d').putImageData(img, 0, 0);
+    return tmp;
+  }
+  function psdRasterSuffix(l) {
+    const parts = [];
+    if (isVectorLayer(l)) parts.push('vetor rasterizado');
+    if (isBalloonLayer(l)) parts.push('balão rasterizado');
+    if (isToneLayer(l)) parts.push('retícula rasterizada');
+    if (isLinkedLayer(l)) parts.push('vinculada rasterizada');
+    if (layerCanStyle(l) && layerStyleActive(l.layerStyle)) {
+      parts.push('estilo rasterizado');
+    }
+    return parts.length ? ' (' + parts.join(' + ') + ')' : '';
+  }
   function layerRgbaForExport(l) {
     ensureVectorRaster(l); ensureComicRaster(l); ensureLinkedRaster(l);
     const rp = resolveLayerProps(l);
@@ -20345,7 +25039,7 @@
       rp.panelPoly.forEach(([px, py], k) => { if (k === 0) tctx.moveTo(px, py); else tctx.lineTo(px, py); });
       tctx.closePath();
       tctx.clip();
-      tctx.drawImage(l.canvas, 0, 0);
+      tctx.drawImage(styledRawCanvas(l), 0, 0);
       tctx.restore();
       if (!rp.panelHiddenFrame && !l.groupId) {
         tctx.save();
@@ -20359,7 +25053,9 @@
       }
       return u8ToBase64(tctx.getImageData(0, 0, state.w, state.h).data);
     }
-    return u8ToBase64(l.ctx.getImageData(0, 0, state.w, state.h).data);
+    const raw = styledRawCanvas(l);
+    return u8ToBase64(raw.getContext('2d', { willReadFrequently: true })
+      .getImageData(0, 0, state.w, state.h).data);
   }
 
   function maskBytesB64(l) {
@@ -20372,9 +25068,18 @@
     return u8ToBase64(out);
   }
   function psdLayerFields(l) {
+    // Mesclagem avançada (5.4) mapeia nativo no PSD: fill vira
+    // iOpa, blend-if vira blending ranges, grupo pass-through vira
+    // 'pass'. Com estilo ativo o fill já vai queimado no raster
+    // estilizado (conteúdo escalado, efeito não) e o iOpa fica 100%
+    // para o Photoshop não escalar o efeito junto.
+    const styled = layerCanStyle(l) && layerStyleActive(l.layerStyle);
     return { clipToBelow: !!l.clipToBelow,
              maskEnabled: l.mask ? l.mask.enabled !== false : true,
-             mask_b64: maskBytesB64(l) };
+             mask_b64: maskBytesB64(l),
+             fillOpacity: styled ? 1 : layerFillOpacity(l),
+             blendIf: blendIfActive(l.blendIf)
+               ? normalizeBlendIf(l.blendIf) : null };
   }
   // Ajuste no PSD: rasterizado com aviso (não fingimos adjustment layer
   // do Photoshop). A camada raster leva o RGB já ajustado/mesclado do
@@ -20412,11 +25117,21 @@
         state.w, state.h, state.w, state.h);
     }
     const maskRgba = scaledMaskRgba(l, state.w, state.h);
+    const belowRgb = new Uint8ClampedArray(img.data);
     applyAdjustmentRgba(img.data, l.adjustment, {
-      inPlace: true, opacity: 1, blend: l.blend || 'source-over',
+      inPlace: true, opacity: 1, blend: l.blend, width: state.w,
     });
     for (let i = 0, px = 0; i + 3 < img.data.length; i += 4, px++) {
-      let strength = rp.opacity;
+      let strength = rp.opacity * layerFillOpacity(l);
+      if (blendIfActive(l.blendIf)) {
+        strength *= blendIfWeight(l.blendIf,
+          luminance255(img.data[i], img.data[i + 1], img.data[i + 2]),
+          luminance255(belowRgb[i], belowRgb[i + 1], belowRgb[i + 2]));
+      }
+      if (normalizeBlendMode(l.blend) === 'dissolve') {
+        strength = dissolveHash(px % state.w,
+          Math.floor(px / state.w)) < strength ? 1 : 0;
+      }
       if (maskRgba) {
         strength *= maskValue(maskRgba[i], maskRgba[i + 1],
           maskRgba[i + 2], maskRgba[i + 3]) / 255;
@@ -20425,6 +25140,68 @@
       img.data[i + 3] = Math.round(strength * belowAlpha[px]);
     }
     return u8ToBase64(img.data);
+  }
+  // Filtro inteligente no PSD: rasterizado com aviso, como o ajuste.
+  // RGB = composto com o efeito; alfa = força x alfa de baixo (sobre
+  // fundo opaco reproduz; o merged achatado continua exato).
+  function smartFilterRasterRgbaB64(l) {
+    const idx = state.layers.indexOf(l);
+    const included = state.layers.map(x => {
+      const rp = resolveLayerProps(x);
+      if (!rp.visible || rp.isRef || x.isGroup) return false;
+      if (x.isGuide3D) return !!x.exportable;
+      return true;
+    });
+    const below = composeLayersToCanvas(state.layers, state.w, state.h, {
+      included, upto: idx, useCache: false, drawPanelFrames: true,
+      tag: 'psd-smart-below',
+    });
+    const withFx = composeLayersToCanvas(state.layers, state.w, state.h, {
+      included, upto: idx + 1, useCache: false, drawPanelFrames: true,
+      tag: 'psd-smart',
+    });
+    const belowImg = below.getContext('2d')
+      .getImageData(0, 0, state.w, state.h);
+    const img = withFx.getContext('2d')
+      .getImageData(0, 0, state.w, state.h);
+    const rp = resolveLayerProps(l);
+    const plan = clipBasePlan(state.layers);
+    const baseIdx = plan[idx];
+    let clipAlpha = null;
+    if (baseIdx >= 0 || (rp.panelPoly && !rp.panelOverflow)) {
+      clipAlpha = clipAlphaOf(
+        baseIdx >= 0 ? state.layers[baseIdx] : null,
+        baseIdx >= 0 ? resolveLayerProps(state.layers[baseIdx]).opacity : 1,
+        (rp.panelPoly && !rp.panelOverflow) ? rp.panelPoly : null,
+        state.w, state.h, state.w, state.h);
+    }
+    const maskRgba = scaledMaskRgba(l, state.w, state.h);
+    for (let i = 0, px = 0; i + 3 < img.data.length; i += 4, px++) {
+      let strength = rp.opacity * layerFillOpacity(l);
+      if (blendIfActive(l.blendIf)) {
+        strength *= blendIfWeight(l.blendIf,
+          luminance255(img.data[i], img.data[i + 1], img.data[i + 2]),
+          luminance255(belowImg.data[i], belowImg.data[i + 1],
+                       belowImg.data[i + 2]));
+      }
+      if (maskRgba) {
+        strength *= maskValue(maskRgba[i], maskRgba[i + 1],
+          maskRgba[i + 2], maskRgba[i + 3]) / 255;
+      }
+      if (clipAlpha) strength *= clipAlpha[px] / 255;
+      img.data[i + 3] = Math.round(
+        Math.max(strength * belowImg.data[i + 3],
+                 Math.min(img.data[i + 3], strength * 255)));
+    }
+    return u8ToBase64(img.data);
+  }
+  function psdSmartFilterPayload(l) {
+    return {
+      name: l.name + ' (filtro inteligente rasterizado)', opacity: 1,
+      visible: !!l.visible, blend: 'source-over',
+      rgba_b64: smartFilterRasterRgbaB64(l),
+      clipToBelow: false, maskEnabled: true, mask_b64: '',
+    };
   }
   function psdAdjustmentPayload(l) {
     return {
@@ -20445,15 +25222,23 @@
           if (ch.groupId === l.id && !ch.isGroup && !resolveLayerProps(ch).isRef) {
             emitted.add(ch.id);
             out.push(isAdjustmentLayer(ch) ? psdAdjustmentPayload(ch)
-              : { name: ch.name + (isVectorLayer(ch) ? ' (vetor rasterizado)' : isBalloonLayer(ch) ? ' (balão rasterizado)' : isToneLayer(ch) ? ' (retícula rasterizada)' : isLinkedLayer(ch) ? ' (vinculada rasterizada)' : ''), opacity: ch.opacity, visible: !!ch.visible, blend: ch.blend || 'source-over', rgba_b64: layerRgbaForExport(ch), ...psdLayerFields(ch) });
+              : isSmartFilterLayer(ch) ? psdSmartFilterPayload(ch)
+              : { name: ch.name + psdRasterSuffix(ch), opacity: ch.opacity, visible: !!ch.visible, blend: normalizeBlendMode(ch.blend), rgba_b64: layerRgbaForExport(ch), ...psdLayerFields(ch) });
           }
         });
-        out.push({ name: l.name, opacity: l.opacity, visible: !!l.visible, blend: l.blend || 'source-over', section_type: l.collapsed ? 2 : 1, rgba_b64: '' });
+        out.push({ name: l.name, opacity: l.opacity, visible: !!l.visible,
+          blend: groupIsIsolated(l) ? normalizeBlendMode(l.blend)
+                                     : 'pass-through',
+          fillOpacity: layerFillOpacity(l),
+          blendIf: blendIfActive(l.blendIf)
+            ? normalizeBlendIf(l.blendIf) : null,
+          section_type: l.collapsed ? 2 : 1, rgba_b64: '' });
         emitted.add(l.id);
       } else if (!findGroup(l.groupId)) {
         emitted.add(l.id);
         out.push(isAdjustmentLayer(l) ? psdAdjustmentPayload(l)
-          : { name: l.name + (isVectorLayer(l) ? ' (vetor rasterizado)' : isBalloonLayer(l) ? ' (balão rasterizado)' : isToneLayer(l) ? ' (retícula rasterizada)' : isLinkedLayer(l) ? ' (vinculada rasterizada)' : ''), opacity: l.opacity, visible: !!l.visible, blend: l.blend || 'source-over', rgba_b64: layerRgbaForExport(l), ...psdLayerFields(l) });
+          : isSmartFilterLayer(l) ? psdSmartFilterPayload(l)
+          : { name: l.name + psdRasterSuffix(l), opacity: l.opacity, visible: !!l.visible, blend: normalizeBlendMode(l.blend), rgba_b64: layerRgbaForExport(l), ...psdLayerFields(l) });
       }
     });
     return out;
@@ -20496,6 +25281,29 @@
         'opaco e o achatado do PSD é exato, mas os parâmetros não ' +
         'viajam editáveis (sobre transparência/pasta com opacidade é ' +
         'aproximação). No .btpic o ajuste continua editável.\n\nExportar assim?')) {
+      return;
+    }
+    const smartCount = state.layers.filter(l =>
+      isSmartFilterLayer(l) && !resolveLayerProps(l).isRef).length;
+    if (smartCount && !confirm('🪄 Este documento tem ' + smartCount +
+        ' filtro(s) inteligente(s). No PSD eles vão RASTERIZADOS ' +
+        '("filtro inteligente rasterizado"): a aparência é preservada ' +
+        'sobre fundo opaco e o achatado do PSD é exato, mas os ' +
+        'parâmetros não viajam editáveis. No .btpic o filtro ' +
+        'continua reeditável.\n\nExportar assim?')) {
+      return;
+    }
+    const styleCount = state.layers.filter(l =>
+      layerCanStyle(l) && layerStyleActive(l.layerStyle) &&
+      !resolveLayerProps(l).isRef).length;
+    if (styleCount && !confirm('fx Este documento tem ' + styleCount +
+        ' camada(s) com estilo (contorno/sombra/brilho/relevo/' +
+        'sobreposição). No PSD o estilo vai RASTERIZADO ' +
+        '("estilo rasterizado"): a aparência é preservada e o ' +
+        'achatado do PSD é exato, mas os parâmetros não viajam ' +
+        'editáveis (sombra de camada recortada pode ser cortada ' +
+        'pelo recorte no PSD). No .btpic o estilo continua ' +
+        'editável.\n\nExportar assim?')) {
       return;
     }
     if (window.showLoading) showLoading('Exportando .PSD com camadas e pastas...', 40, (baseName || state.sourceName || 'pagina') + '.psd');
@@ -20904,6 +25712,9 @@
       const included = state.layers.map((l, i) => segment.includes(i));
       const comp = composeLayersToCanvas(state.layers, state.w, state.h, {
         included, useCache: false, drawPanelFrames: true, tag: 'svg-seg',
+        // Trecho partido não isola grupo (cabeçalho fora do trecho):
+        // compõe direto, declarado no aviso de rasterizados.
+        flattenIsolated: false,
       });
       parts.push('<image width="' + state.w + '" height="' + state.h +
         '" href="' + comp.toDataURL('image/png') + '"/>');
@@ -20927,14 +25738,19 @@
       const rp = resolveLayerProps(l);
       if (!rp.visible || rp.isRef || l.isGroup) return;
       if (l.isGuide3D && !l.exportable) return;
-      if (isAdjustmentLayer(l)) { flushAllUpto(i); return; }
+      if (isAdjustmentLayer(l) || isSmartFilterLayer(l)) {
+        if (isSmartFilterLayer(l)) rasterized.push(l.name + ' (filtro inteligente)');
+        flushAllUpto(i); return;
+      }
       const comicEligible = isComicLayer(l) &&
         !(l.mask && l.mask.enabled !== false) && !l.clipToBelow &&
-        !rp.panelPoly;
+        !rp.panelPoly && !layerStyleActive(l.layerStyle) &&
+        !layerNeedsPixelComposite(l);
       if (comicEligible) {
         flushSegment();
         const blend = blendCss[l.blend] ? ' style="mix-blend-mode:' + blendCss[l.blend] + '"' : '';
-        const op = rp.opacity < 1 ? ' opacity="' + vecRound(rp.opacity, 3) + '"' : '';
+        const effOp = rp.opacity * layerFillOpacity(l);
+        const op = effOp < 1 ? ' opacity="' + vecRound(effOp, 3) + '"' : '';
         parts.push('<g data-layer="' + escXml(l.name) + '"' + op + blend + '>' +
           (isBalloonLayer(l) ? balloonSvg(l) : toneSvg(l, l.id)) + '</g>');
         vectorLayers++;
@@ -20942,13 +25758,18 @@
       }
       if (isComicLayer(l)) rasterized.push(l.name);
       if (isLinkedLayer(l)) rasterized.push(l.name + ' (vinculada)');
+      if (layerStyleActive(l.layerStyle)) {
+        rasterized.push(l.name + ' (estilo fx rasterizado)');
+      }
       const vecEligible = isVectorLayer(l) && l.vector.strokes.length &&
         !(l.mask && l.mask.enabled !== false) && !l.clipToBelow &&
-        !rp.panelPoly;
+        !rp.panelPoly && !layerStyleActive(l.layerStyle) &&
+        !layerNeedsPixelComposite(l);
       if (vecEligible) {
         flushSegment();
         const blend = blendCss[l.blend] ? ' style="mix-blend-mode:' + blendCss[l.blend] + '"' : '';
-        const op = rp.opacity < 1 ? ' opacity="' + vecRound(rp.opacity, 3) + '"' : '';
+        const effOp = rp.opacity * layerFillOpacity(l);
+        const op = effOp < 1 ? ' opacity="' + vecRound(effOp, 3) + '"' : '';
         parts.push('<g data-layer="' + escXml(l.name) + '"' + op + blend + '>' +
           vectorLayerSvg(l.vector.strokes) + '</g>');
         vectorLayers++;
@@ -20962,7 +25783,11 @@
         flushAllUpto(i);
         return;
       }
-      if (l.blend && l.blend !== 'source-over' && parts.length) {
+      if (layerNeedsPixelComposite(l)) {
+        rasterized.push(l.name + ' (mesclagem avançada rasterizada)');
+      }
+      if (((l.blend && l.blend !== 'source-over') ||
+           blendIfActive(l.blendIf)) && parts.length) {
         // Blend raster contra o que já foi emitido (vetor abaixo):
         // compõe tudo até aqui para não mudar a aparência.
         flushAllUpto(i);
@@ -21129,9 +25954,13 @@
     const sel = state.selection || { x: 0, y: 0, w: state.w, h: state.h };
     if (sel.w <= 0 || sel.h <= 0) return;
     const _linkedSkipped = targets.filter(l => isLinkedLayer(l) && !editingMask(l));
-    targets = targets.filter(l => !isLinkedLayer(l) || editingMask(l));
+    const _smartSkipped = targets.filter(l => isSmartFilterLayer(l) && !editingMask(l));
+    targets = targets.filter(l =>
+      (!isLinkedLayer(l) && !isSmartFilterLayer(l)) || editingMask(l));
     if (!targets.length) {
-      if (window.setStatus) setStatus('🧩 Inverter na vinculada seria sobrescrito pela fonte — use ajuste ◐ Inverter acima dela ou desvincule antes.');
+      if (window.setStatus) setStatus(_smartSkipped.length
+        ? '🪄 Filtro inteligente já é o efeito — use ajuste ◐ Inverter acima dele.'
+        : '🧩 Inverter na vinculada seria sobrescrito pela fonte — use ajuste ◐ Inverter acima dela ou desvincule antes.');
       return;
     }
     pushUndo();
@@ -21159,7 +25988,7 @@
     });
     renderAll();
     actRecord('invert_colors', { scope: actScope }); // ações (4.2)
-    if (window.setStatus) setStatus(`Cores invertidas (${targets.length > 1 ? 'todas as camadas' : targets[0].name})` + (_linkedSkipped.length ? ` — 🧩 vinculada(s) pulada(s): ${_linkedSkipped.map(l => l.name).join(', ')}.` : '.'));
+    if (window.setStatus) setStatus(`Cores invertidas (${targets.length > 1 ? 'todas as camadas' : targets[0].name})` + (_linkedSkipped.length ? ` — 🧩 vinculada(s) pulada(s): ${_linkedSkipped.map(l => l.name).join(', ')}.` : '') + (_smartSkipped.length ? ` — 🪄 filtro(s) inteligente(s) pulado(s): ${_smartSkipped.map(l => l.name).join(', ')}.` : '.'));
   };
 
   window.edSwitchRibbon = function (tab, btn) {
@@ -21237,25 +26066,41 @@
   }
 
   window.edInitOnce = function () {
-    if (state.inited) { renderAll(); return; }
+    if (state.inited) {
+      // Reabriu a aba: se a abertura foi com o palco escondido e o
+      // fit nunca aconteceu, enquadra agora em vez de só repintar
+      // no zoom/pan padrão.
+      if (!state.lastFit) window.edFitView(); else renderAll();
+      return;
+    }
     state.inited = true;
-    buildPalette();
-    bindShapeFlyout();
-    bindEvents();
-    bindLayersResizer();
-    bindRefNav(); // 3.2: painel recolhido por padrão; fonte salva só carrega ao abrir
-    // 4.3: voltar para a janela re-verifica fontes vinculadas (a
-    // fonte pode ter sido editada em outro programa); throttle p/
-    // não martelar o servidor a cada foco.
-    let _linkFocusAt = 0;
-    window.addEventListener('focus', () => {
-      const now = Date.now();
-      if (now - _linkFocusAt < 5000) return;
-      _linkFocusAt = now;
-      if (state.layers.some(isLinkedLayer)) scheduleLinkedCheck(150);
-    });
-    edNewCanvas(32, 32);
-    edSetTool(state.tool || 'pencil');
+    try {
+      buildPalette(); // idempotente: reconstrói a paleta
+      if (!state._initBindsDone) {
+        state._initBindsDone = true; // listeners uma vez só, mesmo se o resto falhar e tentar de novo
+        bindShapeFlyout();
+        bindEvents();
+        bindLayersResizer();
+        bindRefNav(); // 3.2: painel recolhido por padrão; fonte salva só carrega ao abrir
+        // 4.3: voltar para a janela re-verifica fontes vinculadas (a
+        // fonte pode ter sido editada em outro programa); throttle p/
+        // não martelar o servidor a cada foco.
+        let _linkFocusAt = 0;
+        window.addEventListener('focus', () => {
+          const now = Date.now();
+          if (now - _linkFocusAt < 5000) return;
+          _linkFocusAt = now;
+          if (state.layers.some(isLinkedLayer)) scheduleLinkedCheck(150);
+        });
+      }
+      edNewCanvas(32, 32);
+      edSetTool(state.tool || 'pencil');
+    } catch (e) {
+      // Não fica "inicializado" pela metade: o loader mostra o aviso
+      // com "Tentar de novo" e a próxima tentativa roda o init inteiro.
+      state.inited = false;
+      throw e;
+    }
   };
 
   // ---------------- Camadas de texto editáveis (T e Letreiros/Onomatopeias) ----------------
@@ -21446,6 +26291,33 @@
   };
 
   window.edFlip = function (axis) {
+    // Filtro inteligente: virar a máscara e os parâmetros com lado/
+    // centro (movimento, meio-tom, radial, lens flare acompanham).
+    if (isSmartFilterLayer(curLayer()) && !editingMask(curLayer())) {
+      const sl = curLayer();
+      if (sl.visible === false) {
+        if (window.setStatus) setStatus('🔒 Camada oculta — ative o olho (👁) para editar ou apagar.');
+        return;
+      }
+      pushUndo();
+      sl.smartFilter = transformSmartFilterParams(
+        sl.smartFilter, axis === 'h' ? 'flip-h' : 'flip-v');
+      if (sl.mask) {
+        const mt = makeMaskCanvas(state.w, state.h);
+        const mg = mt.getContext('2d');
+        mg.save();
+        if (axis === 'h') { mg.translate(state.w, 0); mg.scale(-1, 1); }
+        else { mg.translate(0, state.h); mg.scale(1, -1); }
+        mg.drawImage(sl.mask.canvas, 0, 0);
+        mg.restore();
+        attachMask(sl, mt, sl.mask.enabled);
+      }
+      state._thumbDirty = true;
+      renderLayersList();
+      renderAll();
+      actRecord('flip_layer', { axis }); // ações/macros (4.2)
+      return;
+    }
     // Ajuste: virar é virar a máscara dele (parâmetros não têm lado).
     if (isAdjustmentLayer(curLayer()) && !editingMask(curLayer())) {
       if (!curLayer().mask) {
@@ -21461,6 +26333,10 @@
         return;
       }
       pushUndo();
+      if (hasLayerStyle(ll)) {
+        ll.layerStyle = transformLayerStyle(ll.layerStyle,
+          axis === 'h' ? 'flip-h' : 'flip-v');
+      }
       ll.linkSource = linkedFlipPlacement(ll.linkSource, axis, state.w, state.h);
       touchLinked(ll);
       if (!renderLinkedLayer(ll)) {
@@ -21496,6 +26372,10 @@
     const l = requireVisibleLayer();
     if (!l || l.isGroup || l.isGuide3D) return;
     pushUndo();
+    if (hasLayerStyle(l) && !editingMask(l)) {
+      l.layerStyle = transformLayerStyle(l.layerStyle,
+        axis === 'h' ? 'flip-h' : 'flip-v');
+    }
     if (isComicLayer(l) && !editingMask(l)) {
       comicTransformParams(l, axis === 'h'
         ? (x, y) => [state.w - x, y] : (x, y) => [x, state.h - y], 1);
@@ -21591,6 +26471,14 @@
         ? (x, y) => [state.h - y, x] : (x, y) => [y, state.w - x], 1);
       if (isToneLayer(l)) l.tone.angle = normalizeTone(
         { ...l.tone, angle: l.tone.angle + ((dir || 1) >= 0 ? 90 : -90) }).angle;
+      if (isSmartFilterLayer(l)) {
+        l.smartFilter = transformSmartFilterParams(l.smartFilter,
+          (dir || 1) >= 0 ? 'rotate-cw' : 'rotate-ccw');
+      }
+      if (hasLayerStyle(l)) {
+        l.layerStyle = transformLayerStyle(l.layerStyle,
+          (dir || 1) >= 0 ? 'rotate-cw' : 'rotate-ccw');
+      }
       if (isLinkedLayer(l)) {
         l.linkSource = linkedRotatePlacement(l.linkSource,
           (dir || 1) >= 0 ? 1 : -1, state.w, state.h);
@@ -21665,6 +26553,10 @@
         l._vecDirtyRect = null;
       }
       comicTransformParams(l, (x, y) => [x - sel.x, y - sel.y], 1);
+      if (isSmartFilterLayer(l)) {
+        l.smartFilter = transformSmartFilterParams(l.smartFilter, 'crop',
+          { w: state.w, h: state.h, x: sel.x, y: sel.y, nw, nh });
+      }
       if (isLinkedLayer(l)) {
         l.linkSource = linkedResizePlacement(l.linkSource, 1, 1,
           -sel.x, -sel.y, false);
@@ -21701,20 +26593,16 @@
 
   window.edOpenFiltersModal = function () {
     const l = curLayer();
-    if (isVectorLayer(l) && !editingMask(l)) {
-      if (window.setStatus) setStatus('✒ Filtro raster dessincronizaria os traços — use uma camada de ajuste ◐ acima do vetor (não destrutivo) ou rasterize a camada antes.');
+    if (isSmartFilterLayer(l) && !editingMask(l)) {
+      window.edEditSmartFilter(state.activeLayer);
       return;
     }
-    if (isAdjustmentLayer(l)) {
-      if (window.setStatus) setStatus('◐ Camada de ajuste já é o filtro não destrutivo — edite os parâmetros dela (duplo clique na camada).');
-      return;
-    }
-    if (isComicLayer(l) && !editingMask(l)) {
-      if (window.setStatus) setStatus('💬 Filtro raster dessincronizaria o balão/retícula editável — use uma camada de ajuste ◐ acima ou rasterize antes.');
-      return;
-    }
-    if (isLinkedLayer(l) && !editingMask(l)) {
-      if (window.setStatus) setStatus('🧩 Filtro raster seria sobrescrito na próxima atualização da fonte — use uma camada de ajuste ◐ acima da vinculada (não destrutivo) ou desvincule antes.');
+    if ((isVectorLayer(l) || isAdjustmentLayer(l) || isComicLayer(l) ||
+         isLinkedLayer(l) || (l && l.textData)) && !editingMask(l)) {
+      // Filtro raster dessincronizaria o editável/fonte: a galeria
+      // abre já no modo filtro inteligente acima desta camada (5.1).
+      if (window.setStatus) setStatus('🪄 Esta camada não leva filtro raster — galeria aberta no modo filtro inteligente reeditável acima dela.');
+      openFilterDialog({ mode: 'smart', idx: state.activeLayer });
       return;
     }
     if (!l || l.isGroup || l.isGuide3D) {
@@ -21730,8 +26618,9 @@
   function applyFiltersParams(fp) {
     const l = requireVisibleLayer();
     if (!l || l.isGroup || l.isGuide3D) return false;
-    if (isVectorLayer(l) && !editingMask(l)) {
-      if (window.setStatus) setStatus('✒ Filtro raster dessincronizaria os traços — use ajuste ◐ acima do vetor ou rasterize antes.');
+    if ((isVectorLayer(l) || isAdjustmentLayer(l) || isSmartFilterLayer(l) ||
+         isComicLayer(l) || isLinkedLayer(l)) && !editingMask(l)) {
+      if (window.setStatus) setStatus('🪄 Filtro raster dessincronizaria a camada editável — use um filtro inteligente 🪄 acima dela.');
       return false;
     }
     const numOr = (v, def) => Number.isFinite(Number(v)) && v !== '' && v != null

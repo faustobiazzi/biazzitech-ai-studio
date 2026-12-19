@@ -153,8 +153,8 @@ class ThumbServerUiTest(unittest.TestCase):
         self.assertIn(".proj-hover-preview", css)
 
     def test_version(self):
-        self.assertEqual(load("VERSION").strip(), "1.13.3")
-        self.assertIn("v1.13.3 (Atual)", load("studio_ui.html"))
+        self.assertEqual(load("VERSION").strip(), "1.13.4")
+        self.assertIn("v1.13.4 (Atual)", load("studio_ui.html"))
         self.assertIn("## v1.12.14", load("CHANGELOG.md"))
 
 

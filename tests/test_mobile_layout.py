@@ -21,6 +21,7 @@ class MobileLayoutTests(unittest.TestCase):
     def setUpClass(cls):
         cls.html = load("studio_ui.html")
         cls.css = load("ui/studio.css")
+        cls.updater = load("ui/updater.js")
         # android/ fica só no privado (.publicignore): na cópia pública o
         # arquivo não existe e as asserções do app Android são puladas.
         kt_path = (ROOT / "android/app/src/main/java/br/com/biazzitech"
@@ -73,6 +74,34 @@ class MobileLayoutTests(unittest.TestCase):
         self.assertIn(".composer textarea { min-width: 0; min-height: 46px;",
                       self.css)
         self.assertIn("calc(8px + env(safe-area-inset-bottom, 0px))", self.css)
+
+    def test_configuracoes_sem_overflow_horizontal(self):
+        # Prints 2026-12-19: select "Tela inicial" estourando a direita,
+        # abas Sobre/Modo Claro e toolbar de Provedores cortadas pela
+        # toolbar mobile nowrap com rolagem escondida.
+        self.assertIn("#view-config > .cfg-tabs,", self.css)
+        self.assertIn("#cfg-pane-providers > .toolbar {", self.css)
+        self.assertIn("flex-wrap: wrap; overflow-x: visible; white-space: normal;",
+                      self.css)
+        self.assertIn("#cfg-start-bar > label { flex: 1 1 100%; flex-wrap: wrap; }",
+                      self.css)
+        self.assertIn("flex: 1 1 100%; width: 100%; max-width: 100%; min-width: 0;",
+                      self.css)
+        self.assertIn("#providers-list { grid-template-columns: minmax(0, 1fr);",
+                      self.css)
+
+    def test_sobre_e_botoes_atualizacao_quebram_sem_cortar(self):
+        # Conteúdo do Sobre mais largo que o aparelho cortava o botão
+        # "Repositório no GitHub"; a linha de botões usava .row sem
+        # display:flex (flex-wrap inerte).
+        self.assertIn("#cfg-pane-about > div { width: 100%; max-width: 100% !important;",
+                      self.css)
+        self.assertIn("#cfg-pane-about * { min-width: 0; overflow-wrap: anywhere; }",
+                      self.css)
+        self.assertIn(".bt-upd-actions { display: flex; flex-wrap: wrap;", self.css)
+        self.assertIn("flex: 1 1 140px; min-height: 40px;", self.css)
+        self.assertEqual(self.updater.count('class="row bt-upd-actions"'), 2)
+        self.assertIn("Repositório no GitHub", self.updater)
 
 
 if __name__ == "__main__":

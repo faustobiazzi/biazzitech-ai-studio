@@ -81,7 +81,7 @@
       ${st.assets_ok === false && st.kind !== 'dev' ? '<div class="bt-upd-warn">⚠ Este release não tem os arquivos de conferência (SHA256SUMS.txt) ou o pacote para esta instalação, então a atualização automática não está disponível. Baixe pela página de releases.</div>' : ''}
       ${!st.is_admin ? '<div class="bt-upd-warn">Só o administrador do Studio pode atualizar.</div>' : ''}
       <div class="bt-upd-prog" style="display:none"><div class="bt-upd-bar"><i></i></div><span></span></div>
-      <div class="row" style="gap:6px;justify-content:flex-end;margin-top:10px;flex-wrap:wrap">
+      <div class="row bt-upd-actions" style="justify-content:flex-end;margin-top:10px">
         <a class="mini-btn" href="${esc(st.url || st.releases_url)}" target="_blank" rel="noopener">Abrir no GitHub</a>
         <button class="mini-btn" data-a="close">Fechar</button>
         ${canApply ? `<button class="primary-btn" data-a="go">${st.kind === 'deb' ? '⬇ Baixar e conferir' : '⬆ Atualizar agora'}</button>` : ''}
@@ -158,7 +158,7 @@
         Procurar atualizações automaticamente (ao abrir e a cada 6 horas)</label>
       <label class="bt-upd-toggle"><input type="checkbox" data-a="dev-channel" ${st.dev_channel ? 'checked' : ''} ${st.is_admin ? '' : 'disabled'}>
         Canal de desenvolvedor (receber também versões não-stable/prerelease; podem ser instáveis)</label>
-      <div class="row" style="gap:6px;flex-wrap:wrap;margin-top:6px">
+      <div class="row bt-upd-actions" style="margin-top:6px">
         ${st.is_admin ? '<button class="mini-btn" data-a="check">Procurar agora</button>' : ''}
         ${st.available ? '<button class="mini-btn key-save" data-a="notes">Ver novidades / atualizar</button>' : ''}
         ${backups.length ? `<button class="mini-btn" data-a="rollback" title="Volta os arquivos do app para a versão ${esc(backups[0].version)}">↶ Voltar para a ${esc(backups[0].version)}</button>` : ''}

@@ -168,7 +168,7 @@ class TestEditorWiring(unittest.TestCase):
         self.assertGreaterEqual(self.js.count("cloneMaskInto(l, copy)"), 1)
         self.assertIn("cloneMaskInto(src, copy)", self.js)
         # mesclar queima máscara/recorte da de cima, mantém a da base
-        self.assertIn("clippedCanvas(top, bot) : maskedCanvas(top)", self.js)
+        self.assertIn("styledCanvas(top,", self.js)
         self.assertIn("base ? clippedCanvas(l, base) : maskedCanvas(l)", self.js)
         # aplicar/descartar/excluir limpam alvo de edição e vista
         self.assertIn("window.edApplyLayerMask", self.js)
@@ -188,7 +188,8 @@ class TestEditorWiring(unittest.TestCase):
         self.assertIn("!editingMask(l) && !textLayerGuard(l)", self.js)
 
     def test_render_flatten_clip_and_mask_view(self):
-        self.assertIn("clippedCanvas(l, state.layers[clipPlan[idx]]) : maskedCanvas(l)", self.js)
+        self.assertIn("styledCanvas(l,", self.js)
+        self.assertIn("clipPlan[idx] >= 0 ? state.layers[clipPlan[idx]] : null", self.js)
         self.assertIn("Base oculta: a recortada some junto", self.js)
         self.assertIn("state.maskViewLayerId", self.js)
         self.assertIn("editando a máscara", self.js)  # HUD claro

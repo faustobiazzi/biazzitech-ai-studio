@@ -4,13 +4,84 @@ import struct
 import zlib
 
 
+# Mapa completo dos modos do Photoshop (Fase 5.4), incluindo
+# pass-through de pasta. Modo desconhecido cai para Normal.
 _BLEND_MAP = {
     "source-over": b"norm",
+    "dissolve": b"diss",
+    "darken": b"dark",
     "multiply": b"mul ",
+    "color-burn": b"idiv",
+    "linear-burn": b"lbrn",
+    "darker-color": b"dkCl",
+    "lighten": b"lite",
     "screen": b"scrn",
-    "overlay": b"over",
+    "color-dodge": b"div ",
     "lighter": b"lddg",
+    "lighter-color": b"lgCl",
+    "overlay": b"over",
+    "soft-light": b"sLit",
+    "hard-light": b"hLit",
+    "vivid-light": b"vLit",
+    "linear-light": b"lLit",
+    "pin-light": b"pLit",
+    "hard-mix": b"hMix",
+    "difference": b"diff",
+    "exclusion": b"smud",
+    "subtract": b"fsub",
+    "divide": b"fdiv",
+    "hue": b"hue ",
+    "saturation": b"sat ",
+    "color": b"colr",
+    "luminosity": b"lum ",
+    "pass-through": b"pass",
 }
+
+
+def _blend_if_ranges(blend_if):
+    """Blending ranges do PSD a partir do blendIf do editor.
+
+    Composite gray: source = esta camada, destination = abaixo,
+    cada um [preto início, preto fim, branco início, branco fim];
+    canais R/G/B/alfa vão identidade (o blend-if aqui é só por
+    luminância — canal separado é aproximação declarada).
+    Devolve b"" sem blend-if ativo.
+    """
+    if not isinstance(blend_if, dict):
+        return b""
+    def pair(key, default):
+        raw = blend_if.get(key)
+        if not isinstance(raw, (list, tuple)) or len(raw) < 2:
+            return default
+        try:
+            a = max(0, min(255, int(round(float(raw[0])))))
+            b = max(0, min(255, int(round(float(raw[1])))))
+        except (TypeError, ValueError):
+            return default
+        return (a, b) if a <= b else (b, a)
+    this_black = pair("thisBlack", (0, 0))
+    this_white = pair("thisWhite", (255, 255))
+    under_black = pair("underBlack", (0, 0))
+    under_white = pair("underWhite", (255, 255))
+    if (this_black == (0, 0) and this_white == (255, 255)
+            and under_black == (0, 0) and under_white == (255, 255)):
+        return b""
+    ranges = bytes(this_black + this_white + under_black + under_white)
+    identity = bytes((0, 0, 255, 255))
+    ranges += (identity + identity) * 4
+    return struct.pack(">I", len(ranges)) + ranges
+
+
+def _fill_opacity_block(fill):
+    """Additional-info iOpa (fill opacity 0..255); b"" se 100%."""
+    try:
+        value = float(fill)
+    except (TypeError, ValueError):
+        return b""
+    byte = max(0, min(255, int(round(value * 255))))
+    if byte >= 255:
+        return b""
+    return struct.pack(">4s4sI", b"8BIM", b"iOpa", 1) + bytes((byte, 0))
 
 
 def _rgba_to_planes(rgba_bytes, width, height):
@@ -37,6 +108,9 @@ def export_psd(width, height, layers, merged_rgba):
     Camada pode trazer mask (cinza w*h, branco revela), mask_enabled e
     clip/clip_to_below: grava canal -2 + dados de máscara e o byte de
     clipping, para Photoshop/GIMP/Krita reabrirem editável (Fase 1.1).
+    Mesclagem avançada (5.4): blend completo (incl. pass-through de
+    pasta), fill_opacity/fillOpacity vira iOpa e blend_if/blendIf
+    vira blending ranges (só composite gray; canais identidade).
     """
     w = max(1, int(width))
     h = max(1, int(height))
@@ -67,7 +141,12 @@ def export_psd(width, height, layers, merged_rgba):
             flags = 0 if lyr.get("visible", True) else 2
             pname = _pascal_name(lyr.get("name") or "Grupo")
             lsct = struct.pack(">4s4sII", b"8BIM", b"lsct", 4, int(sec_type))
-            extra = struct.pack(">II", 0, 0) + pname + lsct
+            ranges = _blend_if_ranges(lyr.get("blend_if")
+                                      or lyr.get("blendIf"))
+            extra = (struct.pack(">I", 0)
+                     + (ranges or struct.pack(">I", 0)) + pname + lsct
+                     + _fill_opacity_block(lyr.get("fill_opacity",
+                                                   lyr.get("fillOpacity", 1))))
             layer_records.extend(struct.pack(">4s4sBBBB I", b"8BIM", blend_key, opacity, 0, flags, 0, len(extra)))
             layer_records.extend(extra)
             for _ in range(4):
@@ -90,14 +169,19 @@ def export_psd(width, height, layers, merged_rgba):
         clipping = 1 if (lyr.get("clip_to_below") or lyr.get("clip")) else 0
         flags = 0 if lyr.get("visible", True) else 2  # bit 1 = hidden
         pname = _pascal_name(lyr.get("name") or "Camada")
+        ranges = _blend_if_ranges(lyr.get("blend_if")
+                                  or lyr.get("blendIf"))
+        ranges = ranges or struct.pack(">I", 0)
         if mask is not None:
             # Layer mask data: rect cheio, default branco, flags
             # (bit 1 = desativada), padding.
             mflags = 0 if lyr.get("mask_enabled", True) else 2
             mdata = struct.pack(">iiiiBBH", 0, 0, h, w, 255, mflags, 0)
-            extra = struct.pack(">I", len(mdata)) + mdata + struct.pack(">I", 0) + pname
+            extra = struct.pack(">I", len(mdata)) + mdata + ranges + pname
         else:
-            extra = struct.pack(">II", 0, 0) + pname
+            extra = struct.pack(">I", 0) + ranges + pname
+        extra += _fill_opacity_block(lyr.get("fill_opacity",
+                                             lyr.get("fillOpacity", 1)))
         layer_records.extend(struct.pack(">4s4sBBBB I", b"8BIM", blend_key, opacity, clipping, flags, 0, len(extra)))
         layer_records.extend(extra)
 

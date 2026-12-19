@@ -251,7 +251,26 @@ de dezenas de MB de assets, ele volta para desenho antes de entrar.
 
 ## Fase 5 — Acabamento (vistoso, entra por último)
 
-### 5.1 Filtros e efeitos
+### 5.1 Filtros e efeitos — **entregue na 1.13.4 privada (2026-12-19)**
+- **Entregue**: galeria com prévia (miniaturas lazy, cache teto 32) e prévia
+  grande reduzida com parâmetros escalados; aplicar na camada/máscara
+  limitado por seleção (alfa/feather) e máscara opcional, um undo, job em
+  faixas com progresso/cancelar (cancelar não grava nem muta a entrada);
+  filtro inteligente `kind:'smartfilter'` reeditável sobre o composto
+  (vinculada/ajuste/vetor/balão/retícula inclusos), com máscara, recorte
+  (entrada = só o trecho recortado, mistura por delta premultiplicado),
+  opacidade e mesclagem; gaussiano separável premultiplicado, movimento,
+  radial, nitidez unsharp, ruído determinístico, pixelizar, lens flare,
+  aquarela, óleo Kuwahara, posterizar e meio-tom — tudo procedural.
+  `.btpic` com parâmetros + raster de reserva (antiga abre a arte;
+  inválido/futuro segue raster); PSD/SVG rasterizados com aviso/nome;
+  comando `filter_effect` nas ações/macros; virar/girar/recortar/
+  redimensionar transformam os parâmetros.
+- **Parcial/limites declarados**: Junta e mesclar-para-baixo bloqueados com
+  explicação (mesclar visíveis queima); blend de filtro recortado é
+  calculado contra o trecho, não contra o fundo (aproximação); animação/
+  vídeo/3D fora; gate visual/clique e desempenho A4/300 dpi no Yoga
+  pendentes do Fausto.
 - **Usuário PS**: desfoque gaussiano/movimento/radial, nitidez, ruído, pixelizar,
   lens flare, filtros artísticos (aquarela, óleo, posterizar, meio-tom).
 - **Desenho**: galeria de filtros com prévia, aplicar na camada/seleção ou como
@@ -263,7 +282,30 @@ de dezenas de MB de assets, ele volta para desenho antes de entrar.
 - **Testes/gate**: gaussiano confere com referência, cancelar não grava, prévia fiel.
 - **Tamanho**: ~100–180 KB para o conjunto inicial.
 
-### 5.2 Liquify e deformação
+### 5.2 Liquify e deformação — **entregue na 1.13.4 privada (2026-12-19)**
+- **Entregue**: painel sob demanda (ações da camada, menu de contexto,
+  botão no modal Filtros & Cores; sem toolbar/ribbon nova, sanduíches
+  intactos, avançado recolhido) com campo de deslocamento sobre a
+  camada/máscara em edição e prévia reduzida ao vivo (só o retângulo
+  sujo redesenha, buffer reutilizável); pincel empurrar/inchar/
+  murchar/girar (sentido configurável)/reconstruir, tamanho/força/
+  pressão, segurar continua, teclas 1–7 e `[`/`]`; congelar/
+  descongelar com plano próprio que nasce da máscara da 1.1 (onde ela
+  oculta, congelado) sem mutá-la; malha de pontos 3–7 por eixo
+  (arrasto + setas) gerando o mesmo campo por interpolação bilinear,
+  gelo compartilhado entre pincel e malha; seleção (alfa/feather) e
+  máscara limitando a mistura final; aplicar em resolução cheia em
+  faixas com progresso/cancelar (cancelar não grava nem empilha
+  undo), um undo; campo com teto de 2 milhões de células (~18 MB)
+  mesmo em A4/300 dpi; amostragem bilinear premultiplicada.
+  Testes em `tests/test_liquify.py`; tamanho medido ≈44 KB de código
+  + ≈16 KB de testes; Chromium headless desktop/mobile conferido.
+- **Parcial/limites declarados**: marionete simples não entrou;
+  a fatiação do pincel de arte (ao longo de caminho) não coube numa
+  malha 2D — a malha reaproveita o campo, não a fatiação; camada
+  editável/vinculada recusa com explicação (rasterizar cópia ou
+  deformar a máscara); animação/vídeo/3D fora; gate visual/clique e
+  desempenho A4/300 dpi no Yoga pendentes do Fausto.
 - **Usuário PS**: empurrar/inchar/murchar/girar com pincel, malha de deformação,
   marionete simples.
 - **Desenho**: campo de deslocamento sobre a camada com prévia ao vivo,
@@ -275,7 +317,36 @@ de dezenas de MB de assets, ele volta para desenho antes de entrar.
 - **Testes/gate**: empurrar/inchar conferem, congelado não mexe, cancelar intacto.
 - **Tamanho**: ~80–140 KB.
 
-### 5.3 Estilos de camada
+### 5.3 Estilos de camada — **entregue na 1.13.4 privada (2026-12-19)**
+- **Entregue**: painel sob demanda (ações da camada, menu de
+  contexto, botão fx na linha da camada, botão no modal Filtros &
+  Cores; sem toolbar/ribbon nova, sanduíches intactos, efeito
+  recolhido) com prévia ao vivo reduzida e um undo por edição
+  confirmada (cancelar restaura sem empilhar undo); contorno
+  fora/centro/dentro, sombra projetada (distância/ângulo/
+  desfoque/expansão), brilho externo/interno, relevo interno/
+  externo/em relevo (gradiente do alfa borrado contra a luz) e
+  sobreposição de cor/gradiente/padrão procedural — tudo a partir
+  do alfa já mascarado/recortado, liga/desliga geral e por efeito
+  sem perder parâmetros. Cálculo no retângulo envolvente do alfa
+  + margem (planos de 1 byte/px), resultado no LRU com teto da
+  1.1; ajuste/filtro inteligente acima enxergam o composto
+  estilizado. `.btpic` com parâmetros + raster já estilizado de
+  reserva (antiga abre a arte) + fonte sem estilo (esta versão
+  não queima duas vezes); PSD/SVG rasterizados com aviso/nome;
+  mesclar queima o estilo da de cima (o da de baixo continua,
+  como no PS); virar/girar/redimensionar levam ângulos/tamanhos.
+  Testes em `tests/test_layer_styles.py`; tamanho medido ≈43 KB
+  de código + ≈15 KB de testes.
+- **Parcial/limites declarados**: ajuste/filtro inteligente/
+  pasta/Guia 3D não levam estilo (sem alfa próprio, recusa com
+  explicação); reserva `.btpic`/PSD reaplica máscara/recorte por
+  cima do raster estilizado (sombra fora do recorte pode ser
+  cortada neles; o achatado continua exato); clipping de ajuste
+  sobre base estilizada usa o alfa do conteúdo, não o do efeito;
+  Junta com estilo bloqueada com explicação; comando gravável em
+  ações/macros não entrou; animação/vídeo/3D fora; gate visual/
+  clique e desempenho A4/300 dpi no Yoga pendentes do Fausto.
 - **Usuário PS**: contorno, sombra projetada, brilho interno/externo, relevo,
   sobreposição de cor/gradiente/padrão — editáveis.
 - **Desenho**: efeitos por camada calculados no render a partir do alfa
@@ -286,7 +357,67 @@ de dezenas de MB de assets, ele volta para desenho antes de entrar.
 - **Testes/gate**: contorno/sombra conferem, ligar/desligar, round-trip.
 - **Tamanho**: ~70–120 KB.
 
-### 5.4 Mesclagem avançada
+### 5.4 Mesclagem avançada — **entregue na 1.13.4 privada (2026-12-19)**
+- **Entregue**: tabela completa de **27 modos** (entram Dissolver,
+  Superexposição linear, Cor mais escura/clara, Luz vívida/linear/
+  de pino, Mistura dura, Subtrair e Dividir) no seletor do painel,
+  no diálogo **◑ Mesclagem** (ações da camada e menu de contexto;
+  sem toolbar/ribbon nova, sanduíches intactos), nas propriedades
+  da camada e nas ações/macros (comando novo **Preenchimento**);
+  modo nativo do canvas continua no caminho rápido, modo novo ou
+  blend-if compõe **por pixel** (alfa W3C) coerente com máscara,
+  clipping, ajuste, filtro inteligente e estilo. **Blend-if** por
+  luminância Rec.709 desta camada e do que está abaixo, quatro
+  pares início/fim com **rampa suave** (smoothstep; par igual =
+  corte seco; slider dividido empurra o outro extremo), seção
+  recolhível no diálogo, prévia ao vivo reduzida e um undo por
+  edição (cancelar restaura). **Fill opacity** separada: slider
+  Preenchimento no painel e no diálogo; com estilo fx escala só o
+  conteúdo (sombra/brilho/contorno/relevo/sobreposição ficam, como
+  no PS), em ajuste/filtro escala a força do efeito. **Grupos**:
+  pass-through (padrão histórico — filhas mesclam com o que está
+  abaixo, ajuste dentro afeta abaixo) e isolado (filhas compõem
+  num buffer próprio e a pasta entra com modo/opacidade/fill/
+  blend-if dela; escolher modo não-Normal, fill <100% ou blend-if
+  na pasta promove a isolado). `.btpic` grava `fillOpacity`/
+  `blendIf`/`groupMode` só quando fogem do padrão (arquivo antigo
+  abre igual; validação espelhada em `btpic.py`). **PSD** mapeia
+  nativamente: chaves dos 27 modos + `pass` (pass-through), fill
+  em `iOpa`, blend-if em blending ranges (composite gray
+  origem/destino) — exporta e importa editável, com aviso quando
+  o blend-if importado era por canal (mantém o cinza composto);
+  ajuste/filtro continuam rasterizados com aviso, com fill/
+  blend-if/dissolve queimados no raster. SVG rasteriza camada com
+  mesclagem avançada nomeando no aviso. Caches existentes com teto
+  (trechos 40 MP/8, mascarado/estilizado 40 MP/16) ganham as
+  chaves novas; nenhum cache novo sem teto. Testes em
+  `tests/test_advanced_blending.py` (pares de cores conhecidos de
+  cada modo novo, cores neutras, rampa blend-if suave/monótona/
+  corte seco, dissolve determinístico, compositor por pixel, fill
+  x estilo, espelho `.btpic`, round-trip PSD dos 27 modos + fill/
+  blend-if/pass-through, fiação); conferido em Chromium headless
+  desktop/mobile (diálogo, aplicar Luz vívida + fill 50 +
+  blend-if 20/120, mobile sem overflow).
+- **Aproximações vs Photoshop (declaradas)**: luminância Rec.709
+  (a interna do PS pode divergir sutilmente); Dissolver é
+  determinístico por hash de posição (estável entre renders/
+  exportações, em vez de sorteio novo; na prévia reduzida o padrão
+  muda de resolução); Cor mais escura/clara escolhem o pixel
+  inteiro pela soma dos canais RGB; matiz/saturação/cor/
+  luminosidade no caminho por pixel usam HSL (pode diferir
+  sutilmente do canvas/PS); blend-if “abaixo” sobre base
+  transparente usa o RGB acumulado mesmo com alfa zero; grupo
+  isolado compõe como unidade na posição do cabeçalho (camada
+  externa intercalada entre filhas não mantém a ordem visual de
+  um grupo contíguo do PS); subpasta dentro de pasta no PSD segue
+  a limitação pré-existente (só filhas diretas); Guia 3D com modo
+  novo/blend-if cai para modo nativo/Normal (3D fora desta fase);
+  versão antiga abrindo `.btpic` novo ignora as chaves novas —
+  modo novo pode cair para Normal e fill/blend-if/isolado não têm
+  raster de reserva próprio, então a aparência pode divergir nela.
+- **Parcial/limites**: gate visual/clique e desempenho A4/300 dpi
+  no Yoga e conferência do PSD (blend-if/fill/grupo) no
+  Photoshop/Krita/GIMP pendentes do Fausto.
 - **Usuário PS**: modos de mesclagem que faltam, “blend if” (mesclar por
   luminância), opacidade de preenchimento separada, grupos pass-through/isolados.
 - **Desenho**: completar a tabela de modos no compositor, blend-if como curva
@@ -294,7 +425,13 @@ de dezenas de MB de assets, ele volta para desenho antes de entrar.
 - **Depende de**: 1.1 (compositor já revisitado lá).
 - **Riscos**: divergência sutil do Photoshop; documentar onde é aproximação.
 - **Testes/gate**: cada modo confere em par de cores conhecido; blend-if suave.
-- **Tamanho**: ~40–80 KB.
+- **Tamanho**: ~40–80 KB (estimativa; snapshot sem diff medível).
+
+> **Plano completo (2026-12-19)**: com a 5.4, as Fases 0–5 estão
+> entregues na 1.13.4 privada. Restam os gates manuais do Fausto
+> (clique/sensação no Yoga/Windows/Android, desempenho A4/300 dpi,
+> conferência PSD em Photoshop/Krita/GIMP) e as duas perguntas de
+> sempre antes de qualquer publicação: público? stable?
 
 ---
 

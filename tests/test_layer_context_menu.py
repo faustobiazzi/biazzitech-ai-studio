@@ -59,9 +59,12 @@ class TestImageLayerMenuPure(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.js = load("ui/pixel_editor.js")
-        fns = "\n".join(extract_fn(cls.js, m) for m in (
-            "function layerKindOf", "function layerMovePlan",
-            "function applyLayerProperties", "function layerContextMenuItems"))
+        blend_consts = cls.js[cls.js.index("const BLEND_MODES"):
+                              cls.js.index("function layerNeedsPixelComposite")]
+        fns = blend_consts + "\n" + "\n".join(extract_fn(cls.js, m) for m in (
+            "function clampNum", "function layerKindOf",
+            "function layerMovePlan", "function applyLayerProperties",
+            "function layerContextMenuItems"))
         cls.result = run_node(fns + """
 const ids = items => items.filter(i => !i.sep).map(i => i.id);
 const dis = (items, id) => items.find(i => i.id === id).disabled;

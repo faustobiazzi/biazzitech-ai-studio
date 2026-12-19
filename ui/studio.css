@@ -2247,6 +2247,49 @@ body.frame-compact header { padding-top: calc(4px + env(safe-area-inset-top, 0px
 .ed-adj-footer { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
 .ed-adj-footer .mini-btn:first-child { margin-right: auto; }
 
+/* Filtros e efeitos (Fase 5.1): galeria sob demanda com prévia
+   reduzida, sem toolbar nova; mobile empilha e rola no diálogo. */
+.ed-filter-box { min-width: 300px; width: min(94vw, 560px); max-height: 92vh; overflow: auto; display: flex; flex-direction: column; gap: 8px; }
+.ed-filter-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 6px; }
+.ed-filter-card { display: flex; flex-direction: column; gap: 4px; align-items: stretch; padding: 4px; background: var(--panel-2, rgba(255,255,255,.04)); color: var(--text); border: 1px solid var(--border); border-radius: 6px; cursor: pointer; font-size: var(--fs-sm); text-align: left; }
+.ed-filter-card canvas { width: 100%; height: auto; display: block; border-radius: 4px; }
+.ed-filter-card.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.ed-filter-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ed-filter-preview { width: min(100%, 520px); height: auto; display: block; margin: 0 auto; border: 1px solid var(--border); border-radius: 4px; }
+.ed-filter-mode { display: flex; flex-wrap: wrap; gap: 6px 14px; }
+.ed-filter-progress { display: flex; align-items: center; gap: 8px; font-size: var(--fs-sm); }
+.ed-filter-progress-bar { flex: 1 1 auto; height: 10px; border: 1px solid var(--border); border-radius: 5px; overflow: hidden; }
+.ed-filter-progress-fill { height: 100%; width: 0; background: var(--accent); transition: width .12s linear; }
+@media (max-width: 560px) {
+  .ed-filter-grid { grid-template-columns: repeat(auto-fill, minmax(88px, 1fr)); }
+  .ed-filter-box .ed-adj-row > span { flex-basis: 104px; }
+}
+
+/* Liquify e deformação (Fase 5.2): painel sob demanda com prévia
+   reduzida ao vivo; overlay recebe mouse/toque/caneta sem rolar. */
+.ed-liquify-box { min-width: 300px; width: min(94vw, 640px); max-height: 92vh; overflow: auto; display: flex; flex-direction: column; gap: 8px; }
+.ed-liquify-tools { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.ed-liquify-stage { position: relative; width: min(100%, 600px); margin: 0 auto; }
+.ed-liquify-preview { width: 100%; height: auto; display: block; border: 1px solid var(--border); border-radius: 4px; }
+.ed-liquify-overlay { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: crosshair; border-radius: 4px; }
+.ed-liquify-overlay:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+@media (max-width: 560px) {
+  .ed-liquify-box .ed-adj-row > span { flex-basis: 104px; }
+}
+
+/* Estilos de camada (Fase 5.3): diálogo sob demanda com prévia
+   reduzida e efeitos recolhidos; fx na linha da camada. */
+.ed-style-box { min-width: 300px; width: min(94vw, 520px); max-height: 92vh; overflow: auto; display: flex; flex-direction: column; gap: 8px; }
+.ed-style-preview { width: min(100%, 480px); height: auto; display: block; margin: 0 auto; border: 1px solid var(--border); border-radius: 4px; }
+.ed-style-effect { border: 1px solid var(--border); border-radius: 6px; padding: 6px 8px; }
+.ed-style-effect > summary { cursor: pointer; font-weight: 600; font-size: var(--fs-md); }
+.ed-style-effect-body { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+.ed-layer-fx { font-style: italic; font-weight: 700; opacity: .55; }
+.ed-layer-fx.on { opacity: 1; color: var(--accent); }
+@media (max-width: 560px) {
+  .ed-style-box .ed-adj-row > span { flex-basis: 104px; }
+}
+
 /* Lazy load dos editores: aviso discreto (só durante o download do
    pacote ou em erro com retry); some sozinho quando o editor abre. */
 .bt-lazy-loading {
@@ -2265,3 +2308,81 @@ body.frame-compact header { padding-top: calc(4px + env(safe-area-inset-top, 0px
 }
 .bt-lazy-spinner[hidden] { display: none; }
 @keyframes bt-lazy-spin { to { transform: rotate(360deg); } }
+
+/* Configurações/Sobre no mobile sem overflow horizontal (v1.13.4):
+   prints do Fausto — select "Tela inicial" estourando a direita (a
+   toolbar mobile é nowrap com rolagem escondida e o select dimensiona
+   pela opção mais longa), abas Sobre/Modo Claro cortadas, toolbar de
+   Provedores fora da tela e o conteúdo do Sobre mais largo que o
+   aparelho (botões de atualização cortando o "Repositório").
+   Só nesta faixa: desktop largo intacto, sem toolbar nova. */
+.bt-upd-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.bt-upd-actions .mini-btn, .bt-upd-actions .primary-btn {
+  flex: 0 1 auto; min-width: 0; max-width: 100%;
+  white-space: normal; text-align: center;
+}
+@media (max-width: 768px), (max-height: 520px) {
+  #view-config { min-width: 0; }
+  /* Abas, barra de preferências e toolbar de Provedores quebram em
+     linhas em vez de rolar escondido para fora da tela. */
+  #view-config > .cfg-tabs,
+  #cfg-start-bar,
+  #cfg-pane-providers > .toolbar {
+    flex-wrap: wrap; overflow-x: visible; white-space: normal;
+  }
+  #view-config > .cfg-tabs > *,
+  #cfg-start-bar > *,
+  #cfg-pane-providers > .toolbar > * {
+    flex-shrink: 1; min-width: 0; max-width: 100%;
+  }
+  #view-config > .cfg-tabs .mini-btn {
+    flex: 1 1 auto; min-height: 40px; white-space: normal;
+  }
+  #cfg-theme-btn { margin-left: 0 !important; }
+  /* Cada preferência numa linha; o select ocupa a largura toda
+     abaixo do rótulo, sem estourar pela opção mais longa. */
+  #cfg-start-bar > label { flex: 1 1 100%; flex-wrap: wrap; }
+  #cfg-start-bar select {
+    flex: 1 1 100%; width: 100%; max-width: 100%; min-width: 0;
+    box-sizing: border-box;
+  }
+  #cfg-start-bar input[type="checkbox"] { flex: 0 0 auto; }
+  #cfg-start-bar > label:has(> input[type="checkbox"]) { flex-wrap: nowrap; }
+  /* Provedores: texto numa linha, botões quebrando; cartões em
+     coluna única que encolhe de verdade. */
+  #cfg-pane-providers > .toolbar > span { flex: 1 1 100%; }
+  #cfg-pane-providers > .toolbar .mini-btn {
+    flex: 1 1 auto; min-height: 40px; white-space: normal;
+  }
+  #providers-list { grid-template-columns: minmax(0, 1fr); padding: 10px; }
+  .prov-card, .acc-section { min-width: 0; max-width: 100%; }
+  .key-line { flex-wrap: wrap; }
+  .key-line input { flex: 1 1 140px; min-width: 0; max-width: 100%; }
+  .key-line .mini-btn { flex: 0 1 auto; white-space: normal; }
+  /* Acesso: linhas de usuário/novo usuário encolhem e quebram. */
+  .access-body { padding: 10px; }
+  .user-line strong { min-width: 0; overflow-wrap: anywhere; }
+  .user-line input:not([type="checkbox"]) {
+    flex: 1 1 120px; min-width: 0; max-width: 100%;
+  }
+  .perm-boxes { flex-wrap: wrap; }
+  .acc-section select { max-width: 100%; min-width: 0; box-sizing: border-box; }
+  /* Sobre: conteúdo nunca mais largo que a tela; token longo
+     (URL/caminho no Datalog) quebra em vez de empurrar o cartão. */
+  #cfg-pane-about { overflow-x: hidden; }
+  #cfg-pane-about > div { width: 100%; max-width: 100% !important; min-width: 0; }
+  #cfg-pane-about * { min-width: 0; overflow-wrap: anywhere; }
+  #cfg-pane-about [style*="min-width:240px"] { min-width: 0 !important; }
+  .bt-update-card { max-width: 100%; box-sizing: border-box; }
+  .bt-upd-toggle input[type="checkbox"] { flex: 0 0 auto; }
+  /* Botões de atualização: quebram em linhas, alvo de toque e
+     nenhum cortado na direita. */
+  .bt-upd-actions .mini-btn, .bt-upd-actions .primary-btn {
+    flex: 1 1 140px; min-height: 40px;
+    display: inline-flex; align-items: center; justify-content: center;
+  }
+  .bt-update-banner {
+    left: 8px; right: 8px; transform: none; max-width: none;
+    bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+  }
+}

@@ -71,10 +71,38 @@ function syncToolOptsVisibility(rootSelector, tool) {
 // aviso com "Tentar de novo" e o onReady roda no retry bem-sucedido.
 const BT_EDITOR_INIT = { image: 'edInitOnce', doc: 'docInitOnce',
                          video: 'vidInitOnce', model3d: 'm3dInitOnce' };
+let _btLazyScriptPromise = null;
+// Se o próprio lazy_editors.js não baixou na abertura (rede local
+// tropeçou, cache velho da casca), btLoadEditor não existe e o editor
+// ficava preto em silêncio: HUD inicial, sem página, sem aviso. Aqui a
+// casca tenta buscar o loader de novo uma vez por abertura da aba; se
+// nem assim vier, avisa na barra de status em vez de fingir que abriu.
+function btEnsureLazyLoader() {
+  if (window.btLoadEditor) return Promise.resolve(true);
+  if (_btLazyScriptPromise) return _btLazyScriptPromise;
+  _btLazyScriptPromise = new Promise(resolve => {
+    const s = document.createElement('script');
+    s.src = '/ui/lazy_editors.js';
+    s.async = false;
+    s.onload = () => resolve(!!window.btLoadEditor);
+    s.onerror = () => { s.remove(); _btLazyScriptPromise = null; resolve(false); };
+    document.body.appendChild(s);
+  });
+  return _btLazyScriptPromise;
+}
 function btOpenEditorSub(sub) {
-  const init = () => { const fn = window[BT_EDITOR_INIT[sub]]; if (fn) fn(); };
+  const init = () => {
+    const fn = window[BT_EDITOR_INIT[sub]];
+    if (fn) fn();
+    else if (window.setStatus)
+      setStatus('⚠ O editor baixou mas não inicializou. Feche e abra a aba de novo; se persistir, recarregue o Studio.');
+  };
   if (window.btLoadEditor) btLoadEditor(sub, init).catch(() => {});
-  else init();
+  else btEnsureLazyLoader().then(ok => {
+    if (ok && window.btLoadEditor) btLoadEditor(sub, init).catch(() => {});
+    else if (window.setStatus)
+      setStatus('⚠ Não deu para carregar o editor (lazy_editors.js não respondeu). Confira se o Studio continua aberto e abra a aba de novo.');
+  });
 }
 // switchTab('editors') costuma vir seguido, no mesmo tick, de
 // switchEditorTab(alvo) (deep-link, start_tab, abrir arquivo): adiar a

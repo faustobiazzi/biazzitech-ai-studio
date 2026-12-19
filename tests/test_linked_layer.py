@@ -367,7 +367,7 @@ class TestWiring(unittest.TestCase):
         # máscara/clipping reusam o cache raster da vinculada
         self.assertIn("ensureLinkedRaster(l)", self.js)
         for frag in ("Aplicar a máscara queimaria",
-                     "Filtro raster seria sobrescrito",
+                     "Esta camada não leva filtro raster",
                      "Transformação livre é raster — na vinculada",
                      "Mesclar desvincula o objeto inteligente",
                      "vinculada rasterizada",

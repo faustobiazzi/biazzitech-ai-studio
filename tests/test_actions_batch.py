@@ -109,7 +109,18 @@ class TestActionsPureLogic(unittest.TestCase):
             extract_const(cls.js, "const ACT_MAX_ACTIONS"),
             extract_const(cls.js, "const ACT_MAX_STEPS"),
             extract_const(cls.js, "const ACT_ADJ_TYPES"),
+            # Fase 5.4: ACT_BLENDS deriva da tabela completa e os
+            # rótulos/normalizadores vêm do núcleo de mesclagem.
+            cls.js[cls.js.index("const BLEND_MODES"):
+                   cls.js.index("function layerNeedsPixelComposite")],
+            extract_block(cls.js, "function clampNum("),
             extract_const(cls.js, "const ACT_BLENDS"),
+            # Fase 5.1: comando filter_effect lista os tipos da galeria.
+            "const FILTER_TYPES = " + cls.js[
+                cls.js.index("const FILTER_TYPES = {") +
+                len("const FILTER_TYPES = "):
+                cls.js.index("function isSmartFilterLayer")].rstrip().rstrip(";") + ";",
+            extract_const(cls.js, "const ACT_FILTER_TYPES"),
             extract_block(cls.js, "const ACT_COMMANDS") + ";",
         ])
         fns = "\n".join(extract_block(cls.js, m) for m in PURE_FNS)
@@ -284,7 +295,8 @@ class TestActionsWiring(unittest.TestCase):
         # gravação só ligada e fora da reprodução; slider coalesce
         self.assertIn("if (!actPanel.recording || actPanel.applying) return;",
                       self.js)
-        self.assertIn("['layer_opacity', 'layer_blend'].includes(cmd)",
+        self.assertIn("['layer_opacity', 'layer_blend', 'layer_fill']"
+                      ".includes(cmd)",
                       self.js)
         # ajuste grava parâmetros finais ao aplicar o diálogo
         self.assertIn("actPanel.pendingAdjStep", self.js)
