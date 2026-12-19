@@ -3111,6 +3111,7 @@
       b.classList.toggle('on', match);
     });
     if (window.syncToolOptsVisibility) syncToolOptsVisibility('#ed-pane-video .ed-tool-opts', tool);
+    if (tool === 'artbrush' && window.vidSyncArtOpts) window.vidSyncArtOpts();
   };
 
   window.vidToggleOnion = function () {
@@ -5157,11 +5158,98 @@
     if (!stage) return;
     const toStagePt = e => {
       const rect = stage.getBoundingClientRect();
+      if (vidState.viewRot) {
+        // Vista girada (multi-touch): desfaz a rotação em volta do centro.
+        const cx = rect.left + rect.width / 2, cy = rect.top + rect.height / 2;
+        const rad = (-vidState.viewRot * Math.PI) / 180;
+        const dx = e.clientX - cx, dy = e.clientY - cy;
+        const ux = dx * Math.cos(rad) - dy * Math.sin(rad);
+        const uy = dx * Math.sin(rad) + dy * Math.cos(rad);
+        const w = stage.offsetWidth || rect.width, h = stage.offsetHeight || rect.height;
+        return {
+          x: Math.round((ux / w + 0.5) * vidState.w),
+          y: Math.round((uy / h + 0.5) * vidState.h),
+        };
+      }
       return {
         x: Math.round(((e.clientX - rect.left) / rect.width) * vidState.w),
         y: Math.round(((e.clientY - rect.top) / rect.height) * vidState.h),
       };
     };
+    const applyViewRot = () => {
+      const wrap = stage.closest('.vid-stage-wrap');
+      if (wrap) wrap.style.transform = vidState.viewRot ? `rotate(${vidState.viewRot}deg)` : '';
+    };
+    // Multi-touch: 2º dedo/toque longo desfaz o traço em curso (rollback do
+    // snapshot empurrado no pointerdown), sem marca parcial.
+    const cancelTouchStroke = () => {
+      if (vidState.artStroke) { cancelVidArtStroke(); return; }
+      if (!vidState.drawing && !vidState.g3dDrag) return;
+      const l = vidState.layers[vidState.activeLayer];
+      const kf = l && l.keyframes[vidState.curFrame];
+      if (vidState.drawing && kf && vidState._touchUndoLen != null &&
+          vidState.undoStack.length > vidState._touchUndoLen) {
+        const item = vidState.undoStack.pop();
+        if (item && item.canvas) applyKfSnapshot(kf, item);
+        syncUndoRedoButtons();
+      }
+      vidState.drawing = false;
+      vidState.cloneJob = null;
+      vidState.brushStroke = null;
+      vidState.g3dDrag = null;
+      vidState.moveStart = null;
+      vidState.rotStart = null;
+      vidState.pivotDrag = null;
+      vidState.rigDrag = null;
+      vidState.previewData = null;
+      vidState.shapeStart = null;
+      vidState.freePts = [];
+      vidState.selStart = null;
+      if (vidState.sym) vidState.sym.dragging = false;
+      renderStage();
+    };
+    const touchAction = (action, pt) => {
+      if (action === 'undo') window.vidUndo();
+      else if (action === 'redo') window.vidRedo();
+      else if (action === 'eyedropper') {
+        const p = toStagePt({ clientX: pt.x, clientY: pt.y });
+        const sctx = stage.getContext('2d');
+        const d = sctx.getImageData(Math.max(0, Math.min(vidState.w - 1, p.x)), Math.max(0, Math.min(vidState.h - 1, p.y)), 1, 1).data;
+        if ($('vid-color')) $('vid-color').value = '#' + [d[0], d[1], d[2]].map(v => v.toString(16).padStart(2, '0')).join('');
+      } else if (action === 'context') {
+        stage.dispatchEvent(new MouseEvent('contextmenu', { clientX: pt.x, clientY: pt.y, bubbles: true, cancelable: true }));
+      }
+    };
+    if (window.BtTouch) {
+      window.BtTouch.attach(stage, {
+        onCancelStroke: cancelTouchStroke,
+        onAction: touchAction,
+        onPan: (dx, dy) => {
+          const area = stage.closest('.vid-stage-area');
+          if (area) { area.scrollLeft -= dx; area.scrollTop -= dy; }
+        },
+        onTransform: tr => {
+          if (tr.rotDeg) { vidState.viewRot = ((vidState.viewRot || 0) + tr.rotDeg) % 360; applyViewRot(); }
+          const area = stage.closest('.vid-stage-area');
+          if (area && (tr.dx || tr.dy)) { area.scrollLeft -= tr.dx; area.scrollTop -= tr.dy; }
+          if (tr.scale && tr.scale !== 1 && window.vidZoomBy) window.vidZoomBy(tr.scale, tr.cx, tr.cy);
+        },
+      });
+      const area = stage.closest('.vid-stage-area');
+      if (area) {
+        area.style.position = 'relative';
+        window.BtTouch.mountFloating(area, {
+          undo: () => window.vidUndo(),
+          redo: () => window.vidRedo(),
+          eraser: () => window.vidSetTool(vidState.tool === 'eraser' ? 'pencil' : 'eraser'),
+          sizeMinus: () => { const i = $('vid-bsize'); if (i) { i.value = Math.max(1, Number(i.value) - 1); if ($('vid-size-lbl')) $('vid-size-lbl').textContent = i.value; } },
+          sizePlus: () => { const i = $('vid-bsize'); if (i) { i.value = Math.min(40, Number(i.value) + 1); if ($('vid-size-lbl')) $('vid-size-lbl').textContent = i.value; } },
+          mirror: () => { const c = $('vid-sym-x'); if (c) { c.checked = !c.checked; c.dispatchEvent(new Event('change')); } renderStage(); },
+          eyedropper: () => window.vidSetTool('eyedropper'),
+          fit: () => { vidState.viewRot = 0; applyViewRot(); if (window.vidFitView) window.vidFitView(); },
+        });
+      }
+    }
     function toKfLocalPt(kf, pt) {
       const w = vidState.w, h = vidState.h;
       const cx = w / 2 + (kf.x || 0), cy = h / 2 + (kf.y || 0);
@@ -5216,13 +5304,18 @@
         stroke: vidState.brushStroke || null,
       };
     };
-    const stampOnKf = (kf, x, y, ptrPressure) => {
+    const stampOnKf = (kf, x, y, penSample) => {
       if (!window.BtBrush) { if (window.setStatus) setStatus('⚠ ui/brush_engine.js não carregou — reinicie o Studio e recarregue a página (Ctrl+F5).'); return; }
       if (vidState.tool === 'clone' && !vidState.cloneJob) return;
-      const sz = parseInt($('vid-bsize')?.value, 10) || 4;
+      const baseSz = parseInt($('vid-bsize')?.value, 10) || 4;
       const baseOp = Math.max(0.05, Math.min(1, (Number($('vid-brush-op')?.value) || 100) / 100));
-      const pMul = (ptrPressure != null && ptrPressure > 0 && ptrPressure < 1) ? ptrPressure : 1;
-      const op = Math.max(0.04, Math.min(1, baseOp * pMul));
+      // Pressão da caneta: tamanho e/ou opacidade pela curva compartilhada;
+      // mouse/toque (pressure 0.5/1) não encolhem o traço.
+      const pen = window.BtBrush.mapPressure
+        ? window.BtBrush.mapPressure({ size: baseSz, opacity: baseOp }, penSample)
+        : { size: baseSz, opacity: baseOp };
+      const sz = pen.size;
+      const op = Math.max(0.04, Math.min(1, pen.opacity));
       const col = $('vid-color')?.value || '#000000';
       const sx = $('vid-sym-x')?.checked, sy = $('vid-sym-y')?.checked;
       const lp = toKfLocalPt(kf, { x, y });
@@ -5246,9 +5339,138 @@
     };
     window.vidOpenBrushLibrary = function () {
       if (!window.BtBrush) { alert('ui/brush_engine.js não carregou. Reinicie o Studio e recarregue a página (Ctrl+F5).'); return; }
-      window.BtBrush.openLibrary({ onPick: t => { if ($('vid-shape')) $('vid-shape').value = 'custom'; if (window.setStatus) setStatus(`🖌 Ponta "${t.name}" em uso na animação.`); } });
+      window.BtBrush.openLibrary({
+        onPick: t => {
+          if (window.BtBrush.isArtTip(t)) {
+            window.vidSetTool('artbrush');
+            window.vidSyncArtOpts();
+            if (window.setStatus) setStatus(`🎨 Pincel de arte "${t.name}" em uso na animação — arraste no palco (Shift = reto, Esc cancela).`);
+            return;
+          }
+          if ($('vid-shape')) $('vid-shape').value = 'custom';
+          if (window.setStatus) setStatus(`🖌 Ponta "${t.name}" em uso na animação.`);
+        },
+      });
     };
+
+    // ---------------- Pincel de arte (Art Brush) ----------------
+    // Mesmo esquema do editor de imagens: prévia restaurando o snapshot do
+    // keyframe a cada movimento, grava ao soltar (um undo), Esc cancela.
+    const vidArtTip = () => {
+      const t = window.BtBrush && window.BtBrush.current();
+      return t && window.BtBrush.isArtTip(t) ? t : null;
+    };
+    window.vidSetArtWidth = function (v) {
+      const w = Math.max(4, Math.min(400, Number(v) || 64));
+      if ($('vid-art-width')) $('vid-art-width').value = w;
+      if ($('vid-art-width-lbl')) $('vid-art-width-lbl').textContent = w;
+      try { localStorage.setItem('bt_art_width', String(w)); } catch (e) { /* ok */ }
+    };
+    window.vidSyncArtOpts = function () {
+      const t = vidArtTip();
+      if ($('vid-art-name')) $('vid-art-name').textContent = t ? `🎨 ${t.name}` : '🎨 nenhum pincel de arte — crie da seleção/keyframe ou escolha na biblioteca (selo Arte)';
+      if (t) window.vidSetArtWidth(window.BtBrush.normalizeArtCfg(t.cfg).width);
+    };
+    const vidArtPaths = (kf, pts) => {
+      const sx = $('vid-sym-x')?.checked, sy = $('vid-sym-y')?.checked;
+      let paths = [pts];
+      if (sx) paths.push(pts.map(p => ({ ...p, x: vidState.w - p.x })));
+      if (sy) paths.push(pts.map(p => ({ ...p, y: vidState.h - p.y })));
+      if (sx && sy) paths.push(pts.map(p => ({ ...p, x: vidState.w - p.x, y: vidState.h - p.y })));
+      if (vidState.sym.mode !== 'off' && window.BtBrush) {
+        const so = vidSymOrigin();
+        const lo = toKfLocalPt(kf, { x: so.cx, y: so.cy });
+        const rad = vidSymRad() - ((kf.rot || 0) * Math.PI) / 180;
+        paths = paths.concat(paths.map(path => path.map(p => {
+          const [rx, ry] = window.BtBrush.reflect(p.x, p.y, lo.x, lo.y, rad);
+          return { ...p, x: rx, y: ry };
+        })));
+      }
+      const seen = new Set();
+      return paths.filter(path => {
+        const mid = path[Math.floor(path.length / 2)] || path[0];
+        const sig = [path[0], mid, path[path.length - 1]].map(p => Math.round(p.x) + ',' + Math.round(p.y)).join('|');
+        if (seen.has(sig)) return false;
+        seen.add(sig);
+        return true;
+      });
+    };
+    const drawVidArtStroke = kf => {
+      const t = vidArtTip();
+      if (!t || !vidState.artStroke) return;
+      if (vidState.previewData) kf.ctx.putImageData(vidState.previewData, 0, 0);
+      const opts = {
+        width: Number($('vid-art-width')?.value) || 64,
+        opacity: Math.max(0.05, Math.min(1, (Number($('vid-brush-op')?.value) || 100) / 100)),
+        color: $('vid-color')?.value || '#000000',
+        erase: !!vidState.paintTransparent,
+      };
+      vidArtPaths(kf, vidState.artStroke.pts).forEach(path => window.BtBrush.drawArtPath(kf.ctx, t, path, opts));
+    };
+    const cancelVidArtStroke = () => {
+      if (!vidState.artStroke) return false;
+      const l = vidState.layers[vidState.activeLayer];
+      const kf = l && l.keyframes[vidState.curFrame];
+      if (kf && vidState.previewData) kf.ctx.putImageData(vidState.previewData, 0, 0);
+      if (vidState._touchUndoLen != null && vidState.undoStack.length > vidState._touchUndoLen) {
+        vidState.undoStack.pop();
+        syncUndoRedoButtons();
+      }
+      vidState.artStroke = null;
+      vidState.previewData = null;
+      vidState.drawing = false;
+      vidState.brushStroke = null;
+      if (window.setStatus) setStatus('🎨 Traço de arte cancelado (nada foi gravado).');
+      renderStage();
+      return true;
+    };
+    window.vidCreateArtBrush = function (source) {
+      if (!window.BtBrush) { alert('ui/brush_engine.js não carregou. Reinicie o Studio e recarregue a página (Ctrl+F5).'); return; }
+      const l = vidState.layers[vidState.activeLayer];
+      const kf = l && l.keyframes[vidState.curFrame];
+      if (!kf || !kf.canvas) { if (window.setStatus) setStatus('🎨 Nenhum keyframe ativo para virar pincel de arte.'); return; }
+      let canvas = kf.canvas;
+      let name = (l && l.name) || 'Keyframe de arte';
+      if (source === 'selection') {
+        const sel = vidState.selection;
+        if (!sel || sel.w < 2 || sel.h < 2) {
+          if (window.setStatus) setStatus('🎨 Selecione primeiro o recorte no keyframe e depois "Criar da seleção".');
+          return;
+        }
+        canvas = document.createElement('canvas');
+        canvas.width = vidState.w; canvas.height = vidState.h;
+        const g = canvas.getContext('2d');
+        g.drawImage(kf.canvas, 0, 0);
+        g.globalCompositeOperation = vidState.selInverted ? 'destination-out' : 'destination-in';
+        g.fillStyle = '#000';
+        g.fillRect(sel.x, sel.y, sel.w, sel.h);
+        name = 'Recorte de arte';
+      }
+      window.BtBrush.openArtDialog({
+        canvas, name,
+        onDone: t => {
+          window.vidSetTool('artbrush');
+          window.vidSyncArtOpts();
+          if (window.setStatus) setStatus(`🎨 Pincel de arte "${t.name}" criado — arraste no palco para desenhar o caminho (Shift = reto, Esc cancela).`);
+          renderStage();
+        },
+      });
+    };
+    window.vidImportArtBrush = async function (input) {
+      if (!window.BtBrush || !input.files || !input.files.length) return;
+      try {
+        await window.BtBrush.importArtFiles(input.files, t => {
+          window.vidSetTool('artbrush');
+          window.vidSyncArtOpts();
+          if (window.setStatus) setStatus(`🎨 Pincel de arte "${t.name}" criado da imagem importada.`);
+          renderStage();
+        });
+      } catch (e) { alert('Não foi possível criar o pincel de arte: ' + e.message); }
+      input.value = '';
+    };
+
     stage.addEventListener('pointerdown', e => {
+      vidState._touchUndoLen = vidState.undoStack.length;
       const l = vidState.layers[vidState.activeLayer];
       if (!l) return;
       const pt = toStagePt(e);
@@ -5422,6 +5644,22 @@
           const cx = vidState.w / 2 + (kf.x || 0), cy = vidState.h / 2 + (kf.y || 0);
           vidState.rotStart = { angle: Math.atan2(pt.y - cy, pt.x - cx), origRot: kf.rot || 0, objId: null };
         }
+      } else if (vidState.tool === 'artbrush') {
+        if (!vidArtTip()) {
+          vidState.drawing = false;
+          if (window.setStatus) setStatus('🎨 Nenhum pincel de arte selecionado — crie da seleção/keyframe ou escolha um com selo Arte na biblioteca.');
+          window.vidOpenBrushLibrary();
+          return;
+        }
+        pushVidUndo(kf);
+        const lp = toKfLocalPt(kf, pt);
+        vidState.brushStroke = window.BtBrush ? window.BtBrush.newStroke() : null;
+        const smp = window.BtBrush ? window.BtBrush.sampleEvent(e, vidState.brushStroke) : null;
+        const p0 = { x: lp.x, y: lp.y, pointerType: smp && smp.pointerType, pressure: smp && smp.pressure };
+        vidState.artStroke = { pts: [p0], start: p0 };
+        vidState.previewData = kf.ctx.getImageData(0, 0, vidState.w, vidState.h);
+        drawVidArtStroke(kf);
+        renderStage();
       } else if (vidState.tool === 'line' || VID_GEO_SHAPES.has(vidState.tool) || vidState.tool === 'freeform') {
         pushVidUndo(kf);
         const lp = toKfLocalPt(kf, pt);
@@ -5453,11 +5691,12 @@
         }
         pushVidUndo(kf);
         vidState.brushStroke = window.BtBrush ? window.BtBrush.newStroke() : null;
-        stampOnKf(kf, pt.x, pt.y, e.pressure);
+        stampOnKf(kf, pt.x, pt.y, window.BtBrush ? window.BtBrush.sampleEvent(e, vidState.brushStroke) : null);
         renderStage();
       }
     });
     stage.addEventListener('pointermove', e => {
+      if (window.BtBrush && !vidState.drawing) window.BtBrush.sampleEvent(e, null);
       if (vidState.sym.dragging) {
         const p0 = toStagePt(e);
         vidState.sym.cx = Math.max(0, Math.min(vidState.w, Math.round(p0.x)));
@@ -5588,6 +5827,23 @@
           if ($('vid-kf-rot')) $('vid-kf-rot').value = kf.rot;
         }
         renderStage();
+      } else if (vidState.artStroke) {
+        const events = window.BtBrush ? window.BtBrush.coalesced(e) : [e];
+        for (const ev of events) {
+          const p2 = ev === e ? pt : toStagePt(ev);
+          const lp = toKfLocalPt(kf, p2);
+          const smp = window.BtBrush ? window.BtBrush.sampleEvent(ev, vidState.brushStroke) : null;
+          const np = { x: lp.x, y: lp.y, pointerType: smp && smp.pointerType, pressure: smp && smp.pressure };
+          if (ev.shiftKey) vidState.artStroke.pts = [vidState.artStroke.start, np];
+          else {
+            const last = vidState.artStroke.pts[vidState.artStroke.pts.length - 1];
+            if (!last || Math.hypot(np.x - last.x, np.y - last.y) >= 1) vidState.artStroke.pts.push(np);
+            else vidState.artStroke.pts[vidState.artStroke.pts.length - 1] = np;
+          }
+        }
+        vidState.lastPt = pt;
+        drawVidArtStroke(kf);
+        renderStage();
       } else if ((vidState.tool === 'line' || VID_GEO_SHAPES.has(vidState.tool) || vidState.tool === 'freeform') && vidState.previewData) {
         kf.ctx.putImageData(vidState.previewData, 0, 0);
         const lp = toKfLocalPt(kf, pt);
@@ -5595,17 +5851,37 @@
         drawVidShape(kf.ctx, vidState.tool, vidState.shapeStart, lp, vidState.freePts);
         renderStage();
       } else if (vidState.lastPt) {
-        const steps = Math.max(1, Math.ceil(Math.hypot(pt.x - vidState.lastPt.x, pt.y - vidState.lastPt.y)));
-        for (let s = 1; s <= steps; s++) {
-          const ix = vidState.lastPt.x + ((pt.x - vidState.lastPt.x) * s) / steps;
-          const iy = vidState.lastPt.y + ((pt.y - vidState.lastPt.y) * s) / steps;
-          stampOnKf(kf, ix, iy, e.pressure);
+        // Eventos coalescidos: cada subponto da caneta entra com a própria pressão.
+        const events = window.BtBrush ? window.BtBrush.coalesced(e) : [e];
+        let from = vidState.lastPt;
+        for (const ev of events) {
+          const p2 = ev === e ? pt : toStagePt(ev);
+          const sample = window.BtBrush ? window.BtBrush.sampleEvent(ev, vidState.brushStroke) : null;
+          const steps = Math.max(1, Math.ceil(Math.hypot(p2.x - from.x, p2.y - from.y)));
+          for (let s = 1; s <= steps; s++) {
+            const ix = from.x + ((p2.x - from.x) * s) / steps;
+            const iy = from.y + ((p2.y - from.y) * s) / steps;
+            stampOnKf(kf, ix, iy, sample);
+          }
+          from = p2;
         }
         vidState.lastPt = pt;
         renderStage();
       }
     });
+    stage.addEventListener('pointercancel', cancelTouchStroke);
+    document.addEventListener('keydown', ev => {
+      if (ev.key === 'Escape' && vidState.artStroke) { ev.preventDefault(); cancelVidArtStroke(); }
+    });
     window.addEventListener('pointerup', () => {
+      if (vidState.artStroke) { // soltar grava: o traço já está no keyframe
+        vidState.artStroke = null;
+        vidState.previewData = null;
+        vidState.drawing = false;
+        vidState.brushStroke = null;
+        renderStage();
+        return;
+      }
       if (vidState.sym.dragging) { vidState.sym.dragging = false; vidState.drawing = false; renderStage(); return; }
       if (vidState.rotStart && !vidState.rotStart.objId) {
         const l = vidState.layers[vidState.activeLayer];

@@ -1119,6 +1119,7 @@
     zoom: 12,
     panX: 0,
     panY: 0,
+    viewRot: 0, // rotação da VISTA (multi-touch), em graus; não altera a arte
     opts: { grid: true, gridStep: 1, ruler: true, reticle: true, checker: true },
     cursor: { x: -1, y: -1, inside: false },
     drawing: false,
@@ -2457,6 +2458,7 @@
     const vp = $('ed-viewport');
     if (vp) vp.style.cursor = tool === 'pan' ? 'grab' : 'crosshair';
     if (window.syncToolOptsVisibility) syncToolOptsVisibility('#ed-pane-image .ed-tool-opts', tool);
+    if (tool === 'artbrush') edSyncArtOpts();
   };
 
   const SHAPE_ICONS = { rect: '▭', ellipse: '◯', tri_iso: '△', tri_eq: '▲', tri_right: '⊿', diamond: '◆', star: '★', arrow: '➡' };
@@ -2553,12 +2555,168 @@
     if (!window.BtBrush) { alert('ui/brush_engine.js não carregou. Reinicie o Studio e recarregue a página (Ctrl+F5).'); return; }
     window.BtBrush.openLibrary({
       onPick: t => {
+        if (window.BtBrush.isArtTip(t)) {
+          window.edSetTool('artbrush');
+          edSyncArtOpts();
+          if (window.setStatus) setStatus(`🎨 Pincel de arte "${t.name}" em uso — arraste para desenhar o caminho (Shift = reto, Esc cancela).`);
+          renderAll();
+          return;
+        }
         state.shape = 'custom';
         if ($('ed-shape')) $('ed-shape').value = 'custom';
         if (window.setStatus) setStatus(`🖌 Ponta "${t.name}" em uso (formato "★ Ponta da biblioteca").`);
         renderAll();
       },
     });
+  };
+
+
+  // ---------------- Pincel de arte (Art Brush) ----------------
+  // Recorte vira pincel que estica ao longo do caminho (guias preservam
+  // base/ponta). Prévia ao vivo no shapePreview; só grava na camada ao
+  // soltar (um undo por traço); Esc cancela sem gravar. Simetria espelha o
+  // caminho inteiro; na Junta a simetria fica suspensa, como o resto.
+  function edArtTip() {
+    const t = window.BtBrush && window.BtBrush.current();
+    return t && window.BtBrush.isArtTip(t) ? t : null;
+  }
+  function edArtWidth() {
+    const v = Number($('ed-art-width')?.value);
+    if (v > 0) return v;
+    try { return Number(localStorage.getItem('bt_art_width')) || 64; } catch (e) { return 64; }
+  }
+  window.edSetArtWidth = function (v) {
+    const w = Math.max(4, Math.min(400, Number(v) || 64));
+    if ($('ed-art-width')) $('ed-art-width').value = w;
+    if ($('ed-art-width-lbl')) $('ed-art-width-lbl').textContent = w;
+    try { localStorage.setItem('bt_art_width', String(w)); } catch (e) { /* ok */ }
+  };
+  function edSyncArtOpts() {
+    const t = edArtTip();
+    if ($('ed-art-name')) $('ed-art-name').textContent = t ? `🎨 ${t.name}` : '🎨 nenhum pincel de arte — crie da seleção/camada ou escolha na biblioteca (selo Arte)';
+    if (t) window.edSetArtWidth(window.BtBrush.normalizeArtCfg(t.cfg).width);
+  }
+  function artSymmetryPaths(pts) {
+    if (!pts.length) return [pts];
+    const first = mirrorShapePoint(pts[0].x, pts[0].y);
+    const paths = [];
+    const seen = new Set();
+    for (let i = 0; i < first.length; i++) {
+      const path = pts.map(p => {
+        const m = mirrorShapePoint(p.x, p.y)[i] || [p.x, p.y];
+        return { ...p, x: m[0], y: m[1] };
+      });
+      const mid = path[Math.floor(path.length / 2)];
+      const sig = [path[0], mid, path[path.length - 1]].map(p => Math.round(p.x) + ',' + Math.round(p.y)).join('|');
+      if (!seen.has(sig)) { seen.add(sig); paths.push(path); }
+    }
+    return paths;
+  }
+  function drawArtStrokeTo(ctx, pts, isPreview) {
+    const t = edArtTip();
+    if (!t || !window.BtBrush) return;
+    const opts = {
+      width: edArtWidth(),
+      opacity: Math.max(0.05, Math.min(1, (Number($('ed-brush-op')?.value) || 100) / 100)),
+      color: $('ed-color')?.value || '#000000',
+      erase: !!state.paintTransparent && !isPreview,
+    };
+    artSymmetryPaths(pts).forEach(path => window.BtBrush.drawArtPath(ctx, t, path, opts));
+  }
+  function renderArtPreview() {
+    if (!state.artStroke) return;
+    if (!state.shapePreview) state.shapePreview = document.createElement('canvas');
+    state.shapePreview.width = state.w;
+    state.shapePreview.height = state.h;
+    const pctx = state.shapePreview.getContext('2d');
+    pctx.clearRect(0, 0, state.w, state.h);
+    drawArtStrokeTo(pctx, state.artStroke.pts, true);
+  }
+  function cancelArtStroke() {
+    if (!state.artStroke) return false;
+    state.artStroke = null;
+    state.drawing = false;
+    state.shapePreview = null;
+    state.brushStroke = null;
+    state.penSample = null;
+    if (state._touchUndoLen != null && state.undoStack.length > state._touchUndoLen) state.undoStack.pop();
+    if (window.setStatus) setStatus('🎨 Traço de arte cancelado (nada foi gravado).');
+    renderAll();
+    return true;
+  }
+  function artCanvasFromSelection() {
+    const l = curLayer();
+    if (!l || !l.canvas) return null;
+    if (state.floatingSel && state.floatingSel.canvas) return state.floatingSel.canvas;
+    const out = document.createElement('canvas');
+    out.width = state.w; out.height = state.h;
+    const g = out.getContext('2d');
+    g.drawImage(l.canvas, 0, 0);
+    const clipPath = ctx => {
+      ctx.beginPath();
+      if (state.polySelection && state.polySelection.length >= 3) {
+        state.polySelection.forEach((p, i) => i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y));
+        ctx.closePath();
+      } else if (state.selection) {
+        ctx.rect(state.selection.x, state.selection.y, state.selection.w, state.selection.h);
+      }
+    };
+    if (state.selection || state.polySelection) {
+      g.globalCompositeOperation = 'destination-in';
+      if (state.selInverted) {
+        // invertida: mantém tudo menos a seleção
+        g.globalCompositeOperation = 'destination-out';
+        g.fillStyle = '#000';
+        clipPath(g);
+        g.fill();
+      } else {
+        g.fillStyle = '#000';
+        clipPath(g);
+        g.fill();
+      }
+      g.globalCompositeOperation = 'source-over';
+    }
+    return out;
+  }
+  window.edCreateArtBrush = function (source) {
+    if (!window.BtBrush) { alert('ui/brush_engine.js não carregou. Reinicie o Studio e recarregue a página (Ctrl+F5).'); return; }
+    let canvas = null;
+    let name = 'Pincel de arte';
+    if (source === 'selection') {
+      if (!state.selection && !state.polySelection && !state.floatingSel) {
+        if (window.setStatus) setStatus('🎨 Selecione primeiro o recorte (retângulo ou laço) e depois "Criar da seleção".');
+        return;
+      }
+      canvas = artCanvasFromSelection();
+      name = 'Recorte de arte';
+    } else {
+      const l = curLayer();
+      if (!l || !l.canvas) { if (window.setStatus) setStatus('🎨 Nenhuma camada de desenho ativa para virar pincel de arte.'); return; }
+      canvas = l.canvas;
+      name = l.name || 'Camada de arte';
+    }
+    if (!canvas) return;
+    window.BtBrush.openArtDialog({
+      canvas, name,
+      onDone: t => {
+        window.edSetTool('artbrush');
+        edSyncArtOpts();
+        if (window.setStatus) setStatus(`🎨 Pincel de arte "${t.name}" criado — arraste na tela para desenhar o caminho (Shift = reto, Esc cancela).`);
+        renderAll();
+      },
+    });
+  };
+  window.edImportArtBrush = async function (input) {
+    if (!window.BtBrush || !input.files || !input.files.length) return;
+    try {
+      await window.BtBrush.importArtFiles(input.files, t => {
+        window.edSetTool('artbrush');
+        edSyncArtOpts();
+        if (window.setStatus) setStatus(`🎨 Pincel de arte "${t.name}" criado da imagem importada.`);
+        renderAll();
+      });
+    } catch (e) { alert('Não foi possível criar o pincel de arte: ' + e.message); }
+    input.value = '';
   };
 
   window.edSetTol = function (v) {
@@ -3289,6 +3447,7 @@
     state.zoom = fit.zoom;
     state.panX = fit.panX;
     state.panY = fit.panY;
+    state.viewRot = 0; // enquadrar também endireita a vista girada no toque
     state.lastFit = { zoom: fit.zoom, panX: fit.panX, panY: fit.panY, w: content.w, h: content.h };
     syncOptButtons();
     renderAll();
@@ -5284,9 +5443,13 @@
   function brushOpts(tool, size, color) {
     const isErase = tool === 'eraser' || state.paintTransparent;
     const shape = state.shape || 'square';
+    // Pressão da caneta (mesa): só modula com pointerType 'pen' real; mouse/toque intactos.
+    const pen = window.BtBrush && window.BtBrush.mapPressure
+      ? window.BtBrush.mapPressure({ size, opacity: Math.max(0.05, Math.min(1, (Number($('ed-brush-op')?.value) || 100) / 100)) }, state.penSample)
+      : { size, opacity: Math.max(0.05, Math.min(1, (Number($('ed-brush-op')?.value) || 100) / 100)) };
     return {
-      size, color,
-      opacity: Math.max(0.05, Math.min(1, (Number($('ed-brush-op')?.value) || 100) / 100)),
+      size: pen.size, color,
+      opacity: pen.opacity,
       shape: shape === 'custom' ? 'tip' : shape,
       erase: isErase && tool !== 'clone',
       pixel: true,
@@ -5871,7 +6034,13 @@
     }
 
     const ctx = disp.getContext('2d');
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, vpW, vpH);
+    if (state.viewRot) { // rotação da vista em volta do centro do palco
+      ctx.translate(vpW / 2, vpH / 2);
+      ctx.rotate((state.viewRot * Math.PI) / 180);
+      ctx.translate(-vpW / 2, -vpH / 2);
+    }
 
     const drawW = state.w * state.zoom;
     const drawH = state.h * state.zoom;
@@ -6225,8 +6394,17 @@
   // ---------------- Eventos de Ponteiro ----------------
   function screenToPixel(clientX, clientY) {
     const rect = $('ed-viewport').getBoundingClientRect();
-    const sx = clientX - rect.left;
-    const sy = clientY - rect.top;
+    let sx = clientX - rect.left;
+    let sy = clientY - rect.top;
+    // Vista girada (multi-touch): volta ao espaço sem rotação, para todo o
+    // resto (pixel, alças, simetria) continuar nas coordenadas de sempre.
+    if (state.viewRot) {
+      const cx = rect.width / 2, cy = rect.height / 2;
+      const rad = (-state.viewRot * Math.PI) / 180;
+      const dx = sx - cx, dy = sy - cy;
+      sx = cx + dx * Math.cos(rad) - dy * Math.sin(rad);
+      sy = cy + dx * Math.sin(rad) + dy * Math.cos(rad);
+    }
     // Origem da página ATIVA, não do conjunto (em spread ela pode estar
     // deslocada em Y se a seguinte for mais alta).
     const o = activePageOrigin();
@@ -6615,9 +6793,89 @@
     renderAll();
   }
 
+  // Multi-touch: 2º dedo/toque longo desfaz o traço em curso (rollback do
+  // snapshot empurrado no pointerdown), sem marca parcial.
+  function cancelTouchStroke() {
+    if (state.artStroke) { cancelArtStroke(); return; }
+    const hadWork = state.drawing || state.panning || state.textDrag || state.selDrag || state.shapeDrag || state.g3dDrag;
+    if (!hadWork) return;
+    if ((state.drawing || state.textDrag || state.selDrag) &&
+        state._touchUndoLen != null && state.undoStack.length > state._touchUndoLen) {
+      restoreSnapshot(state.undoStack.pop());
+    }
+    state.drawing = false;
+    state.panning = false;
+    state.textDrag = null;
+    state.selDrag = null;
+    state.shapeDrag = null;
+    state.g3dDrag = null;
+    if (state.sym) state.sym.dragging = false;
+    state.shapePreview = null;
+    state.shapeStart = null;
+    state.lassoPts = [];
+    state.freePts = [];
+    state.lastPt = null;
+    state.cloneJob = null;
+    state.brushStroke = null;
+    state.penSample = null;
+    renderAll();
+  }
+  function touchEyedropper(clientX, clientY) {
+    const pt = screenToPixel(clientX, clientY);
+    const l = curLayer();
+    if (l && pt.x >= 0 && pt.y >= 0 && pt.x < state.w && pt.y < state.h) {
+      const d = l.ctx.getImageData(pt.x, pt.y, 1, 1).data;
+      if (d[3] > 0) { $('ed-color').value = rgbaToHex(d[0], d[1], d[2]); edSyncHexFromColor(); }
+    }
+  }
+  function touchAction(action, pt) {
+    if (action === 'undo') window.edUndo();
+    else if (action === 'redo') window.edRedo();
+    else if (action === 'eyedropper') touchEyedropper(pt.x, pt.y);
+    else if (action === 'context') {
+      $('ed-viewport').dispatchEvent(new MouseEvent('contextmenu', { clientX: pt.x, clientY: pt.y, bubbles: true, cancelable: true }));
+    }
+  }
+
   function bindEvents() {
     const vp = $('ed-viewport');
     if (!vp) return;
+
+    // Multi-touch antes dos handlers do editor (captura): gesto consome e
+    // não chega ao desenho; mouse/caneta passam direto.
+    if (window.BtTouch) {
+      window.BtTouch.attach(vp, {
+        onCancelStroke: cancelTouchStroke,
+        onAction: touchAction,
+        onPan: (dx, dy) => {
+          const rad = (-(state.viewRot || 0) * Math.PI) / 180;
+          state.panX += dx * Math.cos(rad) - dy * Math.sin(rad);
+          state.panY += dx * Math.sin(rad) + dy * Math.cos(rad);
+          renderAll();
+        },
+        onTransform: tr => {
+          const rect = vp.getBoundingClientRect();
+          if (tr.rotDeg) state.viewRot = ((state.viewRot || 0) + tr.rotDeg) % 360;
+          const rad = (-(state.viewRot || 0) * Math.PI) / 180;
+          state.panX += tr.dx * Math.cos(rad) - tr.dy * Math.sin(rad);
+          state.panY += tr.dx * Math.sin(rad) + tr.dy * Math.cos(rad);
+          if (tr.scale && tr.scale !== 1) {
+            const anchor = screenToPixel(tr.cx, tr.cy);
+            edZoomBy(tr.scale, anchor.sx, anchor.sy);
+          } else renderAll();
+        },
+      });
+      window.BtTouch.mountFloating(vp, {
+        undo: () => window.edUndo(),
+        redo: () => window.edRedo(),
+        eraser: () => window.edSetTool(state.tool === 'eraser' ? 'pencil' : 'eraser'),
+        sizeMinus: () => { const i = $('ed-size'); if (i) { i.value = Math.max(1, Number(i.value) - 1); window.edSetSize && edSetSize(i.value); } },
+        sizePlus: () => { const i = $('ed-size'); if (i) { i.value = Math.min(64, Number(i.value) + 1); window.edSetSize && edSetSize(i.value); } },
+        mirror: () => { const c = $('ed-sym-x'); if (c) { c.checked = !c.checked; c.dispatchEvent(new Event('change')); } renderAll(); },
+        eyedropper: () => window.edSetTool('eyedropper'),
+        fit: () => window.edFitView(),
+      });
+    }
 
     vp.addEventListener('wheel', e => {
       e.preventDefault();
@@ -6626,6 +6884,7 @@
     }, { passive: false });
 
     vp.addEventListener('pointerdown', e => {
+      state._touchUndoLen = state.undoStack.length;
       vp.setPointerCapture(e.pointerId);
       const pt = screenToPixel(e.clientX, e.clientY);
       // Em spread, clicar na página seguinte torna-a a ativa (ela é só
@@ -6857,7 +7116,21 @@
         return;
       }
 
-      if (SHAPE_TOOLS.has(state.tool) || state.tool === 'frame' || state.tool === 'select' || state.tool === 'gradient') {
+      if (state.tool === 'artbrush') {
+        if (!edArtTip()) {
+          if (window.setStatus) setStatus('🎨 Nenhum pincel de arte selecionado — crie da seleção/camada ou escolha um com selo Arte na biblioteca.');
+          window.edOpenBrushLibrary();
+          return;
+        }
+        pushUndo();
+        state.drawing = true;
+        state.lastPt = pt;
+        state.brushStroke = window.BtBrush ? window.BtBrush.newStroke() : null;
+        state.penSample = window.BtBrush ? window.BtBrush.sampleEvent(e, state.brushStroke) : null;
+        const smp = state.penSample || {};
+        state.artStroke = { pts: [{ x: pt.x, y: pt.y, pointerType: smp.pointerType, pressure: smp.pressure }], start: { x: pt.x, y: pt.y, pointerType: smp.pointerType, pressure: smp.pressure } };
+        renderArtPreview();
+      } else if (SHAPE_TOOLS.has(state.tool) || state.tool === 'frame' || state.tool === 'select' || state.tool === 'gradient') {
         state.drawing = true;
         state.lastPt = pt;
         state.shapeStart = pt;
@@ -6871,6 +7144,7 @@
         state.drawing = true;
         state.lastPt = pt;
         state.brushStroke = window.BtBrush ? window.BtBrush.newStroke() : null;
+        state.penSample = window.BtBrush ? window.BtBrush.sampleEvent(e, state.brushStroke) : null;
         const l = curLayer();
         if (l) {
           const col = $('ed-color').value;
@@ -6881,6 +7155,7 @@
     });
 
     vp.addEventListener('pointermove', e => {
+      if (window.BtBrush && !state.drawing) window.BtBrush.sampleEvent(e, null);
       const pt = screenToPixel(e.clientX, e.clientY);
       state.cursor = { x: pt.x, y: pt.y, inside: pt.x >= 0 && pt.y >= 0 && pt.x < state.w && pt.y < state.h };
       if (state.textDrag) {
@@ -7045,7 +7320,23 @@
         return;
       }
       if (state.drawing) {
-        if (state.tool === 'freeform') {
+        if (state.artStroke) {
+          const events = window.BtBrush ? window.BtBrush.coalesced(e) : [e];
+          for (const ev of events) {
+            const p2 = ev === e ? pt : screenToPixel(ev.clientX, ev.clientY);
+            state.penSample = window.BtBrush ? window.BtBrush.sampleEvent(ev, state.brushStroke) : null;
+            const smp = state.penSample || {};
+            const np = { x: p2.x, y: p2.y, pointerType: smp.pointerType, pressure: smp.pressure };
+            if (ev.shiftKey) state.artStroke.pts = [state.artStroke.start, np];
+            else {
+              const last = state.artStroke.pts[state.artStroke.pts.length - 1];
+              if (!last || Math.hypot(np.x - last.x, np.y - last.y) >= 1) state.artStroke.pts.push(np);
+              else state.artStroke.pts[state.artStroke.pts.length - 1] = np;
+            }
+          }
+          state.lastPt = pt;
+          renderArtPreview();
+        } else if (state.tool === 'freeform') {
           const last = state.freePts[state.freePts.length - 1];
           if (!last || last.x !== pt.x || last.y !== pt.y) {
             state.freePts.push({ x: pt.x, y: pt.y });
@@ -7058,9 +7349,17 @@
           const l = curLayer();
           if (l && state.lastPt) {
             const col = $('ed-color').value;
-            drawLinePoints(state.lastPt.x, state.lastPt.y, pt.x, pt.y, (x, y) => {
-              paintStrokePoint(l.ctx, x, y, col);
-            });
+            // Eventos coalescidos: cada subponto da caneta entra com a própria pressão.
+            const events = window.BtBrush ? window.BtBrush.coalesced(e) : [e];
+            let from = state.lastPt;
+            for (const ev of events) {
+              const p2 = ev === e ? pt : screenToPixel(ev.clientX, ev.clientY);
+              state.penSample = window.BtBrush ? window.BtBrush.sampleEvent(ev, state.brushStroke) : null;
+              drawLinePoints(from.x, from.y, p2.x, p2.y, (x, y) => {
+                paintStrokePoint(l.ctx, x, y, col);
+              });
+              from = p2;
+            }
           }
           state.lastPt = pt;
         }
@@ -7109,7 +7408,13 @@
         renderAll();
         return;
       }
-      if (state.drawing && state.tool === 'freeform') {
+      if (state.artStroke) {
+        const l = curLayer();
+        if (l && l.canvas) drawArtStrokeTo(l.ctx, state.artStroke.pts);
+        state.artStroke = null;
+        state.shapePreview = null;
+        renderLayersList();
+      } else if (state.drawing && state.tool === 'freeform') {
         if (state.freePts.length >= 2) {
           const l = curLayer();
           if (l) {
@@ -7185,9 +7490,11 @@
       state.lastPt = null;
       state.cloneJob = null;
       state.brushStroke = null;
+      state.penSample = null;
       renderAll();
     };
     vp.addEventListener('pointerup', endDraw);
+    vp.addEventListener('pointercancel', cancelTouchStroke);
     vp.addEventListener('dblclick', () => {
       if (state.tool === 'text' && curLayer() && curLayer().textData) { window.edEditTextLayer(); return; }
       if (state.tool === 'polygon' && state.polyPts.length >= 3) commitPolygon();
@@ -7245,6 +7552,7 @@
         state.selInverted = false;
         renderAll();
       }
+      if (e.key === 'Escape' && state.artStroke) { e.preventDefault(); cancelArtStroke(); return; }
       if (e.key === 'Escape' && state.tool === 'polygon' && state.polyPts.length) { e.preventDefault(); state.polyPts = []; state.shapePreview = null; renderAll(); }
       if (e.key === 'Escape' && (state.tool === 'lasso' || state.tool === 'lasso_free') && state.lassoPts.length) { e.preventDefault(); state.lassoPts = []; renderAll(); }
       if (e.key === 'Enter' && state.freeTransform) { e.preventDefault(); edCommitFreeTransform(); }

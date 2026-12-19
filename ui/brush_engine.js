@@ -20,6 +20,7 @@
   const LS_CUR = 'bt_brush_tip';
   const LS_LOCAL = 'bt_brush_local_tips'; // reserva quando o servidor é antigo (sem /api/brushes)
   const LS_CFG = 'bt_brush_builtin_cfg';
+  const LS_PEN = 'bt_pen_pressure';
 
   // ---------------- utilidades ----------------
   const mkCanvas = (w, h) => { const c = document.createElement('canvas'); c.width = Math.max(1, w | 0); c.height = Math.max(1, h | 0); return c; };
@@ -191,7 +192,8 @@
       for (const it of items) {
         try {
           const c = await canvasFromDataUrl(it.png);
-          tips.set(it.id, { id: it.id, name: it.name || it.id, canvas: c, cfg: { ...DEFAULT_CFG, ...(it.cfg || {}) }, builtin: false, png: it.png });
+          const cfgIn = it.cfg || {};
+          tips.set(it.id, { id: it.id, name: it.name || it.id, canvas: c, cfg: cfgIn.kind === 'art' ? { ...DEFAULT_CFG, ...normalizeArtCfg(cfgIn) } : { ...DEFAULT_CFG, ...cfgIn }, builtin: false, png: it.png });
         } catch (e) { /* PNG quebrado na pasta: ignora */ }
       }
       maskCache.clear(); tintCache.clear();
@@ -236,7 +238,7 @@
   }
 
   async function saveCfg(t) {
-    maskCache.clear(); tintCache.clear();
+    maskCache.clear(); tintCache.clear(); artCache.clear();
     if (t.builtin) {
       const ov = builtinCfgOverrides();
       ov[t.id] = t.cfg;
@@ -259,7 +261,7 @@
       try { localStorage.setItem(LS_LOCAL, JSON.stringify(all)); } catch (e) { /* ok */ }
     }
     if (currentId === id) setCurrent('b_grafite');
-    maskCache.clear(); tintCache.clear();
+    maskCache.clear(); tintCache.clear(); artCache.clear();
     emit();
   }
 
@@ -290,6 +292,454 @@
     if (out.length) { setCurrent(out[out.length - 1].id); }
     emit();
     return out;
+  }
+
+
+  // ---------------- pincel de arte (Art Brush) ----------------
+  // Um recorte (dedo, corda, trança, rabo...) vira pincel: ao desenhar um
+  // caminho, a imagem é fatiada ao longo do arco e cada fatia segue a
+  // tangente. No modo "guias" (o do Illustrator) a base e a ponta entre as
+  // guias e as bordas NÃO deformam — só o miolo entre as guias estica ou
+  // comprime. "esticar" deforma tudo; "repetir" repete o recorte ao longo
+  // do caminho. A cor original é preservada (tingir é opcional).
+  // Formato: cfg.kind === 'art' + cfg.v === 2 no .btbrush e no <id>.json da
+  // pasta brushes/; pontas antigas (sem kind) seguem máscara tingida.
+  const ART_MAX_SIDE = 1024;
+  const ART_DEFAULTS = {
+    kind: 'art', v: 2, dir: 'right', mode: 'guides',
+    guideStart: 0.25, guideEnd: 0.75, width: 64,
+    flipAlong: false, flipAcross: false, tint: false,
+  };
+  function normalizeArtCfg(cfg) {
+    cfg = cfg || {};
+    const num = (v, d, lo, hi) => { const n = Number(v); return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : d; };
+    const out = {
+      kind: 'art', v: 2,
+      dir: ['right', 'left', 'up', 'down'].includes(cfg.dir) ? cfg.dir : 'right',
+      mode: ['guides', 'stretch', 'repeat'].includes(cfg.mode) ? cfg.mode : 'guides',
+      guideStart: num(cfg.guideStart, ART_DEFAULTS.guideStart, 0, 0.95),
+      guideEnd: num(cfg.guideEnd, ART_DEFAULTS.guideEnd, 0.05, 1),
+      width: Math.round(num(cfg.width, ART_DEFAULTS.width, 2, 600)),
+      flipAlong: !!cfg.flipAlong, flipAcross: !!cfg.flipAcross, tint: !!cfg.tint,
+    };
+    if (out.guideEnd <= out.guideStart) out.guideEnd = Math.min(1, out.guideStart + 0.05);
+    return out;
+  }
+  function isArtTip(t) { return !!(t && t.cfg && t.cfg.kind === 'art'); }
+  // Dimensões no eixo do pincel: comprimento (base->ponta) x largura (transversal)
+  function artDims(tipW, tipH, cfg) {
+    const c = normalizeArtCfg(cfg);
+    return (c.dir === 'up' || c.dir === 'down')
+      ? { len: tipH, cross: tipW }
+      : { len: tipW, cross: tipH };
+  }
+  // Comprimento natural do recorte quando desenhado com a largura dada
+  function artNaturalLength(tipW, tipH, cfg, width) {
+    const d = artDims(tipW, tipH, cfg);
+    return Math.max(1, (d.len / Math.max(1, d.cross)) * Math.max(1, width || 1));
+  }
+  // Posição no caminho (s, 0..total) -> posição no recorte (u, 0..1 base->ponta)
+  function artSourceU(s, total, natural, cfg) {
+    const c = normalizeArtCfg(cfg);
+    total = Math.max(0.0001, total);
+    s = Math.max(0, Math.min(total, s));
+    if (c.mode === 'stretch') return s / total;
+    if (c.mode === 'repeat') {
+      const n = Math.max(1, natural || total);
+      if (s >= total && total % n === 0) return 1;
+      return (s % n) / n;
+    }
+    // guias: base [0, guideStart] e ponta [guideEnd, 1] em tamanho natural
+    const head = c.guideStart * natural;
+    const tail = (1 - c.guideEnd) * natural;
+    if (total <= head + tail || head + tail <= 0) return s / total; // caminho curto: comprime tudo
+    if (s < head) return head > 0 ? (s / head) * c.guideStart : c.guideStart;
+    if (s > total - tail) return tail > 0 ? c.guideEnd + ((s - (total - tail)) / tail) * (1 - c.guideEnd) : 1;
+    return c.guideStart + ((s - head) / (total - head - tail)) * (c.guideEnd - c.guideStart);
+  }
+  function pathLength(points) {
+    let total = 0;
+    for (let i = 1; i < (points || []).length; i++) {
+      total += Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y);
+    }
+    return total;
+  }
+  // Reamostra o caminho em passos regulares de arco (interpola pressão também)
+  function resamplePath(points, step) {
+    const pts = (points || []).filter(p => p && Number.isFinite(p.x) && Number.isFinite(p.y));
+    if (pts.length < 2) return pts.slice();
+    step = Math.max(0.25, step || 2);
+    const out = [{ ...pts[0], s: 0 }];
+    let acc = 0, nextAt = step;
+    for (let i = 1; i < pts.length; i++) {
+      const a = pts[i - 1], b = pts[i];
+      const seg = Math.hypot(b.x - a.x, b.y - a.y);
+      if (seg < 0.0001) continue;
+      while (acc + seg >= nextAt) {
+        const t = (nextAt - acc) / seg;
+        out.push({
+          x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t,
+          pointerType: b.pointerType || a.pointerType,
+          pressure: (a.pressure || 0) + ((b.pressure || 0) - (a.pressure || 0)) * t,
+          s: nextAt,
+        });
+        nextAt += step;
+      }
+      acc += seg;
+    }
+    const last = pts[pts.length - 1];
+    if (out[out.length - 1].s < acc - 0.001) out.push({ ...last, s: acc });
+    else { out[out.length - 1].x = last.x; out[out.length - 1].y = last.y; out[out.length - 1].s = acc; }
+    return out;
+  }
+  // Plano de fatias (puro, testável): cada fatia sabe onde vai, o ângulo da
+  // tangente, o trecho [u0,u1] do recorte e largura/opacidade já com a
+  // pressão da caneta aplicada (toggles compartilhados).
+  function artSlicePlan(points, tipW, tipH, cfg, opts) {
+    opts = opts || {};
+    const c = normalizeArtCfg(cfg);
+    const width = Math.max(1, Number(opts.width) || c.width);
+    const opacity = opts.opacity == null ? 1 : Math.max(0, Math.min(1, opts.opacity));
+    let pts = (points || []).filter(p => p && Number.isFinite(p.x) && Number.isFinite(p.y));
+    if (!pts.length) return { slices: [], total: 0, natural: 0 };
+    const natural = artNaturalLength(tipW, tipH, c, width);
+    let total = pathLength(pts);
+    if (total < 4) { // clique sem arrastar: carimba o recorte no tamanho natural
+      const p0 = pts[0];
+      const p1 = pts[pts.length - 1];
+      const ang = total > 0.5 ? Math.atan2(p1.y - p0.y, p1.x - p0.x) : 0;
+      const len = Math.max(8, Math.min(natural, width * 3));
+      pts = [p0, { ...p1, x: p0.x + Math.cos(ang) * len, y: p0.y + Math.sin(ang) * len }];
+      total = len;
+    }
+    let step = Math.max(1, Math.min(6, width / 10));
+    if (total / step > 1200) step = total / 1200; // teto de fatias (hardware modesto)
+    const rs = resamplePath(pts, step);
+    const slices = [];
+    for (let i = 0; i < rs.length - 1; i++) {
+      const a = rs[i], b = rs[i + 1];
+      const segLen = Math.max(0.001, b.s - a.s);
+      const sample = { pointerType: b.pointerType || a.pointerType, pressure: (a.pressure || 0) + ((b.pressure || 0) - (a.pressure || 0)) / 2 };
+      const pen = mapPressure({ size: width, opacity }, sample, opts.penPrefs);
+      slices.push({
+        x: (a.x + b.x) / 2, y: (a.y + b.y) / 2,
+        angle: Math.atan2(b.y - a.y, b.x - a.x),
+        s0: a.s, s1: b.s, segLen,
+        u0: artSourceU(a.s, total, natural, c),
+        u1: artSourceU(b.s, total, natural, c),
+        width: pen.size, opacity: pen.opacity,
+      });
+    }
+    return { slices, total, natural };
+  }
+  // Recorte aparado (tira borda transparente) e limitado a ART_MAX_SIDE.
+  // Devolve { canvas, scaled } — scaled=true avisa que reduziu para caber.
+  function prepareArtCanvas(src) {
+    const w0 = src.naturalWidth || src.width, h0 = src.naturalHeight || src.height;
+    const full = mkCanvas(w0, h0);
+    full.getContext('2d').drawImage(src, 0, 0);
+    let box = { x: 0, y: 0, w: w0, h: h0 };
+    try {
+      const d = full.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w0, h0).data;
+      let minX = w0, minY = h0, maxX = -1, maxY = -1;
+      for (let y = 0; y < h0; y++) for (let x = 0; x < w0; x++) {
+        if (d[(y * w0 + x) * 4 + 3] > 8) {
+          if (x < minX) minX = x; if (x > maxX) maxX = x;
+          if (y < minY) minY = y; if (y > maxY) maxY = y;
+        }
+      }
+      if (maxX >= 0) {
+        const pad = 2;
+        box = {
+          x: Math.max(0, minX - pad), y: Math.max(0, minY - pad),
+          w: Math.min(w0, maxX + pad + 1) - Math.max(0, minX - pad),
+          h: Math.min(h0, maxY + pad + 1) - Math.max(0, minY - pad),
+        };
+      }
+    } catch (e) { /* sem leitura de pixels: usa inteiro */ }
+    const k = Math.min(1, ART_MAX_SIDE / Math.max(box.w, box.h));
+    const w = Math.max(1, Math.round(box.w * k)), h = Math.max(1, Math.round(box.h * k));
+    const c = mkCanvas(w, h);
+    const g = c.getContext('2d');
+    g.imageSmoothingEnabled = true;
+    g.imageSmoothingQuality = 'high';
+    g.drawImage(full, box.x, box.y, box.w, box.h, 0, 0, w, h);
+    return { canvas: c, scaled: k < 1 };
+  }
+  // Canvas canônico: base à esquerda, ponta à direita (cache por pincel+cfg).
+  const artCache = lru(24);
+  function artCanonical(tip, tintColor) {
+    const c = normalizeArtCfg(tip.cfg);
+    const key = [tip.id, c.dir, c.flipAlong ? 1 : 0, c.flipAcross ? 1 : 0, tintColor || ''].join('|');
+    const hit = artCache.get(key);
+    if (hit) return hit;
+    const src = tip.canvas, W = src.width, H = src.height;
+    const horiz = c.dir === 'right' || c.dir === 'left';
+    const out = mkCanvas(horiz ? W : H, horiz ? H : W);
+    const g = out.getContext('2d');
+    g.imageSmoothingEnabled = true;
+    g.imageSmoothingQuality = 'high';
+    if (c.dir === 'right') g.setTransform(1, 0, 0, 1, 0, 0);
+    else if (c.dir === 'left') g.setTransform(-1, 0, 0, 1, W, 0);
+    else if (c.dir === 'down') g.setTransform(0, -1, 1, 0, 0, W);
+    else g.setTransform(0, 1, -1, 0, H, 0); // up
+    g.drawImage(src, 0, 0);
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    let result = out;
+    if (c.flipAlong || c.flipAcross) {
+      const f = mkCanvas(out.width, out.height);
+      const fg = f.getContext('2d');
+      fg.translate(c.flipAlong ? out.width : 0, c.flipAcross ? out.height : 0);
+      fg.scale(c.flipAlong ? -1 : 1, c.flipAcross ? -1 : 1);
+      fg.drawImage(out, 0, 0);
+      result = f;
+    }
+    if (tintColor) {
+      const t = mkCanvas(result.width, result.height);
+      const tg = t.getContext('2d');
+      tg.drawImage(result, 0, 0);
+      tg.globalCompositeOperation = 'source-in';
+      tg.fillStyle = tintColor;
+      tg.fillRect(0, 0, t.width, t.height);
+      result = t;
+    }
+    return artCache.set(key, result);
+  }
+  // Desenha o pincel de arte ao longo do caminho (pontos em coords do destino).
+  function drawArtPath(ctx, tip, points, opts) {
+    if (!ctx || !tip || !tip.canvas) return 0;
+    opts = opts || {};
+    const c = normalizeArtCfg(tip.cfg);
+    const plan = artSlicePlan(points, tip.canvas.width, tip.canvas.height, c, opts);
+    if (!plan.slices.length) return 0;
+    const img = artCanonical(tip, c.tint ? (opts.color || '#000000') : null);
+    const W = img.width, H = img.height;
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    if (opts.erase) ctx.globalCompositeOperation = 'destination-out';
+    for (const sl of plan.slices) {
+      // repeat pode "voltar" o u na virada do ciclo: fatia que cruza a emenda
+      // desenha o resto do ciclo e o começo do próximo em duas metades.
+      const spans = sl.u1 >= sl.u0 ? [[sl.u0, sl.u1, 0, 1]] : [[sl.u0, 1, 0, (1 - sl.u0) / Math.max(0.0001, (1 - sl.u0) + sl.u1)], [0, sl.u1, (1 - sl.u0) / Math.max(0.0001, (1 - sl.u0) + sl.u1), 1]];
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, Math.min(1, sl.opacity));
+      ctx.translate(sl.x, sl.y);
+      ctx.rotate(sl.angle);
+      for (const [u0, u1, f0, f1] of spans) {
+        const sx = Math.max(0, Math.min(W - 0.5, u0 * W));
+        const sw = Math.max(0.5, Math.min(W - sx, (u1 - u0) * W));
+        const dx = -sl.segLen / 2 + f0 * sl.segLen - 0.6; // sobreposição anti-costura
+        const dw = (f1 - f0) * sl.segLen + 1.2;
+        ctx.drawImage(img, sx, 0, sw, H, dx, -sl.width / 2, dw, sl.width);
+      }
+      ctx.restore();
+    }
+    ctx.restore();
+    return plan.slices.length;
+  }
+  async function addArtBrushFromCanvas(srcCanvasOrImg, name, cfg) {
+    await loadLibrary();
+    const prep = prepareArtCanvas(srcCanvasOrImg);
+    const t = {
+      id: slug(name), name: String(name || 'Pincel de arte').slice(0, 60),
+      canvas: prep.canvas, cfg: { ...DEFAULT_CFG, ...normalizeArtCfg(cfg) }, builtin: false,
+    };
+    if (prep.scaled) t._warning = `Recorte reduzido para no máximo ${ART_MAX_SIDE}px no lado maior (desempenho).`;
+    tips.set(t.id, t);
+    await persistTip(t);
+    emit();
+    return t;
+  }
+  async function duplicateTip(id) {
+    await loadLibrary();
+    const src = tips.get(id);
+    if (!src || src.builtin) return null;
+    const copy = mkCanvas(src.canvas.width, src.canvas.height);
+    copy.getContext('2d').drawImage(src.canvas, 0, 0);
+    const t = {
+      id: slug(src.name + ' cópia'), name: (src.name + ' cópia').slice(0, 60),
+      canvas: copy, cfg: JSON.parse(JSON.stringify(src.cfg)), builtin: false,
+    };
+    tips.set(t.id, t);
+    await persistTip(t);
+    emit();
+    return t;
+  }
+
+
+  // Diálogo criar/editar pincel de arte: nome, direção base->ponta, guias
+  // com prévia (linhas sobre o recorte + traço de exemplo), largura, modo,
+  // espelhos e tingir. opts: { canvas, name, tip (editar), onDone(tip) }
+  function openArtDialog(opts) {
+    opts = opts || {};
+    if (typeof document === 'undefined') return;
+    const editing = opts.tip && isArtTip(opts.tip) ? opts.tip : null;
+    const prep = editing ? { canvas: editing.canvas, scaled: false } : prepareArtCanvas(opts.canvas);
+    const src = prep.canvas;
+    let cfg = normalizeArtCfg(editing ? editing.cfg : (opts.cfg || {}));
+    const old = document.getElementById('bt-art-dialog');
+    if (old) old.remove();
+    const prevFocus = document.activeElement;
+    const ov = document.createElement('div');
+    ov.id = 'bt-art-dialog';
+    ov.className = 'overlay';
+    ov.style.cssText = 'display:flex;z-index:230';
+    ov.innerHTML = `
+<div class="login-box" role="dialog" aria-modal="true" aria-label="Pincel de arte" style="width:min(560px,96vw);max-height:94vh;overflow:auto;gap:8px;display:flex;flex-direction:column;font-size:12px">
+  <div class="row" style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+    <strong>🎨 ${editing ? 'Editar pincel de arte' : 'Novo pincel de arte'}</strong>
+    <button class="mini-btn" data-a="close" aria-label="Fechar">✕</button>
+  </div>
+  <p style="margin:0;color:#8b949e">O recorte vira pincel: desenhe um caminho e ele estica ao longo do traço. Entre as <b>guias</b> o miolo estica/comprime; a <b>base</b> e a <b>ponta</b> fora das guias não deformam.</p>
+  ${prep.scaled ? `<p style="margin:0;color:#d29922">⚠ Recorte reduzido para no máximo ${ART_MAX_SIDE}px no lado maior (desempenho em hardware modesto).</p>` : ''}
+  <label>Nome: <input data-k="name" style="width:100%" maxlength="60"></label>
+  <canvas data-a="src" width="520" height="190" style="width:100%;background:repeating-conic-gradient(#2a2f36 0% 25%, #1c2026 0% 50%) 0 0/16px 16px;border-radius:6px" aria-label="Prévia do recorte com as guias"></canvas>
+  <canvas data-a="prev" width="520" height="110" style="width:100%;background:#0d1117;border-radius:6px" aria-label="Prévia do traço"></canvas>
+  <label>Direção base → ponta:
+    <select data-k="dir" style="width:100%">
+      <option value="right">→ Base à esquerda, ponta à direita</option>
+      <option value="left">← Base à direita, ponta à esquerda</option>
+      <option value="down">↓ Base em cima, ponta embaixo</option>
+      <option value="up">↑ Base embaixo, ponta em cima</option>
+    </select>
+  </label>
+  <label>Modo:
+    <select data-k="mode" style="width:100%">
+      <option value="guides">Esticar entre as guias (ponta/base intactas)</option>
+      <option value="stretch">Esticar tudo</option>
+      <option value="repeat">Repetir ao longo do caminho</option>
+    </select>
+  </label>
+  <label>Guia inicial (fim da base): <strong data-lbl="guideStart"></strong>%
+    <input type="range" data-k="guideStart" min="0" max="95" step="1" style="width:100%"></label>
+  <label>Guia final (começo da ponta): <strong data-lbl="guideEnd"></strong>%
+    <input type="range" data-k="guideEnd" min="5" max="100" step="1" style="width:100%"></label>
+  <label>Largura padrão do pincel: <strong data-lbl="width"></strong>px
+    <input type="range" data-k="width" min="4" max="400" step="2" style="width:100%"></label>
+  <div style="display:flex;flex-wrap:wrap;gap:4px 14px">
+    <label class="ed-chk"><input type="checkbox" data-k="flipAlong"> Espelhar ao longo (base↔ponta)</label>
+    <label class="ed-chk"><input type="checkbox" data-k="flipAcross"> Espelhar transversal</label>
+    <label class="ed-chk" title="Desligado preserva as cores do recorte; ligado tinge com a cor atual do editor"><input type="checkbox" data-k="tint"> Tingir com a cor do editor</label>
+  </div>
+  <div class="row" style="justify-content:flex-end;gap:6px">
+    <button class="mini-btn" data-a="cancel">Cancelar</button>
+    <button class="mini-btn key-save" data-a="save">${editing ? 'Salvar pincel' : 'Criar pincel de arte'}</button>
+  </div>
+</div>`;
+    document.body.appendChild(ov);
+    const q = s => ov.querySelector(s);
+    q('[data-k="name"]').value = editing ? editing.name : (opts.name || 'Pincel de arte');
+    const close = () => {
+      document.removeEventListener('keydown', onKey, true);
+      ov.remove();
+      if (prevFocus && prevFocus.focus) prevFocus.focus();
+    };
+    const onKey = e => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
+    document.addEventListener('keydown', onKey, true);
+    ov.addEventListener('mousedown', e => { if (e.target === ov) close(); });
+    q('[data-a="close"]').onclick = close;
+    q('[data-a="cancel"]').onclick = close;
+
+    const drawPreviews = () => {
+      cfg = normalizeArtCfg(cfg);
+      // recorte + guias + seta base->ponta
+      const cv = q('[data-a="src"]'), g = cv.getContext('2d');
+      g.clearRect(0, 0, cv.width, cv.height);
+      const k = Math.min((cv.width - 30) / src.width, (cv.height - 30) / src.height);
+      const w = src.width * k, h = src.height * k;
+      const ox = (cv.width - w) / 2, oy = (cv.height - h) / 2;
+      g.imageSmoothingEnabled = true;
+      g.drawImage(src, ox, oy, w, h);
+      g.strokeStyle = 'rgba(245,166,35,0.95)';
+      g.lineWidth = 2;
+      g.setLineDash([6, 4]);
+      const horiz = cfg.dir === 'right' || cfg.dir === 'left';
+      [cfg.guideStart, cfg.guideEnd].forEach(f => {
+        // fração a partir da base: converte para a posição no recorte original
+        const pos = cfg.dir === 'right' ? f : cfg.dir === 'left' ? 1 - f : cfg.dir === 'down' ? f : 1 - f;
+        g.beginPath();
+        if (horiz) { g.moveTo(ox + pos * w, oy - 6); g.lineTo(ox + pos * w, oy + h + 6); }
+        else { g.moveTo(ox - 6, oy + pos * h); g.lineTo(ox + w + 6, oy + pos * h); }
+        g.stroke();
+      });
+      g.setLineDash([]);
+      g.fillStyle = '#f5a623';
+      g.font = 'bold 13px sans-serif';
+      const baseLbl = 'BASE', tipLbl = 'PONTA';
+      if (cfg.dir === 'right') { g.fillText(baseLbl, ox, oy - 8); g.fillText(tipLbl + ' →', ox + w - 58, oy - 8); }
+      else if (cfg.dir === 'left') { g.fillText('← ' + tipLbl, ox, oy - 8); g.fillText(baseLbl, ox + w - 36, oy - 8); }
+      else if (cfg.dir === 'down') { g.fillText(baseLbl, ox + w + 6, oy + 12); g.fillText(tipLbl + ' ↓', ox + w + 6, oy + h); }
+      else { g.fillText(tipLbl + ' ↑', ox + w + 6, oy + 12); g.fillText(baseLbl, ox + w + 6, oy + h); }
+      // traço de exemplo com um pincel temporário
+      const pv = q('[data-a="prev"]');
+      const tmp = { id: '__art_preview__', name: 'prévia', canvas: src, cfg };
+      artCache.clear();
+      previewStroke(pv, tmp, { size: Math.min(64, Math.max(14, cfg.width / 2)), color: '#f5a623' });
+      ov.querySelectorAll('[data-lbl]').forEach(el => {
+        const key = el.dataset.lbl;
+        el.textContent = key === 'width' ? cfg.width : Math.round(cfg[key] * 100);
+      });
+    };
+    const syncInputs = () => {
+      q('[data-k="dir"]').value = cfg.dir;
+      q('[data-k="mode"]').value = cfg.mode;
+      q('[data-k="guideStart"]').value = Math.round(cfg.guideStart * 100);
+      q('[data-k="guideEnd"]').value = Math.round(cfg.guideEnd * 100);
+      q('[data-k="width"]').value = cfg.width;
+      q('[data-k="flipAlong"]').checked = cfg.flipAlong;
+      q('[data-k="flipAcross"]').checked = cfg.flipAcross;
+      q('[data-k="tint"]').checked = cfg.tint;
+      const guidesOff = cfg.mode !== 'guides';
+      q('[data-k="guideStart"]').disabled = guidesOff;
+      q('[data-k="guideEnd"]').disabled = guidesOff;
+    };
+    ov.querySelectorAll('[data-k]').forEach(el => {
+      if (el.dataset.k === 'name') return;
+      el.addEventListener('input', () => {
+        const key = el.dataset.k;
+        if (el.type === 'checkbox') cfg[key] = el.checked;
+        else if (key === 'guideStart' || key === 'guideEnd') cfg[key] = Number(el.value) / 100;
+        else if (key === 'width') cfg.width = Number(el.value);
+        else cfg[key] = el.value;
+        cfg = normalizeArtCfg(cfg);
+        syncInputs();
+        drawPreviews();
+      });
+    });
+    q('[data-a="save"]').onclick = async () => {
+      const name = q('[data-k="name"]').value.trim() || 'Pincel de arte';
+      try {
+        let t;
+        if (editing) {
+          editing.name = name.slice(0, 60);
+          editing.cfg = { ...editing.cfg, ...normalizeArtCfg(cfg) };
+          artCache.clear(); maskCache.clear(); tintCache.clear();
+          await persistTip(editing);
+          t = editing;
+          emit();
+        } else {
+          t = await addArtBrushFromCanvas(src, name, cfg);
+        }
+        setCurrent(t.id);
+        close();
+        if (opts.onDone) opts.onDone(t);
+      } catch (e) { alert('Não foi possível salvar o pincel de arte: ' + e.message); }
+    };
+    syncInputs();
+    drawPreviews();
+    q('[data-k="name"]').focus();
+    q('[data-k="name"]').select();
+  }
+  async function importArtFiles(files, onDone) {
+    for (const f of [...(files || [])]) {
+      if (!/^image\//.test(f.type) && !/\.(png|jpe?g|webp|gif|bmp)$/i.test(f.name)) continue;
+      const url = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(f); });
+      const c = await canvasFromDataUrl(url);
+      openArtDialog({ canvas: c, name: f.name.replace(/\.[^.]+$/, ''), onDone });
+      return true;
+    }
+    return false;
   }
 
   // ---------------- máscaras ----------------
@@ -511,6 +961,18 @@
 
   // ---------------- prévia (traço em "S") ----------------
   function previewStroke(canvas, tip, opts) {
+    if (isArtTip(tip)) {
+      const g = canvas.getContext('2d');
+      const W = canvas.width, H = canvas.height;
+      g.clearRect(0, 0, W, H);
+      const pts = [];
+      for (let i = 0; i <= 60; i++) {
+        const t = i / 60;
+        pts.push({ x: W * 0.06 + t * W * 0.88, y: H / 2 + Math.sin(t * Math.PI * 2) * H * 0.2 });
+      }
+      drawArtPath(g, tip, pts, { width: (opts && opts.size) || Math.round(H * 0.55), opacity: 1, color: (opts && opts.color) || '#e6edf3' });
+      return;
+    }
     const g = canvas.getContext('2d');
     const W = canvas.width, H = canvas.height;
     g.clearRect(0, 0, W, H);
@@ -552,6 +1014,7 @@
     <strong>📚 Biblioteca de Pontas <span style="font-weight:400;color:#8b949e;font-size:11.5px">(vale para o Editor de Imagens, Animação e Pintura 3D)</span></strong>
     <div class="row" style="gap:6px">
       <label class="mini-btn" style="cursor:pointer" title="Importar uma ou várias imagens PNG como pontas (preto pinta, branco fica vazio; PNG transparente usa o alfa)">📥 Importar PNG(s)<input data-a="imp" type="file" accept="image/png,image/*" multiple style="display:none"></label>
+      <label class="mini-btn" style="cursor:pointer" title="Criar pincel de arte de uma imagem: o recorte estica ao longo do caminho, com guias que preservam base e ponta">🎨 Novo pincel de arte<input data-a="imp-art" type="file" accept="image/png,image/*" style="display:none"></label>
       <button class="mini-btn" data-a="exp" title="Salvar todas as suas pontas num pacote .btbrush">📦 Exportar pacote</button>
       <label class="mini-btn" style="cursor:pointer" title="Abrir um pacote .btbrush">📂 Abrir pacote<input data-a="pack" type="file" accept=".btbrush,.json" style="display:none"></label>
       <button class="mini-btn" data-a="close">✕</button>
@@ -578,16 +1041,26 @@
       list().forEach(t => {
         const card = document.createElement('div');
         card.style.cssText = `border:1px solid ${t.id === sel ? 'var(--accent)' : 'var(--border)'};background:${t.id === sel ? 'rgba(245,166,35,0.12)' : 'rgba(255,255,255,0.02)'};border-radius:7px;padding:5px;cursor:pointer;display:flex;flex-direction:column;gap:3px`;
-        card.title = t.name + (t.builtin ? ' (modelo pronto)' : ' (sua ponta)') + (t.id === (current() && current().id) ? ' — em uso' : '');
+        card.title = t.name + (isArtTip(t) ? ' (pincel de arte)' : t.builtin ? ' (modelo pronto)' : ' (sua ponta)') + (t.id === (current() && current().id) ? ' — em uso' : '');
         const top = document.createElement('div');
         top.style.cssText = 'display:flex;gap:5px;align-items:center';
         const th = mkCanvas(34, 34);
         th.style.cssText = 'width:34px;height:34px;background:#0d1117;border-radius:4px;flex-shrink:0';
-        th.getContext('2d').drawImage(tinted(getMask('tip', 30, false, t), '#e6edf3'), 2, 2);
+        if (isArtTip(t)) {
+          const kk = Math.min(30 / t.canvas.width, 30 / t.canvas.height);
+          th.getContext('2d').drawImage(t.canvas, (34 - t.canvas.width * kk) / 2, (34 - t.canvas.height * kk) / 2, t.canvas.width * kk, t.canvas.height * kk);
+        } else th.getContext('2d').drawImage(tinted(getMask('tip', 30, false, t), '#e6edf3'), 2, 2);
         const nm = document.createElement('span');
         nm.style.cssText = 'font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
         nm.textContent = (t.id === (current() && current().id) ? '✔ ' : '') + t.name;
         top.append(th, nm);
+        if (isArtTip(t)) {
+          const badge = document.createElement('span');
+          badge.textContent = 'Arte';
+          badge.title = 'Pincel de arte: estica ao longo do caminho (guias preservam base e ponta)';
+          badge.style.cssText = 'font-size:9.5px;font-weight:700;color:#0d1117;background:var(--accent);border-radius:8px;padding:1px 6px;flex-shrink:0';
+          top.append(badge);
+        }
         const pv = mkCanvas(150, 46);
         pv.style.cssText = 'width:100%;height:46px;background:#0d1117;border-radius:4px';
         try { previewStroke(pv, t, { size: 18 }); } catch (e) { /* prévia não pode travar a tela */ }
@@ -671,7 +1144,30 @@
       };
       const btns = document.createElement('div');
       btns.style.cssText = 'display:flex;gap:5px;flex-wrap:wrap';
-      btns.append(use, save, del);
+      const dup = document.createElement('button');
+      dup.className = 'mini-btn';
+      dup.textContent = '⧉ Duplicar';
+      dup.disabled = t.builtin;
+      dup.title = t.builtin ? 'Modelos prontos não duplicam' : 'Duplicar na biblioteca';
+      dup.onclick = async () => {
+        try { const c = await duplicateTip(t.id); if (c) sel = c.id; } catch (e) { alert(e.message); return; }
+        renderGrid(); renderSide();
+      };
+      if (isArtTip(t)) {
+        use.textContent = '✔ Usar pincel de arte';
+        const ac = normalizeArtCfg(t.cfg);
+        const info = document.createElement('div');
+        info.style.cssText = 'color:#8b949e;line-height:1.45';
+        info.textContent = `🎨 Arte · ${{ guides: 'esticar entre guias', stretch: 'esticar tudo', repeat: 'repetir' }[ac.mode]} · guias ${Math.round(ac.guideStart * 100)}%–${Math.round(ac.guideEnd * 100)}% · largura ${ac.width}px${ac.tint ? ' · tingido' : ' · cor original'}`;
+        const edit = document.createElement('button');
+        edit.className = 'mini-btn';
+        edit.textContent = '✎ Editar guias…';
+        edit.onclick = () => openArtDialog({ tip: t, onDone: () => { renderGrid(); renderSide(); } });
+        btns.append(use, edit, dup, del);
+        side.append(big, name, info, btns);
+        return;
+      }
+      btns.append(use, save, dup, del);
       side.append(big, name,
         row('Espaçamento %', spI, spV), row('Ângulo', mode), row('Graus', anI, anV),
         row('Espalhar %', scI, scV), row('Variar tam. %', szI, szV), row('Variar opac. %', opI, opV), btns);
@@ -691,10 +1187,21 @@
       e.target.value = '';
       renderGrid(); renderSide();
     };
+    q('imp-art').onchange = async e => {
+      try {
+        await importArtFiles(e.target.files, t => {
+          sel = t.id;
+          renderGrid(); renderSide();
+          if (opts.onPick) opts.onPick(t);
+          close();
+        });
+      } catch (err) { alert('Não foi possível criar o pincel de arte: ' + err.message); }
+      e.target.value = '';
+    };
     q('exp').onclick = () => {
       const mine = list().filter(t => !t.builtin).map(t => ({ id: t.id, name: t.name, cfg: t.cfg, png: t.png || t.canvas.toDataURL('image/png') }));
       if (!mine.length) { alert('Você ainda não tem pontas próprias para exportar.'); return; }
-      const blob = new Blob([JSON.stringify({ format: 'btbrush', version: 1, brushes: mine })], { type: 'application/json' });
+      const blob = new Blob([JSON.stringify({ format: 'btbrush', version: 2, brushes: mine })], { type: 'application/json' });
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
       a.download = 'pontas.btbrush';
@@ -710,7 +1217,9 @@
         let n = 0;
         for (const b of (j.brushes || [])) {
           const c = await canvasFromDataUrl(b.png);
-          await addTipFromCanvas(c, b.name || b.id, b.cfg);
+          // v2: pincel de arte preserva a cor; v1/legado vira máscara como antes
+          if (b.cfg && b.cfg.kind === 'art') await addArtBrushFromCanvas(c, b.name || b.id, b.cfg);
+          else await addTipFromCanvas(c, b.name || b.id, b.cfg);
           n++;
         }
         alert(`${n} ponta(s) importada(s).`);
@@ -730,13 +1239,481 @@
     return [cx + 2 * dot * ux - dx, cy + 2 * dot * uy - dy];
   }
 
+
+  // ---------------- pressão da caneta (mesa digitalizadora) ----------------
+  // Só pointerType 'pen' com pressão real modula o traço: mouse (0.5/1) e toque
+  // nunca encolhem o pincel. Preferências compartilhadas pelos três editores.
+  const PEN_DEFAULTS = { size: true, opacity: true, gamma: 1, min: 10, max: 100 };
+  let penPrefsCache = null;
+  function penPrefs() {
+    if (penPrefsCache) return { ...penPrefsCache };
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem(LS_PEN) || '{}') || {}; } catch (e) { saved = {}; }
+    penPrefsCache = normalizePenPrefs(saved);
+    return { ...penPrefsCache };
+  }
+  function normalizePenPrefs(p) {
+    p = p || {};
+    const num = (v, d, lo, hi) => { const n = Number(v); return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : d; };
+    const out = {
+      size: p.size !== false,
+      opacity: p.opacity !== false,
+      gamma: num(p.gamma, PEN_DEFAULTS.gamma, 0.4, 2.5),
+      min: num(p.min, PEN_DEFAULTS.min, 0, 90),
+      max: num(p.max, PEN_DEFAULTS.max, 10, 100),
+    };
+    if (out.max <= out.min) out.max = Math.min(100, out.min + 10);
+    return out;
+  }
+  function setPenPrefs(patch) {
+    penPrefsCache = normalizePenPrefs({ ...penPrefs(), ...(patch || {}) });
+    try { localStorage.setItem(LS_PEN, JSON.stringify(penPrefsCache)); } catch (e) { /* ok */ }
+    syncPenControls();
+    return { ...penPrefsCache };
+  }
+  // Curva pura: pressão 0..1 -> fator min%..max% com gama (sensibilidade).
+  function pressureFactor(pressure, prefs) {
+    const pr = normalizePenPrefs(prefs || penPrefs());
+    const p = Math.max(0, Math.min(1, Number(pressure) || 0));
+    return (pr.min + (pr.max - pr.min) * Math.pow(p, pr.gamma)) / 100;
+  }
+  function isPenSample(sample) {
+    return !!sample && sample.pointerType === 'pen' && Number(sample.pressure) > 0;
+  }
+  // Aplica a pressão em {size, opacity}; sem caneta real devolve os valores intactos.
+  function mapPressure(base, sample, prefs) {
+    const size = Math.max(0.1, Number(base && base.size) || 1);
+    const opacity = base && base.opacity != null ? Number(base.opacity) : 1;
+    if (!isPenSample(sample)) return { size, opacity, factor: 1, pen: false };
+    const pr = normalizePenPrefs(prefs || penPrefs());
+    const f = pressureFactor(sample.pressure, pr);
+    return {
+      size: pr.size ? Math.max(0.1, size * f) : size,
+      opacity: pr.opacity ? Math.max(0.01, Math.min(1, opacity * f)) : opacity,
+      factor: f,
+      pen: true,
+    };
+  }
+  // Amostra de um PointerEvent com suavização leve (EMA) guardada no traço:
+  // tira o tremor dos níveis sem atrasar o traço (peso maior no evento novo).
+  function sampleEvent(e, stroke) {
+    if (!e) return null;
+    const type = e.pointerType || 'mouse';
+    let pressure = Number(e.pressure) || 0;
+    if (type === 'pen' && pressure > 0 && stroke) {
+      pressure = stroke._penP == null ? pressure : stroke._penP + (pressure - stroke._penP) * 0.55;
+      stroke._penP = pressure;
+    }
+    const sample = {
+      pointerType: type,
+      pressure,
+      rawPressure: Number(e.pressure) || 0,
+      tiltX: Number(e.tiltX) || 0,
+      tiltY: Number(e.tiltY) || 0,
+    };
+    notePointer(sample);
+    return sample;
+  }
+  function coalesced(e) {
+    try {
+      const list = e && e.getCoalescedEvents ? e.getCoalescedEvents() : null;
+      if (list && list.length) return list;
+    } catch (err) { /* navegador sem coalesced: usa o evento */ }
+    return e ? [e] : [];
+  }
+  let lastDiag = '';
+  function notePointer(sample) {
+    if (!sample || typeof document === 'undefined') return;
+    const tilt = (sample.tiltX || sample.tiltY) ? ` · incl. ${Math.round(sample.tiltX)}°/${Math.round(sample.tiltY)}°` : '';
+    const label = { pen: 'caneta', mouse: 'mouse', touch: 'toque' }[sample.pointerType] || sample.pointerType;
+    const txt = `🖊 ${label} · pressão ${Math.round((sample.rawPressure != null ? sample.rawPressure : sample.pressure) * 100)}%${tilt}`;
+    if (txt === lastDiag) return;
+    lastDiag = txt;
+    document.querySelectorAll('.bt-pen-diag').forEach(el => { el.textContent = txt; });
+  }
+  // Controles compartilhados: cada editor tem um <div class="bt-pen-controls">;
+  // o motor injeta os mesmos toggles/curva/diagnóstico e mantém tudo em sincronia.
+  function syncPenControls() {
+    if (typeof document === 'undefined') return;
+    const pr = penPrefs();
+    document.querySelectorAll('.bt-pen-controls').forEach(root => {
+      root.querySelectorAll('[data-pen]').forEach(el => {
+        const k = el.dataset.pen;
+        if (el.type === 'checkbox') el.checked = !!pr[k];
+        else if (document.activeElement !== el) el.value = pr[k];
+        const lbl = root.querySelector(`[data-pen-lbl="${k}"]`);
+        if (lbl) lbl.textContent = k === 'gamma' ? Number(pr[k]).toFixed(2) : Math.round(pr[k]);
+      });
+    });
+  }
+  function mountPenControls() {
+    if (typeof document === 'undefined') return;
+    document.querySelectorAll('.bt-pen-controls:not([data-pen-mounted])').forEach(root => {
+      root.dataset.penMounted = '1';
+      root.innerHTML = `
+        <label class="ed-chk" title="Com mesa digitalizadora, apertar mais aumenta o tamanho do pincel/borracha"><input type="checkbox" data-pen="size"> Caneta → tamanho</label>
+        <label class="ed-chk" title="Com mesa digitalizadora, apertar mais aumenta a opacidade (multiplica a opacidade fixa)"><input type="checkbox" data-pen="opacity"> Caneta → opacidade</label>
+        <label title="Curva da pressão: menor que 1 deixa o traço forte com pouca força; maior que 1 exige apertar mais">Curva caneta: <strong data-pen-lbl="gamma">1.00</strong>
+          <input type="range" data-pen="gamma" min="0.4" max="2.5" step="0.05" style="width:100%">
+        </label>
+        <label title="Fator mínimo da pressão (toque mais leve)">Mín. caneta: <strong data-pen-lbl="min">10</strong>%
+          <input type="range" data-pen="min" min="0" max="90" step="5" style="width:100%">
+        </label>
+        <label title="Fator máximo da pressão (apertando tudo)">Máx. caneta: <strong data-pen-lbl="max">100</strong>%
+          <input type="range" data-pen="max" min="10" max="100" step="5" style="width:100%">
+        </label>
+        <span class="bt-pen-diag" title="Diagnóstico ao vivo do ponteiro: se aqui aparecer mouse/50% com a caneta na mesa, o driver não está entregando pressão ao navegador" style="font-size:11px;color:#8b949e">🖊 ponteiro: —</span>
+        <button type="button" class="mini-btn" data-pen-touch title="Configurar multi-touch: 1 dedo, pinça/pan/girar com 2 dedos, toques rápidos, toque longo, rejeição de palma e botões flutuantes">👆 Toque &amp; Gestos…</button>`;
+      const touchBtn = root.querySelector('[data-pen-touch]');
+      if (touchBtn) touchBtn.addEventListener('click', () => openTouchSettings());
+      root.querySelectorAll('[data-pen]').forEach(el => {
+        el.addEventListener('input', () => {
+          setPenPrefs({ [el.dataset.pen]: el.type === 'checkbox' ? el.checked : Number(el.value) });
+        });
+      });
+    });
+    syncPenControls();
+  }
+
+  // ---------------- multi-touch configurável (Toque & Gestos) ----------------
+  // Máquina de gestos pura (testável sem DOM) + janela de configuração +
+  // botões flutuantes. Cada editor liga o palco com BtTouch.attach(el, opts)
+  // e recebe onTransform/onPan/onAction/onCancelStroke. Mouse e caneta
+  // passam direto; só o toque é interpretado. Decisão de cancelamento: ao
+  // entrar o 2º dedo (ou no toque longo) o traço em curso é DESFEITO pelo
+  // editor (rollback do snapshot do início do traço), sem marca parcial.
+  const LS_TOUCH = 'bt_touch_gestures';
+  const TOUCH_BUTTONS = [
+    ['undo', '↶', 'Desfazer'], ['redo', '↷', 'Refazer'],
+    ['eraser', '🧽', 'Borracha (liga/desliga)'],
+    ['sizeMinus', '−', 'Diminuir pincel'], ['sizePlus', '+', 'Aumentar pincel'],
+    ['mirror', '⇄', 'Espelho / simetria'], ['eyedropper', '💧', 'Conta-gotas'],
+    ['fit', '⬚', 'Enquadrar / ajustar vista'],
+  ];
+  const TOUCH_DEFAULTS = {
+    oneFinger: 'draw', pinch: true, pan: true, rotate: true,
+    twoTap: 'undo', threeTap: 'redo', longPress: 'eyedropper', palm: true,
+    floatShow: 'auto', floatSide: 'right',
+    floatButtons: ['undo', 'redo', 'eraser', 'sizeMinus', 'sizePlus', 'fit'],
+  };
+  let touchPrefsCache = null;
+  function normalizeTouchPrefs(p) {
+    p = p || {};
+    const pick = (v, list, d) => (list.includes(v) ? v : d);
+    const acts = ['undo', 'redo', 'eyedropper', 'context', 'off'];
+    const validBtns = TOUCH_BUTTONS.map(b => b[0]);
+    return {
+      oneFinger: pick(p.oneFinger, ['draw', 'pan'], TOUCH_DEFAULTS.oneFinger),
+      pinch: p.pinch !== false, pan: p.pan !== false, rotate: p.rotate !== false,
+      twoTap: pick(p.twoTap, acts, TOUCH_DEFAULTS.twoTap),
+      threeTap: pick(p.threeTap, acts, TOUCH_DEFAULTS.threeTap),
+      longPress: pick(p.longPress, acts, TOUCH_DEFAULTS.longPress),
+      palm: p.palm !== false,
+      floatShow: pick(p.floatShow, ['auto', 'always', 'never'], TOUCH_DEFAULTS.floatShow),
+      floatSide: pick(p.floatSide, ['left', 'right'], TOUCH_DEFAULTS.floatSide),
+      floatButtons: Array.isArray(p.floatButtons)
+        ? [...new Set(p.floatButtons.filter(b => validBtns.includes(b)))]
+        : [...TOUCH_DEFAULTS.floatButtons],
+    };
+  }
+  function touchPrefs() {
+    if (touchPrefsCache) return { ...touchPrefsCache, floatButtons: [...touchPrefsCache.floatButtons] };
+    let saved = {};
+    try { saved = JSON.parse(localStorage.getItem(LS_TOUCH) || '{}') || {}; } catch (e) { saved = {}; }
+    touchPrefsCache = normalizeTouchPrefs(saved);
+    return { ...touchPrefsCache, floatButtons: [...touchPrefsCache.floatButtons] };
+  }
+  function setTouchPrefs(patch) {
+    touchPrefsCache = normalizeTouchPrefs({ ...touchPrefs(), ...(patch || {}) });
+    try { localStorage.setItem(LS_TOUCH, JSON.stringify(touchPrefsCache)); } catch (e) { /* ok */ }
+    refreshFloating();
+    return touchPrefs();
+  }
+
+  // Máquina pura: handle(ev) -> 'pass' (editor recebe) | 'consume'.
+  // ev: { type:'down'|'move'|'up'|'cancel', id, pointerType, x, y, t }
+  function createGestureMachine(cb) {
+    cb = cb || {};
+    const prefs = () => normalizeTouchPrefs(cb.prefs ? cb.prefs() : touchPrefs());
+    const touches = new Map(); // id -> {x,y,downX,downY,downT,ignored,drawing}
+    let mode = 'idle'; // idle|single|pan1|gesture|gesture1|suppressed
+    let penDown = false, penSeenAt = -1e9;
+    let gestureStartT = 0, maxTouches = 0, maxMove = 0, prevPair = null, longFired = false;
+    const pair = () => [...touches.values()].slice(0, 2);
+    const pairGeom = pts => ({
+      cx: (pts[0].x + pts[1].x) / 2, cy: (pts[0].y + pts[1].y) / 2,
+      dist: Math.max(1, Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y)),
+      ang: Math.atan2(pts[1].y - pts[0].y, pts[1].x - pts[0].x),
+    });
+    function fire(action, pt) {
+      if (action && action !== 'off' && cb.onAction) cb.onAction(action, pt || {});
+    }
+    function reset() { mode = 'idle'; maxTouches = 0; maxMove = 0; prevPair = null; longFired = false; }
+    const machine = {
+      get mode() { return mode; },
+      get touchCount() { return touches.size; },
+      // Chamado pelo timer do attach: toque longo parado dispara a ação.
+      checkLongPress(t) {
+        const pr = prefs();
+        if (mode !== 'single' && mode !== 'pan1') return false;
+        if (longFired || pr.longPress === 'off' || touches.size !== 1) return false;
+        const only = [...touches.values()][0];
+        if (only.ignored || maxMove > 12 || t - only.downT < 550) return false;
+        longFired = true;
+        if (only.drawing && cb.onCancelStroke) cb.onCancelStroke();
+        mode = 'suppressed';
+        fire(pr.longPress, { x: only.x, y: only.y });
+        return true;
+      },
+      handle(ev) {
+        const pr = prefs();
+        const t = ev.t != null ? ev.t : Date.now();
+        if (ev.pointerType === 'pen') {
+          penSeenAt = t;
+          if (ev.type === 'down') penDown = true;
+          if (ev.type === 'up' || ev.type === 'cancel') penDown = false;
+          return 'pass';
+        }
+        if (ev.pointerType !== 'touch') return 'pass'; // mouse intacto
+        if (ev.type === 'down') {
+          const palmHit = pr.palm && (penDown || t - penSeenAt < 1500);
+          const rec = { x: ev.x, y: ev.y, downX: ev.x, downY: ev.y, downT: t, ignored: palmHit, drawing: false };
+          touches.set(ev.id, rec);
+          if (touches.size === 1) {
+            gestureStartT = t; maxTouches = 1; maxMove = 0; longFired = false;
+            if (palmHit) { mode = 'suppressed'; return 'consume'; } // palma: não desenha
+            if (pr.oneFinger === 'pan') { mode = 'pan1'; return 'consume'; }
+            mode = 'single'; rec.drawing = true;
+            return 'pass';
+          }
+          // 2º dedo (ou mais): vira gesto; desfaz o traço de 1 dedo.
+          if (mode === 'single' && cb.onCancelStroke) cb.onCancelStroke();
+          mode = 'gesture';
+          maxTouches = Math.max(maxTouches, touches.size);
+          prevPair = pairGeom(pair());
+          return 'consume';
+        }
+        const rec = touches.get(ev.id);
+        if (!rec) return mode === 'idle' ? 'pass' : 'consume';
+        if (ev.type === 'move') {
+          const dx = ev.x - rec.x, dy = ev.y - rec.y;
+          rec.x = ev.x; rec.y = ev.y;
+          maxMove = Math.max(maxMove, Math.hypot(ev.x - rec.downX, ev.y - rec.downY));
+          if (mode === 'gesture' && touches.size >= 2) {
+            const cur = pairGeom(pair());
+            if (prevPair && !penDown && cb.onTransform) {
+              let rot = ((cur.ang - prevPair.ang) * 180) / Math.PI;
+              if (rot > 180) rot -= 360; else if (rot < -180) rot += 360;
+              cb.onTransform({
+                scale: pr.pinch ? cur.dist / prevPair.dist : 1,
+                dx: pr.pan ? cur.cx - prevPair.cx : 0,
+                dy: pr.pan ? cur.cy - prevPair.cy : 0,
+                rotDeg: pr.rotate ? rot : 0,
+                cx: cur.cx, cy: cur.cy,
+              });
+            }
+            prevPair = cur;
+            return 'consume';
+          }
+          if (mode === 'pan1') { if (cb.onPan) cb.onPan(dx, dy); return 'consume'; }
+          if (mode === 'single') return 'pass';
+          return 'consume'; // gesture1/suppressed: nada desenha até soltar tudo
+        }
+        if (ev.type === 'up' || ev.type === 'cancel') {
+          const wasMode = mode;
+          touches.delete(ev.id);
+          if (wasMode === 'gesture' || wasMode === 'gesture1') {
+            if (touches.size >= 2) { prevPair = pairGeom(pair()); return 'consume'; }
+            if (touches.size === 1) { mode = 'gesture1'; return 'consume'; }
+            // soltou tudo: toque rápido com 2/3 dedos vira ação
+            if (ev.type === 'up' && t - gestureStartT < 350 && maxMove < 14) {
+              if (maxTouches === 2) fire(pr.twoTap, { x: ev.x, y: ev.y });
+              else if (maxTouches >= 3) fire(pr.threeTap, { x: ev.x, y: ev.y });
+            }
+            reset();
+            return 'consume';
+          }
+          if (touches.size === 0) reset();
+          if (wasMode === 'single') return 'pass';
+          return 'consume';
+        }
+        return 'pass';
+      },
+    };
+    return machine;
+  }
+
+  let touchDetected = false;
+  const floatingMounts = [];
+  function refreshFloating() {
+    if (typeof document === 'undefined') return;
+    const pr = touchPrefs();
+    floatingMounts.forEach(m => {
+      const show = pr.floatShow === 'always' || (pr.floatShow === 'auto' && touchDetected);
+      m.el.style.display = show && pr.floatButtons.length ? 'flex' : 'none';
+      m.el.style.left = pr.floatSide === 'left' ? '8px' : 'auto';
+      m.el.style.right = pr.floatSide === 'right' ? '8px' : 'auto';
+      m.el.innerHTML = '';
+      TOUCH_BUTTONS.forEach(([id, icon, label]) => {
+        if (!pr.floatButtons.includes(id) || !m.actions[id]) return;
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'bt-touch-float-btn';
+        b.textContent = icon;
+        b.title = label;
+        b.setAttribute('aria-label', label);
+        b.addEventListener('pointerdown', e => { e.stopPropagation(); });
+        b.addEventListener('click', e => { e.stopPropagation(); m.actions[id](); });
+        m.el.appendChild(b);
+      });
+    });
+  }
+  function mountFloating(container, actions) {
+    if (!container || typeof document === 'undefined') return null;
+    const el = document.createElement('div');
+    el.className = 'bt-touch-float';
+    el.setAttribute('role', 'toolbar');
+    el.setAttribute('aria-label', 'Botões de toque');
+    container.appendChild(el);
+    const mount = { el, actions: actions || {} };
+    floatingMounts.push(mount);
+    refreshFloating();
+    return mount;
+  }
+
+  // Liga um palco: captura antes do editor; o que a máquina consome não
+  // chega ao editor (2º dedo, gesto, palma, toque longo).
+  function attach(el, opts) {
+    if (!el || el.dataset.btTouchAttached) return null;
+    el.dataset.btTouchAttached = '1';
+    el.style.touchAction = 'none'; // só no palco: gestos do sistema nas bordas seguem livres
+    const machine = createGestureMachine(opts || {});
+    let longTimer = null;
+    const toEv = (type, e) => ({ type, id: e.pointerId, pointerType: e.pointerType || 'mouse', x: e.clientX, y: e.clientY, t: e.timeStamp || Date.now() });
+    const wrap = type => e => {
+      if (e.pointerType === 'touch' && !touchDetected) { touchDetected = true; refreshFloating(); }
+      const res = machine.handle(toEv(type, e));
+      if (type === 'down' && e.pointerType === 'touch') {
+        clearTimeout(longTimer);
+        longTimer = setTimeout(() => machine.checkLongPress(Date.now()), 580);
+      }
+      if (type === 'up' || type === 'cancel') clearTimeout(longTimer);
+      if (res === 'consume') { e.preventDefault(); e.stopPropagation(); }
+    };
+    el.addEventListener('pointerdown', wrap('down'), true);
+    el.addEventListener('pointermove', wrap('move'), true);
+    el.addEventListener('pointerup', wrap('up'), true);
+    el.addEventListener('pointercancel', wrap('cancel'), true);
+    return machine;
+  }
+
+  function openTouchSettings() {
+    if (typeof document === 'undefined') return;
+    const old = document.getElementById('bt-touch-settings');
+    if (old) old.remove();
+    const pr = touchPrefs();
+    const prevFocus = document.activeElement;
+    const ov = document.createElement('div');
+    ov.id = 'bt-touch-settings';
+    ov.className = 'overlay';
+    ov.style.cssText = 'display:flex;z-index:220';
+    const actOpts = sel => [['undo', 'Desfazer'], ['redo', 'Refazer'], ['eyedropper', 'Conta-gotas'], ['context', 'Menu de contexto'], ['off', 'Desligado']]
+      .map(([v, l]) => `<option value="${v}"${v === sel ? ' selected' : ''}>${l}</option>`).join('');
+    ov.innerHTML = `
+<div class="login-box bt-touch-box" role="dialog" aria-modal="true" aria-label="Toque e Gestos" style="width:min(520px,96vw);max-height:92vh;overflow:auto;gap:8px;display:flex;flex-direction:column">
+  <div class="row" style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+    <strong>👆 Toque &amp; Gestos</strong>
+    <button class="mini-btn" data-a="close" aria-label="Fechar">✕</button>
+  </div>
+  <p style="margin:0;font-size:11.5px;color:#8b949e">Vale nos editores de Imagens, Animação/Vídeo e Pintura 3D. Mouse e caneta não mudam. Ao entrar o 2º dedo, o traço em curso é desfeito sem deixar marca.</p>
+  <label>Um dedo:
+    <select data-k="oneFinger" style="width:100%">
+      <option value="draw"${pr.oneFinger === 'draw' ? ' selected' : ''}>Desenhar / usar a ferramenta</option>
+      <option value="pan"${pr.oneFinger === 'pan' ? ' selected' : ''}>Mover a tela (pan)</option>
+    </select>
+  </label>
+  <fieldset style="border:1px solid var(--border);border-radius:7px">
+    <legend>Dois dedos</legend>
+    <label class="ed-chk"><input type="checkbox" data-k="pinch"${pr.pinch ? ' checked' : ''}> Pinça = zoom</label>
+    <label class="ed-chk"><input type="checkbox" data-k="pan"${pr.pan ? ' checked' : ''}> Arrastar = mover a vista</label>
+    <label class="ed-chk"><input type="checkbox" data-k="rotate"${pr.rotate ? ' checked' : ''}> Girar = girar a vista (no 3D, orbita a câmera)</label>
+  </fieldset>
+  <label>Toque rápido com 2 dedos: <select data-k="twoTap" style="width:100%">${actOpts(pr.twoTap)}</select></label>
+  <label>Toque rápido com 3 dedos: <select data-k="threeTap" style="width:100%">${actOpts(pr.threeTap)}</select></label>
+  <label>Toque longo (1 dedo parado): <select data-k="longPress" style="width:100%">${actOpts(pr.longPress)}</select></label>
+  <label class="ed-chk" title="Com a caneta ativa ou recém-usada, o toque da palma não desenha — só vale para gesto"><input type="checkbox" data-k="palm"${pr.palm ? ' checked' : ''}> Rejeição de palma (caneta ativa ⇒ toque não desenha)</label>
+  <fieldset style="border:1px solid var(--border);border-radius:7px">
+    <legend>Botões flutuantes na borda do palco</legend>
+    <label>Mostrar:
+      <select data-k="floatShow" style="width:100%">
+        <option value="auto"${pr.floatShow === 'auto' ? ' selected' : ''}>Só depois do 1º toque</option>
+        <option value="always"${pr.floatShow === 'always' ? ' selected' : ''}>Sempre</option>
+        <option value="never"${pr.floatShow === 'never' ? ' selected' : ''}>Nunca</option>
+      </select>
+    </label>
+    <label>Lado:
+      <select data-k="floatSide" style="width:100%">
+        <option value="right"${pr.floatSide === 'right' ? ' selected' : ''}>Direito</option>
+        <option value="left"${pr.floatSide === 'left' ? ' selected' : ''}>Esquerdo</option>
+      </select>
+    </label>
+    <div style="display:flex;flex-wrap:wrap;gap:4px 10px;margin-top:4px">
+      ${TOUCH_BUTTONS.map(([id, icon, label]) => `<label class="ed-chk"><input type="checkbox" data-btn="${id}"${pr.floatButtons.includes(id) ? ' checked' : ''}> ${icon} ${label}</label>`).join('')}
+    </div>
+  </fieldset>
+  <div class="row" style="justify-content:flex-end;gap:6px">
+    <button class="mini-btn" data-a="reset">Restaurar padrão</button>
+    <button class="mini-btn key-save" data-a="done">Pronto</button>
+  </div>
+</div>`;
+    document.body.appendChild(ov);
+    const close = () => {
+      document.removeEventListener('keydown', onKey, true);
+      ov.remove();
+      if (prevFocus && prevFocus.focus) prevFocus.focus();
+    };
+    const onKey = e => { if (e.key === 'Escape') { e.stopPropagation(); close(); } };
+    document.addEventListener('keydown', onKey, true);
+    ov.addEventListener('mousedown', e => { if (e.target === ov) close(); });
+    ov.querySelector('[data-a="close"]').onclick = close;
+    ov.querySelector('[data-a="done"]').onclick = close;
+    ov.querySelector('[data-a="reset"]').onclick = () => { setTouchPrefs({ ...TOUCH_DEFAULTS }); close(); openTouchSettings(); };
+    ov.querySelectorAll('[data-k]').forEach(el => {
+      el.addEventListener('change', () => {
+        setTouchPrefs({ [el.dataset.k]: el.type === 'checkbox' ? el.checked : el.value });
+      });
+    });
+    ov.querySelectorAll('[data-btn]').forEach(el => {
+      el.addEventListener('change', () => {
+        const btns = [...ov.querySelectorAll('[data-btn]:checked')].map(x => x.dataset.btn);
+        setTouchPrefs({ floatButtons: btns });
+      });
+    });
+    const first = ov.querySelector('select, input, button');
+    if (first) first.focus();
+  }
+
+  const BtTouch = {
+    prefs: touchPrefs, setPrefs: setTouchPrefs, normalize: normalizeTouchPrefs,
+    createGestureMachine, attach, mountFloating, openSettings: openTouchSettings,
+    DEFAULTS: TOUCH_DEFAULTS, BUTTONS: TOUCH_BUTTONS,
+  };
+  window.BtTouch = BtTouch;
+
   const api = {
     stamp, gate, newStroke, spray, reflect,
     list, current, setCurrent, loadLibrary, importFiles, addTipFromCanvas, deleteTip, openLibrary, previewStroke,
+    isArtTip, normalizeArtCfg, artDims, artNaturalLength, artSourceU, pathLength, resamplePath, artSlicePlan,
+    drawArtPath, prepareArtCanvas, addArtBrushFromCanvas, duplicateTip, openArtDialog, importArtFiles, ART_DEFAULTS, ART_MAX_SIDE,
     imageToMask, getMask, DEFAULT_CFG, dir: '',
+    penPrefs, setPenPrefs, pressureFactor, mapPressure, sampleEvent, coalesced, notePointer, mountPenControls, PEN_DEFAULTS,
     _hexToRgb: hexToRgb,
   };
   window.BtBrush = api;
   // carrega as pontas salvas sem travar a abertura
-  setTimeout(() => { loadLibrary().catch(() => { /* ok */ }); }, 1500);
+  setTimeout(() => { loadLibrary().catch(() => { /* ok */ }); mountPenControls(); }, 1500);
+  if (typeof document !== 'undefined') {
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mountPenControls);
+    else mountPenControls();
+  }
 })();

@@ -50,18 +50,19 @@ function syncToolOptsVisibility(rootSelector, tool) {
   const FILL = new Set(['fill', 'wand']);
   const show = {
     size: DRAW.has(tool) || SHAPES.has(tool),
-    pressure: DRAW.has(tool),
+    pressure: DRAW.has(tool) || tool === 'artbrush',
     brush_shape: tool === 'pencil' || tool === 'brush' || tool === 'eraser' || tool === 'clone',
+    art: tool === 'artbrush',
     clone: tool === 'clone',
     spray: tool === 'spray',
     tol: FILL.has(tool),
-    mirror: DRAW.has(tool) || SHAPES.has(tool),
+    mirror: DRAW.has(tool) || SHAPES.has(tool) || tool === 'artbrush',
     geo_type: GEO.has(tool),
     shape_style: tool === 'freeform' || tool === 'polygon' || GEO.has(tool),
   };
   root.querySelectorAll('[data-tool-opt]').forEach(el => {
     const k = el.dataset.toolOpt;
-    if (k in show) el.style.display = show[k] ? '' : 'none';
+    if (k in show) el.style.display = show[k] ? (k === 'art' ? 'flex' : '') : 'none';
   });
 }
 
@@ -877,6 +878,389 @@ function btAdultMenuItem(card, path, fileName) {
   };
 }
 
+
+// ----- visualizador lightbox/blackbox da Galeria -----
+// Navega a lista filtrada atual (fonte/filtro/busca/organizar/pasta-obra)
+// ou, se o item aberto esta na selecao multipla, so os selecionados na
+// ordem da grade. Para nas pontas (sem loop), botoes desabilitados.
+window.btLbPickScope = function (visibleIds, selectedIds, currentId) {
+  const sel = visibleIds.filter(id => selectedIds.includes(id));
+  if (sel.length > 1 && sel.includes(currentId)) return { ids: sel, scope: 'selected' };
+  return { ids: visibleIds.slice(), scope: 'filtered' };
+};
+window.btLbNextIndex = function (index, delta, total) {
+  if (!total) return -1;
+  return Math.min(total - 1, Math.max(0, index + delta));
+};
+let _lbLastSelected = null;
+function galleryVisibleCards() {
+  return [...document.querySelectorAll('#image-gallery > .img-card')]
+    .filter(c => c.style.display !== 'none' && c._btLb);
+}
+function gallerySelectedCards() {
+  return galleryVisibleCards().filter(c => c.classList.contains('bt-card-selected'));
+}
+function updateGallerySelectionUi() {
+  const n = document.querySelectorAll('#image-gallery > .img-card.bt-card-selected').length;
+  const btn = document.getElementById('gallery-view-selected');
+  if (btn) {
+    btn.disabled = !n;
+    btn.textContent = n ? ('⛶ Visualizar selecionados (' + n + ')') : '⛶ Visualizar selecionados';
+  }
+  const clear = document.getElementById('gallery-clear-selection');
+  if (clear) clear.disabled = !n;
+}
+window.clearGallerySelection = function () {
+  document.querySelectorAll('#image-gallery > .img-card.bt-card-selected').forEach(c => {
+    c.classList.remove('bt-card-selected'); c.setAttribute('aria-selected', 'false');
+    const cb = c.querySelector(':scope > .bt-card-select'); if (cb) cb.checked = false;
+  });
+  _lbLastSelected = null; updateGallerySelectionUi();
+};
+function setCardSelected(card, on) {
+  card.classList.toggle('bt-card-selected', !!on);
+  card.setAttribute('aria-selected', on ? 'true' : 'false');
+  const cb = card.querySelector(':scope > .bt-card-select');
+  if (cb) cb.checked = !!on;
+  updateGallerySelectionUi();
+}
+function attachGallerySelection(card) {
+  card.setAttribute('aria-selected', 'false');
+  const cb = el('input', 'bt-card-select');
+  cb.type = 'checkbox'; cb.title = 'Selecionar para visualizar em sequência (Ctrl+clique; Shift+clique = intervalo)';
+  cb.setAttribute('aria-label', 'Selecionar ' + (card.dataset.name || 'imagem'));
+  cb.onclick = e => { e.stopPropagation(); setCardSelected(card, cb.checked); _lbLastSelected = card; };
+  card.appendChild(cb);
+  const view = el('button', 'img-card-view-btn', '⛶');
+  view.type = 'button'; view.title = 'Visualizar em tela cheia (Enter ou duplo clique)';
+  view.setAttribute('aria-label', 'Visualizar ' + (card.dataset.name || 'imagem') + ' em tela cheia');
+  view.onclick = e => { e.stopPropagation(); openGalleryLightbox(card); };
+  card.appendChild(view);
+  card.addEventListener('click', e => {
+    if (!(e.ctrlKey || e.metaKey || e.shiftKey)) return;
+    if (e.target.closest('button,input,.bt-adult-reveal')) return;
+    e.preventDefault(); e.stopPropagation();
+    if (e.shiftKey && _lbLastSelected && _lbLastSelected.isConnected) {
+      const cards = galleryVisibleCards();
+      const a = cards.indexOf(_lbLastSelected), b = cards.indexOf(card);
+      if (a >= 0 && b >= 0) {
+        cards.slice(Math.min(a, b), Math.max(a, b) + 1).forEach(c => setCardSelected(c, true));
+        return;
+      }
+    }
+    setCardSelected(card, !card.classList.contains('bt-card-selected'));
+    _lbLastSelected = card;
+  }, true);
+  card.addEventListener('dblclick', e => {
+    if (e.target.closest('button,input,.bt-adult-reveal')) return;
+    e.preventDefault(); openGalleryLightbox(card);
+  });
+  card.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && e.target === card) { e.preventDefault(); openGalleryLightbox(card); }
+    else if (e.key === ' ' && e.target === card) {
+      e.preventDefault();
+      setCardSelected(card, !card.classList.contains('bt-card-selected'));
+      _lbLastSelected = card;
+    }
+  });
+}
+function galleryScopeLabel(scope) {
+  if (scope === 'selected') return 'Selecionados';
+  const f = galleryProjectFilter || {};
+  const story = document.getElementById('gallery-story');
+  const q = (document.getElementById('gallery-search')?.value || '').trim();
+  const bits = [];
+  if (f.folder) bits.push('Pasta ' + f.folder);
+  else if (f.work_id) bits.push('Obra selecionada');
+  else if (f.universe_id) bits.push('Universo selecionado');
+  else if (story && story.value) bits.push(story.options[story.selectedIndex]?.textContent || 'História');
+  if (q) bits.push('busca “' + q + '”');
+  return bits.length ? bits.join(' · ') : 'Galeria (lista atual)';
+}
+const _lb = { open: false, cards: [], index: 0, scope: 'filtered', token: 0,
+  scale: 1, tx: 0, ty: 0, rot: 0, bg: 'checker', returnFocus: null, cache: new Map() };
+function lbEl(tag, cls, text) { const e = el(tag, cls, text); return e; }
+function buildLightboxDom() {
+  if (document.getElementById('gallery-lightbox')) return;
+  const root = lbEl('div', 'bt-lightbox bt-modal-overlay');
+  root.id = 'gallery-lightbox'; root.style.display = 'none';
+  root.setAttribute('role', 'dialog'); root.setAttribute('aria-modal', 'true');
+  root.setAttribute('aria-label', 'Visualizador de imagens da Galeria');
+  root.innerHTML =
+    '<div class="bt-lb-top">' +
+      '<div class="bt-lb-title"><strong id="bt-lb-name"></strong>' +
+      '<span id="bt-lb-pos" aria-live="polite"></span></div>' +
+      '<div class="bt-lb-actions">' +
+        '<button type="button" data-lb="bg" title="Fundo: xadrez/preto/branco">◐ Fundo</button>' +
+        '<button type="button" data-lb="rotate" title="Girar vista 90°">⟳</button>' +
+        '<button type="button" data-lb="fit" title="Ajustar à tela">⛶ Ajustar</button>' +
+        '<button type="button" data-lb="close" title="Fechar (Esc)" aria-label="Fechar visualizador">✕</button>' +
+      '</div></div>' +
+    '<div class="bt-lb-stage" id="bt-lb-stage">' +
+      '<button type="button" class="bt-lb-nav bt-lb-prev" data-lb="prev" aria-label="Anterior">‹</button>' +
+      '<div class="bt-lb-media" id="bt-lb-media"></div>' +
+      '<div class="bt-lb-msg" id="bt-lb-msg" style="display:none"></div>' +
+      '<button type="button" class="bt-lb-nav bt-lb-next" data-lb="next" aria-label="Próxima">›</button>' +
+    '</div>' +
+    '<div class="bt-lb-bottom">' +
+      '<div class="bt-lb-bar">' +
+        '<button type="button" data-lb="editor">✏️ Abrir no editor</button>' +
+        '<button type="button" data-lb="reference">Usar como referência</button>' +
+        '<button type="button" data-lb="download">⬇ Baixar</button>' +
+        '<button type="button" data-lb="reveal">🗂 Revelar</button>' +
+        '<button type="button" data-lb="adult"></button>' +
+        '<button type="button" data-lb="delete" class="danger">🗑 Excluir</button>' +
+        '<button type="button" data-lb="info" aria-expanded="false">ℹ Detalhes</button>' +
+      '</div>' +
+      '<div class="bt-lb-info" id="bt-lb-info" style="display:none"></div>' +
+    '</div>';
+  document.body.appendChild(root);
+  root.querySelectorAll('[data-lb]').forEach(b => {
+    b.addEventListener('click', () => lbAction(b.dataset.lb));
+  });
+  root.addEventListener('keydown', lbKeydown);
+  const stage = root.querySelector('#bt-lb-stage');
+  stage.addEventListener('wheel', e => {
+    e.preventDefault();
+    lbZoom(e.deltaY < 0 ? 1.15 : 1 / 1.15, e.clientX, e.clientY);
+  }, { passive: false });
+  stage.addEventListener('dblclick', e => {
+    if (e.target.closest('button')) return;
+    if (_lb.scale > 1.01) lbFit(); else lbZoom(2, e.clientX, e.clientY);
+  });
+  const pointers = new Map(); let pinch0 = 0, scale0 = 1, lastTap = 0, swipeX = null;
+  stage.addEventListener('pointerdown', e => {
+    if (e.target.closest('button')) return;
+    stage.setPointerCapture(e.pointerId);
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.size === 2) {
+      const p = [...pointers.values()];
+      pinch0 = Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y); scale0 = _lb.scale; swipeX = null;
+    } else if (pointers.size === 1) {
+      swipeX = e.clientX;
+      const now = Date.now();
+      if (now - lastTap < 320 && e.pointerType === 'touch') {
+        if (_lb.scale > 1.01) lbFit(); else lbZoom(2, e.clientX, e.clientY);
+        lastTap = 0;
+      } else lastTap = now;
+    }
+  });
+  stage.addEventListener('pointermove', e => {
+    if (!pointers.has(e.pointerId)) return;
+    const prev = pointers.get(e.pointerId);
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointers.size === 2 && pinch0 > 0) {
+      const p = [...pointers.values()];
+      const d = Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y);
+      _lb.scale = Math.min(12, Math.max(0.2, scale0 * d / pinch0));
+      lbApplyTransform();
+    } else if (pointers.size === 1 && _lb.scale > 1.01) {
+      _lb.tx += e.clientX - prev.x; _lb.ty += e.clientY - prev.y;
+      lbApplyTransform();
+    }
+  });
+  const endPointer = e => {
+    const wasSwipe = pointers.size === 1 && swipeX != null && _lb.scale <= 1.01;
+    pointers.delete(e.pointerId);
+    if (wasSwipe && Math.abs(e.clientX - swipeX) > 56) {
+      lbGo(e.clientX < swipeX ? 1 : -1);
+    }
+    if (!pointers.size) { pinch0 = 0; swipeX = null; }
+  };
+  stage.addEventListener('pointerup', endPointer);
+  stage.addEventListener('pointercancel', endPointer);
+}
+function lbApplyTransform() {
+  const media = document.getElementById('bt-lb-media');
+  if (media) media.style.transform =
+    'translate(' + _lb.tx + 'px,' + _lb.ty + 'px) scale(' + _lb.scale + ') rotate(' + _lb.rot + 'deg)';
+}
+function lbFit() { _lb.scale = 1; _lb.tx = 0; _lb.ty = 0; _lb.rot = 0; lbApplyTransform(); }
+function lbZoom(factor, cx, cy) {
+  const stage = document.getElementById('bt-lb-stage');
+  const r = stage.getBoundingClientRect();
+  const px = (cx == null ? r.left + r.width / 2 : cx) - (r.left + r.width / 2);
+  const py = (cy == null ? r.top + r.height / 2 : cy) - (r.top + r.height / 2);
+  const next = Math.min(12, Math.max(0.2, _lb.scale * factor));
+  const k = next / _lb.scale;
+  _lb.tx = px - (px - _lb.tx) * k; _lb.ty = py - (py - _lb.ty) * k;
+  _lb.scale = next; lbApplyTransform();
+}
+function lbCurrent() { return _lb.cards[_lb.index] || null; }
+async function lbLoad(card) {
+  const item = card._btLb;
+  if (_lb.cache.has(card)) return _lb.cache.get(card);
+  const p = Promise.resolve().then(() => item.load());
+  _lb.cache.set(card, p);
+  try { return await p; } catch (e) { _lb.cache.delete(card); throw e; }
+}
+function lbPreload() {
+  [_lb.index - 1, _lb.index + 1].forEach(i => {
+    const c = _lb.cards[i];
+    if (c) lbLoad(c).catch(() => {});
+  });
+}
+async function lbRender() {
+  const card = lbCurrent(); if (!card) { closeGalleryLightbox(); return; }
+  const item = card._btLb, token = ++_lb.token;
+  lbFit();
+  const root = document.getElementById('gallery-lightbox');
+  root.querySelector('#bt-lb-name').textContent = item.name || 'Imagem';
+  root.querySelector('#bt-lb-pos').textContent =
+    galleryScopeLabel(_lb.scope) + ' · ' + (_lb.index + 1) + ' de ' + _lb.cards.length;
+  root.querySelector('[data-lb="prev"]').disabled = _lb.index <= 0;
+  root.querySelector('[data-lb="next"]').disabled = _lb.index >= _lb.cards.length - 1;
+  const adultBtn = root.querySelector('[data-lb="adult"]');
+  adultBtn.textContent = card.dataset.adult === '1'
+    ? 'Desmarcar conteúdo adulto (seguro)' : 'Marcar como conteúdo adulto';
+  root.querySelector('[data-lb="reveal"]').disabled = !item.reveal;
+  root.querySelector('[data-lb="reference"]').disabled = !item.reference;
+  root.querySelector('[data-lb="editor"]').disabled = !item.openEditor;
+  const info = root.querySelector('#bt-lb-info');
+  info.textContent = [item.meta, item.path ? 'Caminho: ' + item.path : '',
+    item.prompt ? 'Descrição/prompt: ' + item.prompt : ''].filter(Boolean).join('\n');
+  const media = root.querySelector('#bt-lb-media');
+  const msg = root.querySelector('#bt-lb-msg');
+  media.innerHTML = ''; msg.style.display = 'none';
+  media.className = 'bt-lb-media bt-lb-bg-' + _lb.bg;
+  const marked = card.dataset.adult === '1';
+  const blurred = marked && btAdultBlurEnabled() && !btAdultRevealed.has(btAdultCardKey(card));
+  try {
+    const src = await lbLoad(card);
+    if (token !== _lb.token || !_lb.open) return;
+    if (!src) throw new Error('Sem prévia para este formato.');
+    let node;
+    if (/\.(mp4|webm|mov)(\?|$)/i.test(src) || /\.(mp4|webm|mov)$/i.test(item.name || '')) {
+      node = lbEl('video', 'bt-lb-img'); node.src = src; node.controls = true;
+      node.playsInline = true; node.autoplay = true; node.loop = true;
+    } else if (/\.pdf$/i.test(item.name || '')) {
+      msg.textContent = 'PDF: prévia da primeira página indisponível aqui — use Abrir no editor/Baixar.';
+      msg.style.display = '';
+      node = lbEl('img', 'bt-lb-img'); node.src = src; node.alt = item.name || '';
+    } else {
+      node = lbEl('img', 'bt-lb-img'); node.src = src;
+      node.alt = blurred ? 'Imagem marcada como conteúdo adulto (prévia borrada)' : (item.prompt || item.name || '');
+      node.draggable = false;
+      node.onerror = () => {
+        if (token !== _lb.token) return;
+        media.innerHTML = '';
+        msg.textContent = 'Não deu para carregar a prévia deste arquivo. Navegue ou use Abrir no editor/Baixar.';
+        msg.style.display = '';
+      };
+    }
+    if (blurred) node.classList.add('bt-adult-blurred');
+    media.appendChild(node);
+    if (blurred) {
+      const reveal = lbEl('button', 'bt-lb-adult-reveal', 'Conteúdo adulto — clique para revelar');
+      reveal.type = 'button';
+      reveal.onclick = () => {
+        btAdultRevealed.add(btAdultCardKey(card));
+        btRefreshAdultCard(card); lbRender();
+      };
+      media.appendChild(reveal);
+    }
+    lbPreload();
+  } catch (e) {
+    if (token !== _lb.token || !_lb.open) return;
+    msg.textContent = 'Erro ao carregar: ' + e.message + ' — navegue ou use Abrir no editor/Baixar.';
+    msg.style.display = '';
+  }
+}
+function lbGo(delta) {
+  const next = window.btLbNextIndex(_lb.index, delta, _lb.cards.length);
+  if (next === _lb.index) return;
+  _lb.index = next; lbRender();
+}
+function lbKeydown(e) {
+  const root = document.getElementById('gallery-lightbox');
+  if (e.key === 'Escape') { e.preventDefault(); closeGalleryLightbox(); }
+  else if (e.key === 'ArrowRight') { e.preventDefault(); lbGo(1); }
+  else if (e.key === 'ArrowLeft') { e.preventDefault(); lbGo(-1); }
+  else if (e.key === 'Home') { e.preventDefault(); _lb.index = 0; lbRender(); }
+  else if (e.key === 'End') { e.preventDefault(); _lb.index = _lb.cards.length - 1; lbRender(); }
+  else if (e.key === '+' || e.key === '=') lbZoom(1.2);
+  else if (e.key === '-') lbZoom(1 / 1.2);
+  else if (e.key === '0') lbFit();
+  else if (e.key === 'Tab') {
+    const focusables = [...root.querySelectorAll('button:not(:disabled),video[controls]')];
+    if (!focusables.length) return;
+    const i = focusables.indexOf(document.activeElement);
+    e.preventDefault();
+    const next = e.shiftKey
+      ? focusables[(i <= 0 ? focusables.length : i) - 1]
+      : focusables[(i + 1) % focusables.length];
+    next.focus();
+  }
+}
+async function lbAction(action) {
+  const card = lbCurrent(); if (!card && action !== 'close') return;
+  const item = card ? card._btLb : null;
+  try {
+    if (action === 'close') closeGalleryLightbox();
+    else if (action === 'prev') lbGo(-1);
+    else if (action === 'next') lbGo(1);
+    else if (action === 'fit') lbFit();
+    else if (action === 'rotate') { _lb.rot = (_lb.rot + 90) % 360; lbApplyTransform(); }
+    else if (action === 'bg') {
+      _lb.bg = _lb.bg === 'checker' ? 'black' : _lb.bg === 'black' ? 'white' : 'checker';
+      document.getElementById('bt-lb-media').className = 'bt-lb-media bt-lb-bg-' + _lb.bg;
+    } else if (action === 'info') {
+      const info = document.getElementById('bt-lb-info');
+      const open = info.style.display === 'none';
+      info.style.display = open ? '' : 'none';
+      document.querySelector('[data-lb="info"]').setAttribute('aria-expanded', open ? 'true' : 'false');
+    } else if (action === 'editor' && item.openEditor) { closeGalleryLightbox(); item.openEditor(); }
+    else if (action === 'reference' && item.reference) { await item.reference(); setStatus('Imagem definida como referência.'); }
+    else if (action === 'download' && item.download) item.download();
+    else if (action === 'reveal' && item.reveal) await item.reveal();
+    else if (action === 'adult') {
+      const marked = card.dataset.adult === '1';
+      const d = await btSetAdultMark(item.adultPath || '', item.adultFile || '', !marked);
+      card.dataset.adult = d.adult_content ? '1' : '0';
+      if (d.adult_content) btAdultRevealed.delete(btAdultCardKey(card));
+      btRefreshAdultCard(card); lbRender();
+    } else if (action === 'delete' && item.delete) {
+      const ok = await item.delete();
+      if (ok === false) return;
+      _lb.cache.delete(card);
+      _lb.cards = _lb.cards.filter(c => c !== card);
+      updateGallerySelectionUi();
+      if (!_lb.cards.length) { closeGalleryLightbox(); return; }
+      _lb.index = Math.min(_lb.index, _lb.cards.length - 1);
+      lbRender();
+    }
+  } catch (e) { alert(e.message); }
+}
+function openGalleryLightbox(card) {
+  if (!card || !card._btLb) return;
+  buildLightboxDom();
+  const visible = galleryVisibleCards();
+  const picked = window.btLbPickScope(
+    visible.map(c => c), gallerySelectedCards(), card);
+  _lb.cards = picked.ids; _lb.scope = picked.scope;
+  _lb.index = Math.max(0, _lb.cards.indexOf(card));
+  _lb.open = true; _lb.returnFocus = card;
+  const root = document.getElementById('gallery-lightbox');
+  root.style.display = 'flex';
+  document.body.classList.add('bt-modal-open');
+  lbRender();
+  const close = root.querySelector('[data-lb="close"]');
+  if (close) close.focus();
+}
+window.openGalleryLightbox = openGalleryLightbox;
+window.openGalleryLightboxSelected = function () {
+  const sel = gallerySelectedCards();
+  if (sel.length) openGalleryLightbox(sel[0]);
+};
+function closeGalleryLightbox() {
+  const root = document.getElementById('gallery-lightbox');
+  if (root) root.style.display = 'none';
+  _lb.open = false; _lb.token++;
+  document.body.classList.remove('bt-modal-open');
+  if (_lb.returnFocus && _lb.returnFocus.isConnected) _lb.returnFocus.focus();
+}
+window.closeGalleryLightbox = closeGalleryLightbox;
+
 function buildImageCard(data, prompt) {
   const effectivePrompt = prompt !== undefined ? prompt : (data.prompt || '');
   const src = data.data_url || data.url;
@@ -932,13 +1316,14 @@ function buildImageCard(data, prompt) {
     catch (e) { setStatus('Falha ao compartilhar: ' + e.message); }
   };
   const deleteIt = async () => {
-    if (!confirm('Excluir esta imagem do computador?\n\n' + data.saved_path)) return;
+    if (!confirm('Excluir esta imagem do computador?\n\n' + data.saved_path)) return false;
     try {
       await imageAction('delete', data.file_name);
-      card.remove(); setStatus('Imagem excluída.');
+      card.remove(); setStatus('Imagem excluída.'); updateGallerySelectionUi();
+      return true;
     } catch (e) {
-      if (/não encontrada/i.test(e.message)) { card.remove(); setStatus('A imagem já não existia; removida da galeria.'); }
-      else alert('Não deu para excluir: ' + e.message);
+      if (/não encontrada/i.test(e.message)) { card.remove(); setStatus('A imagem já não existia; removida da galeria.'); updateGallerySelectionUi(); return true; }
+      alert('Não deu para excluir: ' + e.message); return false;
     }
   };
   const animateAi = async () => {
@@ -964,7 +1349,21 @@ function buildImageCard(data, prompt) {
   const noPrompt = !data.prompt;
   const noFile = !data.file_name;
   const noPng = !/\.png$/i.test(data.file_name || '');
+  card._btLb = {
+    name: data.file_name || data.label || data.model || 'Imagem',
+    path: data.saved_path || '', prompt: effectivePrompt,
+    meta: [data.model, (data.width && data.height) ? data.width + '×' + data.height : '',
+      storyBadge.textContent.replace(/^📚 /, '')].filter(Boolean).join(' · '),
+    adultPath: data.saved_path || '', adultFile: data.file_name || '',
+    load: async () => src,
+    openEditor: () => { if (window.openInEditor) openInEditor(src, data.file_name); },
+    reference: () => setRef(src, data.file_name, data.file_name),
+    download: () => { const a = document.createElement('a'); a.href = src; a.download = data.file_name || 'imagem.jpg'; a.click(); },
+    reveal: null,
+    delete: deleteIt,
+  };
   attachGalleryCardMenu(card, data.model || data.file_name || 'imagem gerada', () => [
+    { label: '⛶ Visualizar', action: () => openGalleryLightbox(card) },
     { label: 'Reutilizar prompt', className: 'ai-only', disabled: noPrompt,
       title: noPrompt ? 'Sem prompt registrado para esta imagem' : 'Volta o prompt e as configurações para a caixa de geração',
       action: () => reusePrompt(data) },
@@ -1002,6 +1401,7 @@ function buildImageCard(data, prompt) {
     { label: '🗑 Excluir', className: 'danger', disabled: noFile, action: deleteIt },
   ]);
   btAttachAdultCard(card, !!data.adult_content);
+  attachGallerySelection(card);
   card.appendChild(footer);
   return card;
 }
@@ -1120,7 +1520,34 @@ function buildProjectImageCard(im) {
       if (!isAbort(e)) { alert('Não deu para animar: ' + e.message); setStatus('Falha ao animar'); }
     } finally { endTask('img', signal); }
   };
+  const deleteProjectIt = async () => {
+    if (!confirm('Excluir “' + im.name + '” do disco do servidor?\n\n' + im.path)) return false;
+    try { await projectFileAction(im, 'delete'); card.remove(); setStatus('Arquivo excluído.'); updateGallerySelectionUi(); return true; }
+    catch (e) { alert(e.message); return false; }
+  };
+  card._btLb = {
+    name: im.name || 'Imagem do projeto', path: im.path, prompt: im.prompt || '',
+    meta: [[im.universe_name, im.work_title, im.folder].filter(Boolean).join(' · '),
+      galleryFmtSize(im.size),
+      im.mtime ? new Date(im.mtime * 1000).toLocaleString() : ''].filter(Boolean).join(' · '),
+    adultPath: im.path, adultFile: '',
+    load: async () => {
+      try { const d = await fetchProjectImageData(im); if (d.data_url) return d.data_url; }
+      catch (e) { /* cai para a previa grande */ }
+      const d = await fetch('/api/project/thumb?w=1600&h=1600&path=' +
+        encodeURIComponent(im.path)).then(r => r.json());
+      if (d.ok && d.data_url) return d.data_url;
+      throw new Error(d.message || 'Sem prévia para este formato.');
+    },
+    openEditor: openIt,
+    reference: async () => { const d = await fetchProjectImageData(im); setRef(d.data_url, null, im.name); },
+    download: () => { window.location.href = downloadUrl; },
+    reveal: async () => { try { await projectFileAction(im, 'reveal'); }
+      catch (e) { alert(e.message + '\nPela rede, use Baixar.'); } },
+    delete: deleteProjectIt,
+  };
   attachGalleryCardMenu(card, im.name || 'imagem do projeto', () => [
+    { label: '⛶ Visualizar', action: () => openGalleryLightbox(card) },
     ...(im.prompt ? [
       { label: 'Reutilizar prompt', className: 'ai-only', action: () => reusePrompt(meta) },
       { label: 'Corrigir', className: 'ai-only',
@@ -1174,13 +1601,10 @@ function buildProjectImageCard(im) {
         'Caminho: ' + im.path,
       ].filter(Boolean).join('\n')) },
     btAdultMenuItem(card, im.path, ''),
-    { label: '🗑 Excluir arquivo…', className: 'danger', action: async () => {
-        if (!confirm('Excluir “' + im.name + '” do disco do servidor?\n\n' + im.path)) return;
-        try { await projectFileAction(im, 'delete'); card.remove(); setStatus('Arquivo excluído.'); }
-        catch (e) { alert(e.message); }
-      } },
+    { label: '🗑 Excluir arquivo…', className: 'danger', action: deleteProjectIt },
   ]);
   btAttachAdultCard(card, !!im.adult_content);
+  attachGallerySelection(card);
   card.appendChild(footer);
   return card;
 }

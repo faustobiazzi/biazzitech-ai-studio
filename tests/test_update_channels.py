@@ -111,9 +111,9 @@ class ChannelTests(unittest.TestCase):
         self.assertIn("tem certeza que deseja?", agents)
 
     def test_docs_and_version(self):
-        self.assertEqual(_load("VERSION").strip(), "1.13.1")
+        self.assertEqual(_load("VERSION").strip(), "1.13.2")
         self.assertIn("## v1.12.4", _load("CHANGELOG.md"))
-        self.assertIn("v1.13.1 (Atual)", _load("studio_ui.html"))
+        self.assertIn("v1.13.2 (Atual)", _load("studio_ui.html"))
         self.assertIn("Canal de desenvolvedor", _load("docs", "release_notes", "v1.12.4.md"))
 
     @unittest.skipUnless(

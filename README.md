@@ -230,6 +230,16 @@ Editor paginado com faixa de opções (Ribbon), estilos de livro, **tabelas** co
 
 Editor completo com **camadas, grupos (`📁+`), vinculação (`🔗`) e mesclagem**, paleta com Cor 1 / Cor 2 e **seletor de cor com estilos** (Gradiente, Roda/color wheel, Controles RGB/HSV, Amostras ou Sistema — troca pelas abas ou pelo botão **◐**, escolha salva nas preferências; cores personalizadas ficam nas preferências e gravadas no `.btpic`/`.btvideo`, voltando ao reabrir o projeto), formas (linha, forma livre, polígono, retângulo, elipse), **laço magnético**, varinha mágica, remoção/limpeza de fundo (inclusive por IA), **vetorizador `.SVG`** e exportação **`.PNG`**, **`.PSD`** (com grupos) e **`.PDF`**.
 
+#### 🎨 Pincel de arte (Art Brush)
+
+Um recorte vira pincel que **estica ao longo do caminho desenhado**, no esquema do Illustrator: selecione um dedo, uma corda, uma trança (ou use a camada inteira / uma imagem importada), ajuste as **guias** no diálogo de criação e desenhe — a **base e a ponta fora das guias não deformam**, só o miolo entre elas estica ou comprime. Modos: **esticar entre as guias**, **esticar tudo** ou **repetir** ao longo do traço; direção base→ponta, espelhos e tingir opcional (por padrão a cor original fica). Vale nos editores de **Imagens** e **Animação** (ferramenta 🎨, Shift = linha reta, Esc cancela, pressão da caneta modula largura/opacidade), fica salvo na **biblioteca de pontas** com selo **Arte** e viaja no pacote `.btbrush`.
+
+![Demonstração do pincel de arte: em cima, um recorte de dedo com as guias marcando base, miolo e ponta com unha; embaixo, o mesmo dedo desenhado num traço reto bem longo e num traço curvo, com base e ponta preservadas e só o miolo esticado](docs/img/pincel-arte.svg)
+
+#### 🗺️ Roadmap do editor (Photoshop / Clip Studio Paint)
+
+Antes disso, na próxima versão, a **ribbon fica só compacta** (a expandida sai; os menus sanduíche ficam), com tooltip nome+atalho, rótulo no foco de teclado e busca de comandos Ctrl+K avaliada — recurso novo entra em menu/contexto/painel sob demanda, sem poluir a tela, tudo código leve com cache com teto e medição antes/depois. O ciclo seguinte do editor é fechar o fluxo de quem vem do Photoshop e do Clip Studio Paint, sem dependência nova e sem pacote pesado de assets: **máscara de camada e clipping, camadas de ajuste não destrutivas, seleção refinável, estabilizador de traço, camada vetorial editável, réguas de perspectiva, quadros/balões/retícula de quadrinhos, Sub View de referência e Navigator, histórico com snapshots, ações e lote, camada vinculada, filtros (gaussiano, lens flare, artísticos), liquify, estilos de camada e mesclagem avançada**. O plano faseado — desenho técnico, ordem, riscos, testes e custo estimado em tamanho e memória — está em [docs/PLANO_EDITOR_PROFISSIONAL.md](docs/PLANO_EDITOR_PROFISSIONAL.md). É direção de trabalho, sem data prometida: cada fase entra em lote pequeno, testada, e só vai ao público/stable depois das confirmações de sempre.
+
 ### Estúdio 2D / Vídeo (estilo Flash 4/MX + Movie Maker)
 ![Estúdio 2D / Vídeo](docs/img/13-video-2d.png)
 

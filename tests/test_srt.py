@@ -138,7 +138,7 @@ class TestSrtWiring(unittest.TestCase):
         self.assertIn("📝 Salvar como SRT", html)
         self.assertIn("docSaveAsSrt()", html)
         self.assertIn("docImportSrt(this)", html)
-        self.assertIn("v1.13.1 (Atual)", html)
+        self.assertIn("v1.13.2 (Atual)", html)
         self.assertIn("/ui/srt_tools.js", html)
         video = (ROOT / "ui/video_studio.js").read_text(encoding="utf-8")
         self.assertIn("Gere o SRT só ao final do trabalho", video)
@@ -151,7 +151,7 @@ class TestSrtWiring(unittest.TestCase):
         self.assertIn("não foi tocado", doc)
         server = (ROOT / "studio_server.py").read_text(encoding="utf-8")
         self.assertIn("/api/video/transcribe", server)
-        self.assertEqual((ROOT / "VERSION").read_text(encoding="utf-8").strip(), "1.13.1")
+        self.assertEqual((ROOT / "VERSION").read_text(encoding="utf-8").strip(), "1.13.2")
 
 
 class TestTranscribeEndpoint(unittest.TestCase):

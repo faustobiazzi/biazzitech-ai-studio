@@ -3,6 +3,13 @@
 <!-- changelog-publico-resumido -->
 > Versao resumida: inclusoes de recursos e correcoes de usabilidade e desempenho.
 
+## v1.13.2 — 2026-12-18
+- **Plano do editor profissional**
+- **Pincel de arte (Art Brush)**
+- **Visualizador lightbox/blackbox da Galeria**
+- **Multi-touch configurável (Toque & Gestos)**
+- **Pressão da caneta (mesa digitalizadora)**
+
 ## v1.13.1 — 2026-12-18
 - **Layout mobile/intermediário do Gerador e da moldura**
 - **Ribbon nunca sobre modal**

@@ -818,21 +818,22 @@ return base;`,
       ctx.lineJoin = 'round';
       for (const tr of st.strokes) {
         if (!tr.pts || tr.pts.length < 2) continue;
-        ctx.globalAlpha = tr.alpha != null ? tr.alpha : 1;
         ctx.strokeStyle = tr.color || '#111111';
-        ctx.lineWidth = tr.size || 2.5;
-        ctx.beginPath();
-        let started = false;
+        let prev = null;
         for (let i = 0; i < tr.pts.length; i++) {
           const pt3 = tr.pts[i];
           const nm = tr.norms && tr.norms[i];
-          if (nm && vDot(nm, vNorm(vSub(basis.eye, pt3))) < -0.1) { started = false; continue; }
+          if (nm && vDot(nm, vNorm(vSub(basis.eye, pt3))) < -0.1) { prev = null; continue; }
           const p2 = projectPt(pt3, w, h, basis);
-          if (!p2) { started = false; continue; }
-          if (!started) { ctx.moveTo(p2.sx, p2.sy); started = true; }
-          else ctx.lineTo(p2.sx, p2.sy);
+          if (!p2) { prev = null; continue; }
+          if (prev) {
+            // sizes/alphas por ponto (pressão da caneta); sem eles, valor fixo do traço
+            ctx.globalAlpha = tr.alphas && tr.alphas[i] != null ? tr.alphas[i] : (tr.alpha != null ? tr.alpha : 1);
+            ctx.lineWidth = tr.sizes && tr.sizes[i] != null ? tr.sizes[i] : (tr.size || 2.5);
+            ctx.beginPath(); ctx.moveTo(prev.sx, prev.sy); ctx.lineTo(p2.sx, p2.sy); ctx.stroke();
+          }
+          prev = p2;
         }
-        ctx.stroke();
       }
       ctx.restore();
     }
@@ -1042,6 +1043,59 @@ return base;`,
 
   // ---------------- Eventos & Ferramentas ----------------
   function bindCanvasInteractions(targetEl, getCam, isOrbitAllowed) {
+    // Multi-touch: pinça aproxima/afasta a câmera, arrastar com 2 dedos
+    // orbita, girar gira o yaw. 2º dedo/toque longo desfaz o drag em curso
+    // (vértices voltam ao snapshot do início, pintura idem), sem marca parcial.
+    if (window.BtTouch) {
+      window.BtTouch.attach(targetEl, {
+        onCancelStroke: () => {
+          const drag = st.drag;
+          if (!drag) return;
+          if (drag.strokeMap) drag.strokeMap.forEach((oldPos, idx) => { st.mesh.verts[idx] = [...oldPos]; });
+          if (drag.paintSnap) restoreSceneSnapshot(drag.paintSnap);
+          if (drag.origJoints) drag.origJoints.forEach(oj => { oj.j.x = oj.x; oj.j.y = oj.y; oj.j.z = oj.z; });
+          st.drag = null;
+          st.cloneJob = null;
+          st.brushStroke = null;
+          st.penSample = null;
+          rebuildTopology();
+          m3dRender();
+        },
+        onAction: (action, pt) => {
+          if (action === 'undo') window.m3dUndo();
+          else if (action === 'redo') window.m3dRedo();
+          else if (action === 'context') showM3dContextMenu(pt.x, pt.y, null);
+          else if (action === 'eyedropper' && window.setStatus) {
+            setStatus('💧 No 3D não há conta-gotas de superfície — use a paleta de pintura.');
+          }
+        },
+        onPan: (dx, dy) => {
+          const cam = getCam();
+          cam.yaw -= dx * 0.45;
+          cam.pitch = Math.max(-85, Math.min(85, cam.pitch + dy * 0.35));
+          m3dRender();
+        },
+        onTransform: tr => {
+          const cam = getCam();
+          if (tr.scale && tr.scale !== 1) cam.dist = Math.max(1.5, Math.min(12, (cam.dist || 4.2) / tr.scale));
+          cam.yaw -= tr.dx * 0.45 + (tr.rotDeg || 0);
+          cam.pitch = Math.max(-85, Math.min(85, cam.pitch + tr.dy * 0.35));
+          m3dRender();
+        },
+      });
+      if (targetEl.id === 'm3d-single-wrap' && !targetEl.dataset.btFloatMounted) {
+        targetEl.dataset.btFloatMounted = '1';
+        window.BtTouch.mountFloating(targetEl, {
+          undo: () => window.m3dUndo(),
+          redo: () => window.m3dRedo(),
+          eraser: () => { st.invertTool = !st.invertTool; syncInvertBtn(); },
+          sizeMinus: () => { const i = $('m3d-paint-size'); if (i) { i.value = Math.max(1, Number(i.value) - 1); if ($('m3d-psize-lbl')) $('m3d-psize-lbl').textContent = i.value; } },
+          sizePlus: () => { const i = $('m3d-paint-size'); if (i) { i.value = Math.min(30, Number(i.value) + 1); if ($('m3d-psize-lbl')) $('m3d-psize-lbl').textContent = i.value; } },
+          mirror: () => { const c = $('m3d-sym'); if (c) { c.checked = !c.checked; c.dispatchEvent(new Event('change')); } },
+          fit: () => { const cam = getCam(); cam.yaw = 30; cam.pitch = 20; cam.dist = 4.2; m3dRender(); },
+        });
+      }
+    }
     targetEl.addEventListener('contextmenu', e => e.preventDefault());
     targetEl.addEventListener('wheel', e => {
       e.preventDefault();
@@ -1123,6 +1177,8 @@ return base;`,
       }
       if (st.tool === 'paint') {
         if (!hit) return;
+        st.brushStroke = window.BtBrush ? window.BtBrush.newStroke() : st.brushStroke;
+        st.penSample = window.BtBrush ? window.BtBrush.sampleEvent(e, st.brushStroke) : null;
         const pMode = $('m3d-paint-mode')?.value || st.paintMode || 'strokes';
         const paintSnap = takeSceneSnapshot();
         const isErase = !!(st.invertTool ^ e.shiftKey);
@@ -1158,7 +1214,6 @@ return base;`,
             snap.getContext('2d').drawImage(p0.tc, 0, 0);
             st.cloneJob = { src: snap, ox: st.cloneOffset.x, oy: st.cloneOffset.y };
           }
-          st.brushStroke = window.BtBrush ? window.BtBrush.newStroke() : null;
           paintUVAt(hit, false);
           st.drag = { mode: 'paint', cam, w, h, erase: false, pMode: 'uv', paintSnap };
         } else {
@@ -1166,11 +1221,12 @@ return base;`,
           const sz = Math.max(1, parseFloat($('m3d-paint-size')?.value || '4'));
           const op = Math.max(0.1, Math.min(1, (parseFloat($('m3d-paint-op')?.value || '100')) / 100));
           const p3 = vAdd(hit.pt, vScale(hit.normal, 0.015));
-          const trMain = { color: col, size: sz, alpha: op, pts: [p3], norms: [hit.normal] };
+          const pen0 = penMap3d(sz, op);
+          const trMain = { color: col, size: sz, alpha: op, sizes: [pen0.size], alphas: [pen0.opacity], pts: [p3], norms: [hit.normal] };
           st.strokes.push(trMain);
           let trSym = null;
           if ($('m3d-sym')?.checked) {
-            trSym = { color: col, size: sz, alpha: op, pts: [[-p3[0], p3[1], p3[2]]], norms: [[-hit.normal[0], hit.normal[1], hit.normal[2]]] };
+            trSym = { color: col, size: sz, alpha: op, sizes: [pen0.size], alphas: [pen0.opacity], pts: [[-p3[0], p3[1], p3[2]]], norms: [[-hit.normal[0], hit.normal[1], hit.normal[2]]] };
             st.strokes.push(trSym);
           }
           st.drag = { mode: 'paint', cam, w, h, erase: false, pMode: 'strokes', trMain, trSym, paintSnap };
@@ -1207,6 +1263,7 @@ return base;`,
     });
 
     targetEl.addEventListener('pointermove', e => {
+      if (window.BtBrush && !st.drag) window.BtBrush.sampleEvent(e, null);
       const r = targetEl.getBoundingClientRect();
       const sx = e.clientX - r.left, sy = e.clientY - r.top;
       const w = r.width || 300, h = r.height || 200;
@@ -1283,6 +1340,7 @@ return base;`,
         rebuildTopology();
         m3dRender();
       } else if (st.drag.mode === 'paint') {
+        st.penSample = window.BtBrush ? window.BtBrush.sampleEvent(e, st.brushStroke) : null;
         const hit = pickSurface(sx, sy, st.drag.w, st.drag.h, st.drag.cam, true);
         if (hit) {
           if (st.drag.pMode === 'uv') {
@@ -1294,11 +1352,16 @@ return base;`,
             const p3 = vAdd(hit.pt, vScale(hit.normal, 0.015));
             const last = st.drag.trMain.pts[st.drag.trMain.pts.length - 1];
             if (!last || Math.hypot(p3[0] - last[0], p3[1] - last[1], p3[2] - last[2]) > 0.018) {
+              const pen = penMap3d(st.drag.trMain.size, st.drag.trMain.alpha);
               st.drag.trMain.pts.push(p3);
               st.drag.trMain.norms.push(hit.normal);
+              (st.drag.trMain.sizes = st.drag.trMain.sizes || []).push(pen.size);
+              (st.drag.trMain.alphas = st.drag.trMain.alphas || []).push(pen.opacity);
               if (st.drag.trSym) {
                 st.drag.trSym.pts.push([-p3[0], p3[1], p3[2]]);
                 st.drag.trSym.norms.push([-hit.normal[0], hit.normal[1], hit.normal[2]]);
+                (st.drag.trSym.sizes = st.drag.trSym.sizes || []).push(pen.size);
+                (st.drag.trSym.alphas = st.drag.trSym.alphas || []).push(pen.opacity);
               }
             }
           }
@@ -1323,6 +1386,7 @@ return base;`,
       st.drag = null;
       st.cloneJob = null;
       st.brushStroke = null;
+      st.penSample = null;
       if (drag && drag.mode === 'moveObj') syncObjectsUI();
       if (e && e.type === 'pointerup' && drag && drag.rightClick && !drag.moved) {
         const jHit = pickJoint(drag.localX, drag.localY, drag.w, drag.h, drag.cam, 14);
@@ -2350,6 +2414,12 @@ return base;`,
     return { tc, u, v, x: u * tc.width, y: v * tc.height };
   }
 
+  function penMap3d(size, opacity) {
+    return window.BtBrush && window.BtBrush.mapPressure
+      ? window.BtBrush.mapPressure({ size, opacity }, st.penSample)
+      : { size, opacity };
+  }
+
   // Pintura na textura UV: o toque vem do motor compartilhado (ui/brush_engine.js).
   function paintUVAt(hit, erase) {
     if (!hit || !hit.bary) return;
@@ -2362,8 +2432,9 @@ return base;`,
     const col = $('m3d-paint-col')?.value || '#111111';
     const isClone = tip === 'clone' && !erase;
     if (isClone && !st.cloneJob) return;
+    const pen = penMap3d(rPx * 2, op);
     const o = {
-      size: rPx * 2, color: col, opacity: op, erase: !!erase, pixel: false,
+      size: pen.size, color: col, opacity: pen.opacity, erase: !!erase, pixel: false,
       shape: tip === 'custom' ? 'tip' : tip === 'clone' ? 'soft' : tip,
       clone: isClone ? st.cloneJob : null,
       stroke: st.brushStroke || null,
@@ -2379,7 +2450,19 @@ return base;`,
 
   window.m3dOpenBrushLibrary = function () {
     if (!window.BtBrush) { alert('ui/brush_engine.js não carregou. Reinicie o Studio e recarregue a página (Ctrl+F5).'); return; }
-    window.BtBrush.openLibrary({ onPick: t => { if ($('m3d-paint-tip')) $('m3d-paint-tip').value = 'custom'; if (window.setStatus) setStatus(`🖌 Ponta "${t.name}" em uso na pintura 3D (Textura UV).`); } });
+    window.BtBrush.openLibrary({
+      onPick: t => {
+        // Pincel de arte não entra na pintura 3D: fatiar o recorte ao longo
+        // do caminho em espaço UV quebraria nas costuras do mapa — gambiarra.
+        // Ele vive nos editores de Imagens e Animação.
+        if (window.BtBrush.isArtTip(t)) {
+          if (window.setStatus) setStatus(`🎨 "${t.name}" é pincel de arte: ele estica ao longo do caminho nos editores de Imagens e Animação. Na pintura 3D (UV) ele quebraria nas costuras do mapa, então aqui fica desativado — escolha uma ponta comum.`);
+          return;
+        }
+        if ($('m3d-paint-tip')) $('m3d-paint-tip').value = 'custom';
+        if (window.setStatus) setStatus(`🖌 Ponta "${t.name}" em uso na pintura 3D (Textura UV).`);
+      },
+    });
   };
   window.m3dCloneSetSourceMode = function () {
     st.clonePickNext = true;

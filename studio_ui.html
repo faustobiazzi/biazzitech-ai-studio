@@ -462,6 +462,8 @@
       <span id="gallery-thumb-size-value" class="gallery-thumb-size-value" aria-live="polite">128 × 128</span>
       <button type="button" id="gallery-thumb-larger" class="mini-btn" onclick="changeGalleryThumbSize(1)" title="Aumentar miniaturas" aria-label="Aumentar miniaturas">+</button>
     </span>
+    <button type="button" id="gallery-view-selected" class="mini-btn gallery-import-btn" disabled onclick="openGalleryLightboxSelected()" title="Visualizar em tela cheia só as imagens selecionadas (caixa no cartão, Ctrl+clique ou Shift+clique para intervalo); duplo clique/Enter num cartão navega a lista atual">⛶ Visualizar selecionados</button>
+    <button type="button" id="gallery-clear-selection" class="mini-btn gallery-import-btn" disabled onclick="clearGallerySelection()" title="Limpar a seleção de imagens da Galeria">Limpar seleção</button>
     <button type="button" class="mini-btn gallery-import-btn" onclick="openGalleryImportModal()" title="Importar imagem do computador (JPG, BMP, GIF, PNG, PSD ou BTPIC) para a Galeria">📥 Importar imagens para galeria</button>
     </div>
     <div class="gallery-body">
@@ -649,6 +651,7 @@
       <button class="ed-tool" data-tool="spray" onclick="edSetTool('spray')" title="Spray / Respingo com pontos coloridos aleatórios">💨</button>
       <button class="ed-tool" data-tool="eraser" onclick="edSetTool('eraser')" title="Borracha">🧽</button>
       <button class="ed-tool" data-tool="clone" onclick="edSetTool('clone')" title="Carimbo de clonagem: Alt+clique (ou 🎯 Origem) marca de onde copiar; depois pinte para copiar com a ponta atual">🧬</button>
+      <button class="ed-tool" data-tool="artbrush" onclick="edSetTool('artbrush')" title="Pincel de arte: um recorte (dedo, corda, trança) estica ao longo do caminho desenhado, com guias que preservam base e ponta. Arraste livre; Shift = linha reta; Esc cancela">🎨</button>
       <button class="ed-tool" data-tool="fill" onclick="edSetTool('fill')" title="Balde de tinta">🪣</button>
       <button class="ed-tool" data-tool="wand" onclick="edSetTool('wand')" title="Varinha: clique para remover cor/fundo">🪄</button>
       <button class="ed-tool" data-tool="eyedropper" onclick="edSetTool('eyedropper')" title="Conta-gotas (pegar cor)">💉</button>
@@ -676,9 +679,10 @@
         <label data-tool-opt="size" title="Tamanho do pincel/borracha">Tam: <strong id="ed-size-lbl">1</strong>px
           <input id="ed-size" type="range" min="1" max="64" value="1" oninput="edSetSize(this.value)">
         </label>
-        <label data-tool-opt="pressure" title="Pressão / Opacidade do pincel (5% a 100%)">Pressão: <strong id="ed-brush-op-lbl">100</strong>%
+        <label data-tool-opt="pressure" title="Opacidade fixa do pincel (5% a 100%). Com mesa digitalizadora, a pressão da caneta multiplica este valor conforme os controles abaixo">Opacidade: <strong id="ed-brush-op-lbl">100</strong>%
           <input id="ed-brush-op" type="range" min="5" max="100" value="100" oninput="document.getElementById('ed-brush-op-lbl').textContent=this.value">
         </label>
+        <div data-tool-opt="pressure" class="bt-pen-controls" style="display:flex;flex-direction:column;gap:3px"></div>
         <label data-tool-opt="brush_shape" title="Formato da ponta do pincel/lápis/borracha">Formato:
           <select id="ed-shape" onchange="edSetShape(this.value)" style="width:100%;margin-top:2px">
             <option value="square" selected>■ Quadrado (pixel)</option>
@@ -700,6 +704,18 @@
             <option value="all">Todas as camadas visíveis</option>
           </select>
         </label>
+        <div data-tool-opt="art" style="display:none;flex-direction:column;gap:3px">
+          <span id="ed-art-name" title="Pincel de arte atual (biblioteca de pontas, selo Arte)">🎨 nenhum pincel de arte</span>
+          <label title="Largura do pincel de arte em pixels">Largura arte: <strong id="ed-art-width-lbl">64</strong>px
+            <input id="ed-art-width" type="range" min="4" max="400" step="2" value="64" oninput="edSetArtWidth(this.value)">
+          </label>
+          <button class="mini-btn key-save" onclick="edOpenBrushLibrary()" title="Biblioteca de pontas e pincéis de arte (selo Arte)">📚 Biblioteca</button>
+          <button class="mini-btn" onclick="edCreateArtBrush('selection')" title="Criar pincel de arte do recorte selecionado (seleção retangular ou laço)">✂ Criar da seleção</button>
+          <button class="mini-btn" onclick="edCreateArtBrush('layer')" title="Criar pincel de arte da camada atual (borda transparente é aparada)">✂ Criar da camada</button>
+          <label class="mini-btn" style="cursor:pointer;text-align:center" title="Criar pincel de arte de uma imagem importada">🖼 Criar de imagem…
+            <input type="file" accept="image/png,image/*" style="display:none" onchange="edImportArtBrush(this)">
+          </label>
+        </div>
         <label data-tool-opt="spray" class="ed-chk" style="display:none" title="Quando marcado, usa cores aleatórias estilo arco-íris; desmarcado usa a cor da paleta"><input id="ed-spray-rand" type="checkbox"> Pintura cores aleatórias</label>
         <label data-tool-opt="spray" style="display:none" title="Ângulo de inclinação do jato do spray (0°–360°)">Ângulo: <strong id="ed-spray-ang-lbl">0</strong>°
           <input id="ed-spray-ang" type="range" min="0" max="360" step="5" value="0" oninput="document.getElementById('ed-spray-ang-lbl').textContent=this.value">
@@ -1450,6 +1466,7 @@
       <button class="ed-tool vid-tool" data-vtool="eraser" onclick="vidSetTool('eraser')" title="Borracha">🧽</button>
       <button class="ed-tool vid-tool" data-vtool="text" onclick="vidSetTool('text')" title="Texto: clique no palco para criar uma camada de texto editável; clique/duplo clique no texto para editar">🔤</button>
       <button class="ed-tool vid-tool" data-vtool="clone" onclick="vidSetTool('clone')" title="Carimbo de clonagem: Alt+clique (ou 🎯 Origem) marca de onde copiar no quadro; depois pinte para copiar">🧬</button>
+      <button class="ed-tool vid-tool" data-vtool="artbrush" onclick="vidSetTool('artbrush')" title="Pincel de arte: um recorte estica ao longo do caminho desenhado no keyframe, com guias que preservam base e ponta. Arraste livre; Shift = linha reta; Esc cancela">🎨</button>
       <button class="ed-tool vid-tool" data-vtool="fill" onclick="vidSetTool('fill')" title="Balde de tinta">🪣</button>
       <button class="ed-tool vid-tool" data-vtool="wand" onclick="vidSetTool('wand')" title="Varinha: clique para remover cor/fundo do keyframe">🪄</button>
       <button class="ed-tool vid-tool" data-vtool="select" onclick="vidSetTool('select')" title="Seleção retangular no palco (Delete apaga; Ctrl+C/X copia/corta; Inverter Seleção disponível)">⬚</button>
@@ -1466,9 +1483,10 @@
         <label data-tool-opt="size">Tam: <strong id="vid-size-lbl">4</strong>px
           <input id="vid-bsize" type="range" min="1" max="40" value="4" oninput="document.getElementById('vid-size-lbl').textContent=this.value">
         </label>
-        <label data-tool-opt="pressure" title="Pressão / Opacidade do pincel (5% a 100%)">Pressão: <strong id="vid-brush-op-lbl">100</strong>%
+        <label data-tool-opt="pressure" title="Opacidade fixa do pincel (5% a 100%). Com mesa digitalizadora, a pressão da caneta multiplica este valor conforme os controles abaixo">Opacidade: <strong id="vid-brush-op-lbl">100</strong>%
           <input id="vid-brush-op" type="range" min="5" max="100" value="100" oninput="document.getElementById('vid-brush-op-lbl').textContent=this.value">
         </label>
+        <div data-tool-opt="pressure" class="bt-pen-controls" style="display:flex;flex-direction:column;gap:3px"></div>
         <label data-tool-opt="brush_shape" title="Ponta do lápis/pincel/borracha/carimbo">Ponta:
           <select id="vid-shape" style="width:100%;margin-top:2px">
             <option value="default" selected>Padrão da ferramenta</option>
@@ -1478,6 +1496,18 @@
         <button data-tool-opt="brush_shape" class="mini-btn key-save" onclick="vidOpenBrushLibrary()" title="Biblioteca de pontas com prévia (a mesma do Editor de Imagens e da Pintura 3D)">📚 Pontas</button>
         <button data-tool-opt="clone" class="mini-btn" style="display:none" onclick="vidCloneSetSourceMode()" title="Marca a origem do carimbo com o próximo clique (no computador também dá Alt+clique)">🎯 Origem</button>
         <label data-tool-opt="clone" class="ed-chk" style="display:none" title="Alinhado: a distância entre origem e pincel se mantém entre um traço e outro"><input id="vid-clone-aligned" type="checkbox" checked> Alinhado</label>
+        <div data-tool-opt="art" style="display:none;flex-direction:column;gap:3px">
+          <span id="vid-art-name" title="Pincel de arte atual (biblioteca de pontas, selo Arte)">🎨 nenhum pincel de arte</span>
+          <label title="Largura do pincel de arte em pixels">Largura arte: <strong id="vid-art-width-lbl">64</strong>px
+            <input id="vid-art-width" type="range" min="4" max="400" step="2" value="64" oninput="vidSetArtWidth(this.value)">
+          </label>
+          <button class="mini-btn key-save" onclick="vidOpenBrushLibrary()" title="Biblioteca de pontas e pincéis de arte (selo Arte)">📚 Biblioteca</button>
+          <button class="mini-btn" onclick="vidCreateArtBrush('selection')" title="Criar pincel de arte do recorte selecionado no keyframe">✂ Criar da seleção</button>
+          <button class="mini-btn" onclick="vidCreateArtBrush('layer')" title="Criar pincel de arte do keyframe atual (borda transparente é aparada)">✂ Criar do keyframe</button>
+          <label class="mini-btn" style="cursor:pointer;text-align:center" title="Criar pincel de arte de uma imagem importada">🖼 Criar de imagem…
+            <input type="file" accept="image/png,image/*" style="display:none" onchange="vidImportArtBrush(this)">
+          </label>
+        </div>
         <label data-tool-opt="spray" class="ed-chk" style="display:none" title="Quando marcado, usa cores aleatórias estilo arco-íris; desmarcado usa a cor da paleta"><input id="vid-spray-rand" type="checkbox"> Pintura cores aleatórias</label>
         <label data-tool-opt="spray" style="display:none" title="Ângulo de inclinação do jato do spray (0°–360°)">Ângulo: <strong id="vid-spray-ang-lbl">0</strong>°
           <input id="vid-spray-ang" type="range" min="0" max="360" step="5" value="0" oninput="document.getElementById('vid-spray-ang-lbl').textContent=this.value">
@@ -2060,6 +2090,7 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
           <label style="font-size:var(--fs-sm)">Opac.: <strong id="m3d-pop-lbl">100</strong>%
             <input id="m3d-paint-op" type="range" min="10" max="100" step="5" value="100" oninput="document.getElementById('m3d-pop-lbl').textContent=this.value">
           </label>
+          <div class="bt-pen-controls" style="display:flex;flex-direction:column;gap:3px;font-size:var(--fs-sm)"></div>
           <select id="m3d-paint-tip" style="font-size:var(--fs-sm)" title="Formato da ponta (Textura UV)">
             <option value="round">Ponta: Redonda</option>
             <option value="square">Ponta: Quadrada</option>
@@ -2281,7 +2312,8 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
         <h3 style="margin:0 0 10px 0;font-size:var(--fs-xl);color:var(--accent)">🗂 Datalog de Alterações (Majors &amp; Minors)</h3>
         <div style="display:flex;flex-direction:column;gap:8px;font-size:var(--fs-lg);line-height:1.5">
           <div>
-            <strong>v1.13.1 (Atual)</strong> — <b>Layout mobile/intermediário:</b> moldura externa numa linha no celular (logo encurta, Compacto e ☰ Menu inteiros, Guia/cafézinho dentro do menu, abas roláveis sem "…"), Gerador/Modelo/Referências quebrando sem cortar, controles da Galeria em grade enxuta (2–3 colunas), sidebar de pastas legível/gaveta no mobile e topo/prompt respeitando barra de status e navegação do Android (safe-area + insets nativos). <b>Universos e obras editáveis/reordenáveis:</b> menu de contexto acessível (botão direito/Shift+F10) em universo e obra na tela Universos &amp; Coerência e nos cartões de projeto — editar/propriedades, inserir antes/depois, nova obra filha, subir/descer uma ou duas, início/fim, duplicar estrutura sem fatos, excluir com confirmação — com botões ↑/↓, Alt+setas e arrastar; ordem persistida (universo ganha ordem própria, obra renumera sem colisão, pai move com as filhas) refletida em árvore, Galeria e seletores, sem recriar nada. <b>Ribbon nunca sobre modal:</b> com Auto-ocultar ligado, a ribbon não aparece mais em primeiro plano sobre Universos &amp; Coerência nem qualquer modal — modal aberto fica acima e bloqueia revelar a ribbon por hover/foco/toque até fechar.<br>
+            <strong>v1.13.2 (Atual)</strong> — <b>Pincel de arte (Art Brush):</b> um recorte (seleção, camada/keyframe ou imagem importada) vira pincel que estica ao longo do caminho desenhado, com guias que preservam base e ponta e só o miolo deformando (modos esticar entre guias/esticar tudo/repetir, direção base→ponta, espelhos, tingir opcional); ferramenta 🎨 nos editores de Imagens e Animação com prévia ao vivo, Shift reto, Esc cancela, simetria e pressão da caneta; biblioteca com selo Arte, editar guias, duplicar e pacote .btbrush v2 compatível com as pontas antigas (no 3D fica desativado: quebraria nas costuras do UV). <b>Visualizador da Galeria (lightbox):</b> duplo clique, Enter, botão ⛶ ou menu de contexto abre em tela cheia/fundo escuro navegando a lista filtrada atual (pasta/obra/história/busca/organizar) ou só os selecionados (caixa no cartão, Ctrl+clique, Shift+clique intervalo, Espaço) na ordem da grade, com escopo e posição N/total; anterior/próxima, setas/Home/End, swipe, Esc devolve o foco, para nas pontas; zoom por roda/pinça, pan arrastando, duplo clique/toque ajusta/100%, girar vista, fundo xadrez/preto/branco, detalhes recolhíveis (nome/caminho/obra/dimensões/prompt) e ações reaproveitadas (editor, referência, baixar, revelar, adulto/safe com blur respeitado, excluir avançando sem quebrar a lista); prévia grande dos formatos suportados (.btpic composto, PSD/PSB/XCF/LIP/ORA/KRA/SVG/AVIF/TGA), vizinhos pré-carregados e erro por item sem fechar. <b>Pressão da caneta:</b> mesa digitalizadora (ex. XP-Pen) agora modula tamanho e/ou opacidade do pincel nos editores de Imagens, Animação e Pintura 3D, com curva ajustável (sensibilidade, mínimo/máximo), toggles independentes persistidos e diagnóstico ao vivo do ponteiro (tipo/pressão/inclinação) nas opções do pincel; mouse e toque seguem como antes e o slider "Pressão" virou Opacidade fixa. <b>Multi-touch configurável:</b> janela Toque &amp; Gestos nas opções do pincel (Imagens, Animação e Pintura 3D) — 1 dedo desenha ou move a tela, 2 dedos pinça=zoom/arrastar=mover/girar=girar a vista (cada um ligável), toque rápido 2 dedos desfaz e 3 refaz, toque longo conta-gotas/menu, rejeição de palma com caneta ativa e botões flutuantes configuráveis na borda do palco (lado, quais botões, mostrar só após o 1º toque); 2º dedo desfaz o traço em curso sem deixar marca. <b>Plano do editor profissional:</b> roadmap faseado em <code>docs/PLANO_EDITOR_PROFISSIONAL.md</code> (máscara/clipping, ajuste não destrutivo, estabilizador, vetor, perspectiva, quadrinhos, histórico, ações/lote, vinculado, filtros, liquify, estilos e mesclagem avançada), com custo estimado de tamanho/memória e seção de roadmap no README, sem data prometida.<br>
+            <strong>v1.13.1</strong> — <b>Layout mobile/intermediário:</b> moldura externa numa linha no celular (logo encurta, Compacto e ☰ Menu inteiros, Guia/cafézinho dentro do menu, abas roláveis sem "…"), Gerador/Modelo/Referências quebrando sem cortar, controles da Galeria em grade enxuta (2–3 colunas), sidebar de pastas legível/gaveta no mobile e topo/prompt respeitando barra de status e navegação do Android (safe-area + insets nativos). <b>Universos e obras editáveis/reordenáveis:</b> menu de contexto acessível (botão direito/Shift+F10) em universo e obra na tela Universos &amp; Coerência e nos cartões de projeto — editar/propriedades, inserir antes/depois, nova obra filha, subir/descer uma ou duas, início/fim, duplicar estrutura sem fatos, excluir com confirmação — com botões ↑/↓, Alt+setas e arrastar; ordem persistida (universo ganha ordem própria, obra renumera sem colisão, pai move com as filhas) refletida em árvore, Galeria e seletores, sem recriar nada. <b>Ribbon nunca sobre modal:</b> com Auto-ocultar ligado, a ribbon não aparece mais em primeiro plano sobre Universos &amp; Coerência nem qualquer modal — modal aberto fica acima e bloqueia revelar a ribbon por hover/foco/toque até fechar.<br>
             <strong>v1.13.0</strong> — <b>Atualização consolidada:</b> acessibilidade por teclado/foco; arquivos do servidor para admin via rede com menu de contexto completo na árvore; obras hierárquicas; Galeria com imagens dos projetos, árvore lateral colapsável, miniaturas ajustáveis e ações em menu de contexto; prévia ao passar o mouse; PSD/PSB/XCF/LIP/ORA/KRA e formatos vizinhos; acentos em textos antigos preservados; cancelar carregamentos; árvore preservando colapso e scroll; modo compacto da moldura do app em uma linha com botões externos no menu ☰; PSD/PSB abre em camadas editáveis (editor, árvore e Galeria, com .btpic anexo) e texto PSD simples entra editável (raster original preservado até editar; complexo fica raster com texto guardado p/ recuperar); busca com curinga (*.psd) e organizar por tipo/extensão na árvore e na Galeria; marcação manual de conteúdo adulto com opt-in para borrar prévias da Galeria/árvore (sem detector, revelar temporário sem desmarcar); menu de contexto nas camadas dos editores de imagem e vídeo (propriedades, ordem ±1/±2/frente/trás, duplicar, texto) e miniatura da página com o mesmo raster do preview; correções de usabilidade e desempenho.<br>
             <strong>v1.12.29</strong> — <b>Árvore estável:</b> colapso de obra/pasta e scroll preservados ao selecionar/abrir e no rerender.<br>
             <strong>v1.12.28</strong> — <b>Cancelar carregamento:</b> barras de progresso e loader de abrir arquivo do projeto têm botão Cancelar (AbortController), pra não ficar preso esperando.<br>

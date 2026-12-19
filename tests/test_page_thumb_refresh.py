@@ -17,7 +17,7 @@ class T(unittest.TestCase):
         self.assertIn("state._thumbDirty = true",seg)
         self.assertIn("renderPagesStrip()",seg)
     def test_version(self):
-        self.assertEqual(load("VERSION").strip(),"1.13.1")
-        self.assertIn("v1.13.1 (Atual)",load("studio_ui.html"))
+        self.assertEqual(load("VERSION").strip(),"1.13.2")
+        self.assertIn("v1.13.2 (Atual)",load("studio_ui.html"))
         self.assertIn("## v1.12.29",load("CHANGELOG.md"))
 if __name__=="__main__": unittest.main()
