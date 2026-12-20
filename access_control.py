@@ -31,6 +31,11 @@ import threading
 import provider_router as router
 
 PERMISSIONS = ("chat", "imagens", "admin")
+# Escopos de máquina pareada (fase 0 entre máquinas): token próprio por
+# máquina, revogável e com prazo — nunca é admin, nunca é o token do usuário.
+MACHINE_SCOPES = ("deglutidor",)
+PAIR_CODE_TTL = 10 * 60          # código de pareamento: uso único, 10 min
+MACHINE_TOKEN_TTL = 90 * 24 * 3600
 DEFAULT_PORT = 9090
 RESERVED_PORTS = {8080}  # Tomcat e afins
 PBKDF2_ITER = 200_000
@@ -40,6 +45,7 @@ MAX_FAILS, FAIL_WINDOW = 5, 300  # 5 senhas erradas em 5 min bloqueiam o IP por 
 _lock = threading.RLock()
 _sessions = {}       # token -> {"user": nome, "exp": ts}
 _fails = {}          # ip -> [timestamps]
+_pair_codes = {}     # hash(código) -> {"name", "scopes", "owner", "exp"} (só memória)
 
 
 # ---------------------------------------------------------------- arquivos
@@ -265,6 +271,126 @@ def _prune_sessions():
 def _drop_sessions(name):
     for t in [t for t, s in _sessions.items() if s["user"] == name]:
         _sessions.pop(t, None)
+
+
+# ---------------------------------------------------------------- máquinas pareadas
+
+def _machines():
+    return _read("machines.json", {}).get("machines", {})
+
+
+def _save_machines(machines):
+    _write("machines.json", {"machines": machines})
+
+
+def _machine_public(mid, m):
+    return {"id": mid, "name": m.get("name", ""), "scopes": m.get("scopes", []),
+            "owner": m.get("owner", ""), "created": m.get("created"),
+            "expires": m.get("expires"), "last_seen": m.get("last_seen"),
+            "revoked": bool(m.get("revoked"))}
+
+
+def list_machines():
+    return [_machine_public(mid, m) for mid, m in sorted(_machines().items(),
+            key=lambda kv: kv[1].get("created") or 0)]
+
+
+def create_pairing_code(name, scopes=("deglutidor",), owner="local"):
+    """Admin gera código curto de uso único. Retorna (ok, mensagem, código)."""
+    name = (name or "").strip()[:40]
+    if not name:
+        return False, "Dê um nome à máquina (ex.: Yoga, Sauron, tablet).", None
+    scopes = [s for s in (scopes or []) if s in MACHINE_SCOPES]
+    if not scopes:
+        return False, "Escopo inválido para máquina pareada.", None
+    alphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # sem 0/O/1/I/L
+    raw = "".join(secrets.choice(alphabet) for _ in range(8))
+    code = raw[:4] + "-" + raw[4:]
+    now = time.time()
+    with _lock:
+        for h in [h for h, p in _pair_codes.items() if p["exp"] <= now]:
+            _pair_codes.pop(h, None)
+        _pair_codes[hashlib.sha256(raw.encode()).hexdigest()] = {
+            "name": name, "scopes": scopes, "owner": owner or "local",
+            "exp": now + PAIR_CODE_TTL}
+    return True, f"Código de pareamento para '{name}' (vale {PAIR_CODE_TTL // 60} min, uso único).", code
+
+
+def redeem_pairing_code(code, ip):
+    """Troca o código por token próprio da máquina. Retorna (token, máquina, mensagem)."""
+    raw = "".join(c for c in (code or "").upper() if c.isalnum())
+    with _lock:
+        if _blocked(ip):
+            log_event("pareamento_bloqueado", ip)
+            return None, None, "Muitas tentativas erradas. Espere alguns minutos."
+        h = hashlib.sha256(raw.encode()).hexdigest() if raw else ""
+        pair = _pair_codes.pop(h, None) if h else None  # uso único: some mesmo se expirado
+        if not pair or pair["exp"] <= time.time():
+            _fails.setdefault(ip, []).append(time.time())
+            log_event("pareamento_falhou", ip)
+            return None, None, "Código de pareamento inválido ou expirado."
+        _fails.pop(ip, None)
+        token = "btm_" + secrets.token_urlsafe(32)
+        mid = secrets.token_hex(8)
+        now = time.time()
+        machines = _machines()
+        machines[mid] = {"name": pair["name"], "scopes": pair["scopes"],
+                         "owner": pair["owner"], "created": now,
+                         "expires": now + MACHINE_TOKEN_TTL, "last_seen": now,
+                         "revoked": False,
+                         "token_hash": hashlib.sha256(token.encode()).hexdigest()}
+        _save_machines(machines)
+        log_event("maquina_pareada", ip, pair["name"], ",".join(pair["scopes"]))
+        return token, _machine_public(mid, machines[mid]), "Máquina pareada."
+
+
+def machine_from_request(auth_header, ip=""):
+    """Máquina pareada pelo Bearer btm_... (None se inválida/expirada/revogada)."""
+    if not auth_header or not auth_header.startswith("Bearer btm_"):
+        return None
+    h = hashlib.sha256(auth_header[7:].strip().encode()).hexdigest()
+    now = time.time()
+    with _lock:
+        machines = _machines()
+        for mid, m in machines.items():
+            if m.get("token_hash") and secrets.compare_digest(m["token_hash"], h):
+                if m.get("revoked") or (m.get("expires") or 0) <= now:
+                    return None
+                if now - (m.get("last_seen") or 0) > 60:
+                    m["last_seen"] = now
+                    _save_machines(machines)
+                return _machine_public(mid, m)
+    return None
+
+
+def machine_can(machine, scope):
+    return bool(machine) and scope in (machine.get("scopes") or []) and not machine.get("revoked")
+
+
+def revoke_machine(mid, ip=""):
+    with _lock:
+        machines = _machines()
+        m = machines.get(mid)
+        if not m:
+            return False, "Máquina não encontrada."
+        m["revoked"] = True
+        _save_machines(machines)
+        log_event("maquina_revogada", ip, m.get("name", ""))
+    return True, f"Máquina '{m.get('name', '')}' revogada: o token dela parou de funcionar."
+
+
+def renew_machine(mid, days=90, ip=""):
+    with _lock:
+        machines = _machines()
+        m = machines.get(mid)
+        if not m:
+            return False, "Máquina não encontrada."
+        if m.get("revoked"):
+            return False, "Máquina revogada não renova: pareie de novo."
+        m["expires"] = time.time() + max(1, int(days)) * 24 * 3600
+        _save_machines(machines)
+        log_event("maquina_renovada", ip, m.get("name", ""))
+    return True, f"Token de '{m.get('name', '')}' renovado por {int(days)} dias."
 
 
 # ---------------------------------------------------------------- login / sessão

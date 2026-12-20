@@ -294,7 +294,7 @@ class TestTouchWiring(unittest.TestCase):
         self.assertIn("44px", self.css)
 
     def test_version_pins(self):
-        self.assertEqual(load("VERSION").strip(), "1.13.4")
+        self.assertEqual(load("VERSION").strip(), "1.13.13")
         self.assertIn("Multi-touch configurável", self.html)
         self.assertIn("Multi-touch configurável", load("CHANGELOG.md"))
 

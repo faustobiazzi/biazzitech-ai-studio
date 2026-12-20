@@ -13189,94 +13189,113 @@
     const mk = (txt, title, fn, on) => {
       const b = document.createElement('button');
       b.className = 'mini-btn' + (on ? ' ed-act-on' : '');
-      b.textContent = txt;
-      b.title = title;
+      b.textContent = txt; b.title = title;
       b.onclick = e => { e.stopPropagation(); fn(); };
-      bar.appendChild(b);
+      bar.appendChild(b); return b;
+    };
+    // Funções novas agrupadas sob demanda (pedido do Fausto: painel
+    // estava absurdamente apertado). Visível só o frequente: editar o
+    // tipo atual, máscara, subir/descer/excluir. Atalhos, Ctrl+K e menu
+    // de contexto continuam os mesmos.
+    const criar = [], efeitos = [];
+    const add = (arr, txt, title, fn, on, disabled) => arr.push({ txt, title, fn, on, disabled });
+    const mkMenu = (txt, title, items) => {
+      const b = mk(txt, title, () => {
+        document.getElementById('ed-layer-group-menu')?.remove();
+        const menu = document.createElement('div');
+        menu.id = 'ed-layer-group-menu'; menu.className = 'doc-ctx';
+        menu.setAttribute('role', 'menu'); menu.setAttribute('aria-label', title);
+        items.forEach(it => {
+          if (it.head) { const h = document.createElement('div'); h.className = 'ed-layer-menu-head'; h.textContent = it.head; menu.appendChild(h); return; }
+          const item = document.createElement('button');
+          item.type = 'button'; item.className = 'doc-ctx-item' + (it.on ? ' ed-act-on' : '');
+          item.setAttribute('role', 'menuitem'); item.disabled = !!it.disabled;
+          item.textContent = it.txt; item.title = it.title;
+          item.onclick = () => { menu.remove(); it.fn(); };
+          menu.appendChild(item);
+        });
+        document.body.appendChild(menu);
+        const r = b.getBoundingClientRect();
+        menu.style.left = Math.max(8, Math.min(r.left, window.innerWidth - menu.offsetWidth - 8)) + 'px';
+        menu.style.top = Math.max(8, Math.min(r.bottom + 4, window.innerHeight - menu.offsetHeight - 8)) + 'px';
+        menu.querySelector('[role="menuitem"]:not([disabled])')?.focus();
+        setTimeout(() => document.addEventListener('pointerdown', function close(ev) {
+          if (!menu.contains(ev.target)) { menu.remove(); document.removeEventListener('pointerdown', close, true); }
+        }, true), 0);
+        menu.addEventListener('keydown', ev => {
+          const btns = [...menu.querySelectorAll('[role="menuitem"]:not([disabled])')];
+          const cur = btns.indexOf(document.activeElement);
+          if (ev.key === 'Escape') { menu.remove(); b.focus(); }
+          else if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+            ev.preventDefault();
+            btns[(cur + (ev.key === 'ArrowDown' ? 1 : -1) + btns.length) % btns.length]?.focus();
+          }
+        });
+      });
+      b.setAttribute('aria-haspopup', 'menu');
       return b;
     };
-    if (isAdjustmentLayer(l)) {
-      mk('◐ Ajuste', 'Editar os parâmetros deste ajuste (não destrutivo)', () => window.edEditAdjustment(i));
-    }
-    mk('◐+ Ajuste', 'Nova camada de ajuste acima desta (curvas, níveis, matiz/saturação, balanço de cor, preto e branco, mapa de gradiente, inverter, posterizar)', () => window.edOpenAdjustmentPicker(i));
-    if (isSmartFilterLayer(l)) {
-      mk('🪄 Filtro', 'Reeditar os parâmetros deste filtro inteligente (não destrutivo)', () => window.edEditSmartFilter(i));
-    }
-    mk('🪄+ Filtro', 'Galeria de filtros e efeitos: aplicar na camada/seleção ou como filtro inteligente reeditável acima desta (gaussiano, movimento, radial, nitidez, ruído, pixelizar, lens flare, aquarela, óleo, posterizar, meio-tom)', () => window.edOpenFilterGallery(i));
-    mk('◑ Mesclagem', 'Mesclagem avançada: modo completo, preenchimento (fill) separado da opacidade, blend-if por luminância e grupo pass-through/isolado — prévia ao vivo, um Ctrl+Z',
-      () => window.edOpenBlendOptions(i),
-      layerNeedsPixelComposite(l) || layerFillOpacity(l) < 1 ||
-        (l.isGroup && groupIsIsolated(l)));
-    if (layerCanStyle(l)) {
-      mk('fx Estilo', 'Estilo da camada editável: contorno, sombra projetada, brilho interno/externo, relevo e sobreposição de cor/gradiente/padrão — prévia ao vivo, liga/desliga por efeito, um Ctrl+Z por edição',
-        () => window.edOpenLayerStyle(i),
-        layerStyleActive(l.layerStyle));
-    }
-    if (filterApplyTarget(l)) {
-      mk('🫠 Liquify', 'Liquify e deformação: empurrar/inchar/murchar/girar com pincel, congelar área e malha de pontos, com prévia ao vivo — aplicar em resolução cheia, um Ctrl+Z', () => window.edOpenLiquify(i));
-    }
-    if (isVectorLayer(l)) {
-      mk('✒ Pontos', 'Editar os pontos dos traços vetoriais (mover nó, largura, apagar trecho/traço)', () => window.edEditVectorPoints(i), state.tool === 'vector');
-    }
-    mk('✒+ Vetor', 'Nova camada vetorial acima desta: traços editáveis depois (mover ponto, largura por ponto, apagar trecho), com pressão e estabilizador', () => window.edAddVectorLayer(i));
-    if (isBalloonLayer(l)) mk('💬 Balão', 'Editar balão (texto, forma, rabinho) e arrastar no palco', () => window.edEditBalloon(i), state.tool === 'balloon');
-    if (isToneLayer(l)) mk('▒ Retícula', 'Editar retícula (padrão, ângulo, densidade)', () => window.edEditTone(i));
-    if (l.panelPoly || panelOwnerLayer(l)) mk('▭ Quadro', 'Editar os vértices do quadro, cortar em diagonal, moldura', () => window.edEditPanel(i), state.tool === 'panel');
-    mk('▭+ Quadro', 'Novo quadro de quadrinhos (pasta com máscara poligonal editável, corte diagonal)', () => window.edAddPanel(i));
-    mk('💬+ Balão', 'Novo balão de fala editável (forma, rabinho arrastável, texto medido que nunca corta calado)', () => window.edAddBalloon(i));
-    mk('▒+ Retícula', 'Nova retícula/screentone (procedural ou imagem sua da biblioteca de padrões)', () => window.edAddTone(i));
-    if (isLinkedLayer(l)) mk('🧩 Vinculada', 'Objeto inteligente vinculado a ' + linkSourceLabel(l.linkSource) + ' — painel para atualizar, editar a fonte, trocar fonte, posição ou desvincular', () => window.edEditLinked(i), state.tool === 'linked');
-    mk('🧩+ Vinculada', 'Nova camada vinculada (objeto inteligente): aponta para Galeria, arquivo de projeto/obra ou outra página deste documento e reflete quando a fonte muda; máscara e recorte valem', () => window.edAddLinked(i));
-    if (l.textData) {
-      mk('✏ Texto', 'Editar o texto desta camada (continua editável)', () => window.edEditTextLayer());
-      mk('🖼 Em imagem', 'Converter texto em imagem (o texto deixa de ser editável; Ctrl+Z desfaz)', () => window.edRasterizeTextLayer());
-    } else if (l.psdText && l.psdText.suggestedTextData) {
-      mk('🅣 Recuperar texto', 'Converter o texto PSD guardado em camada editável (a aparência pode mudar; Ctrl+Z desfaz)', () => window.edRecoverPsdText());
-    }
-    if (l.kind === 'bleed-marks') {
-      mk('📌', 'Marcações de impressão (régua, corte, caixa de desenho e numeração) — clique para ligar/desligar', () => {
-        const m = curPageMeta();
-        if (!m) return;
-        m.marks.enabled = !m.marks.enabled;
-        if (!m.marks.enabled && !(m.bleed && m.bleed.enabled)) { syncMarksLayer(); }
-        else { const ml = getMarksLayer(); if (ml) ml.visible = m.marks.enabled; }
-        syncPaperControls();
-        renderLayersList();
-        renderAll();
-        if (window.setStatus) setStatus(m.marks.enabled ? '📐 Marcações ligadas (régua, corte, caixa de desenho e numeração).' : '📐 Marcações desligadas.');
-      }, !!(curPageMeta() && curPageMeta().marks && curPageMeta().marks.enabled));
-      return;
-    }
-    mk('📌', l.isRef ? 'Camada de Referência/Guia (NUNCA é exportada) — clique para tornar exportável' : 'Marcar como Referência/Guia (visível só no editor, nunca exportada)', () => {
-      pushUndo();
-      l.isRef = !l.isRef;
-      renderLayersList();
-      renderAll();
-      if (window.setStatus) setStatus(l.isRef ? `📌 "${l.name}" marcada como Referência (não será exportada).` : `"${l.name}" voltou a ser camada normal (exportável).`);
-    }, l.isRef);
-    mk('+Sub', 'Adicionar subcamada aninhada', () => window.edAddSubLayer(i));
-    if (!l.isGroup) {
-      mk('🔗', l.linked ? 'Camada vinculada (compartilha crop de quadrinho e mescla junta) — clique para desvincular' : 'Vincular camada (🔗)', () => { l.linked = !l.linked; renderLayersList(); renderAll(); }, l.linked);
-      mk(l.groupId ? '↖' : '↳', l.groupId ? 'Desaninhar da pasta' : 'Aninhar na pasta acima', () => window.edToggleNest(i));
-    }
+    // Editar o tipo atual continua a um clique.
+    if (isAdjustmentLayer(l)) mk('◐ Ajuste', 'Editar os parâmetros deste ajuste (não destrutivo)', () => window.edEditAdjustment(i));
+    else if (isSmartFilterLayer(l)) mk('🪄 Filtro', 'Reeditar os parâmetros deste filtro inteligente (não destrutivo)', () => window.edEditSmartFilter(i));
+    else if (isVectorLayer(l)) mk('✒ Pontos', 'Editar os pontos dos traços vetoriais', () => window.edEditVectorPoints(i), state.tool === 'vector');
+    else if (isBalloonLayer(l)) mk('💬 Balão', 'Editar balão (texto, forma, rabinho)', () => window.edEditBalloon(i), state.tool === 'balloon');
+    else if (isToneLayer(l)) mk('▒ Retícula', 'Editar retícula (padrão, ângulo, densidade)', () => window.edEditTone(i));
+    else if (isLinkedLayer(l)) mk('🧩 Vinculada', 'Objeto inteligente vinculado a ' + linkSourceLabel(l.linkSource), () => window.edEditLinked(i), state.tool === 'linked');
+    else if (l.panelPoly || panelOwnerLayer(l)) mk('▭ Quadro', 'Editar os vértices do quadro', () => window.edEditPanel(i), state.tool === 'panel');
+    else if (l.textData) mk('✏ Texto', 'Editar o texto desta camada (continua editável)', () => window.edEditTextLayer());
+    else if (l.psdText && l.psdText.suggestedTextData) mk('🅣 Recuperar texto', 'Converter o texto PSD guardado em camada editável', () => window.edRecoverPsdText());
+
+    add(criar, '◐+ Ajuste', 'Nova camada de ajuste acima desta (curvas, níveis, matiz/saturação, balanço de cor, preto e branco, mapa de gradiente, inverter, posterizar)', () => window.edOpenAdjustmentPicker(i));
+    add(criar, '🪄+ Filtro', 'Galeria de filtros e efeitos / filtro inteligente reeditável', () => window.edOpenFilterGallery(i));
+    add(criar, '✒+ Vetor', 'Nova camada vetorial acima desta', () => window.edAddVectorLayer(i));
+    criar.push({ head: 'Quadrinhos' });
+    add(criar, '▭+ Quadro', 'Novo quadro de quadrinhos', () => window.edAddPanel(i));
+    add(criar, '💬+ Balão', 'Novo balão de fala editável', () => window.edAddBalloon(i));
+    add(criar, '▒+ Retícula', 'Nova retícula/screentone (procedural ou imagem sua)', () => window.edAddTone(i));
+    add(criar, '🧩+ Vinculada', 'Nova camada vinculada (objeto inteligente)', () => window.edAddLinked(i));
+    add(criar, '+ Subcamada', 'Adicionar subcamada aninhada', () => window.edAddSubLayer(i));
+
+    add(efeitos, '◑ Mesclagem', 'Mesclagem avançada: modo, fill, blend-if e grupo pass-through/isolado', () => window.edOpenBlendOptions(i),
+      layerNeedsPixelComposite(l) || layerFillOpacity(l) < 1 || (l.isGroup && groupIsIsolated(l)));
+    if (layerCanStyle(l)) add(efeitos, 'fx Estilo', 'Estilo da camada editável (contorno, sombra, brilho, relevo, sobreposição)', () => window.edOpenLayerStyle(i), layerStyleActive(l.layerStyle));
+    if (filterApplyTarget(l)) add(efeitos, '🫠 Liquify', 'Liquify e deformação com prévia ao vivo', () => window.edOpenLiquify(i));
+    if (l.textData) add(efeitos, '🖼 Texto em imagem', 'Converter texto em imagem (Ctrl+Z desfaz)', () => window.edRasterizeTextLayer());
     if (layerCanMask(l)) {
-      if (!l.mask) {
-        mk('🎭 Máscara', 'Adicionar máscara de camada (branca: revela tudo; pinte de preto para ocultar sem apagar). Outras opções no menu de contexto da camada.', () => window.edAddLayerMask('white', i));
-      } else {
-        mk(editingMask(l) ? '🖼 Camada' : '🎭 Máscara',
-          editingMask(l) ? 'Editando a MÁSCARA — clique para voltar a pintar a camada' : 'Clique para pintar a MÁSCARA (branco revela, preto/borracha oculta)',
-          () => window.edEditMask(i, !editingMask(l)), editingMask(l));
-      }
       const below = state.layers[i - 1];
       const canClip = !!below && !below.isGroup && !below.isGuide3D && below.kind !== 'bleed-marks' && !isAdjustmentLayer(below) && !isSmartFilterLayer(below);
-      mk('↳ Recorte', l.clipToBelow ? 'Recortada pela camada de baixo (clipping) — clique para soltar (Ctrl+Alt+G)' : 'Recortar pela camada de baixo (clipping mask, Ctrl+Alt+G): só aparece onde a de baixo é opaca',
-        () => window.edToggleClipToBelow(i), !!l.clipToBelow).disabled = !l.clipToBelow && !canClip;
+      add(efeitos, '↳ Recorte', l.clipToBelow ? 'Recortada pela camada de baixo — clique para soltar (Ctrl+Alt+G)' : 'Recortar pela camada de baixo (clipping mask, Ctrl+Alt+G)',
+        () => window.edToggleClipToBelow(i), !!l.clipToBelow, !l.clipToBelow && !canClip);
     }
-    mk('↑', 'Subir camada (ou arraste a camada na lista)', () => moveLayer(i, 1));
-    mk('↓', 'Descer camada (ou arraste a camada na lista)', () => moveLayer(i, -1));
+    if (l.kind !== 'bleed-marks') {
+      add(efeitos, l.isRef ? '📌 Referência (ligada)' : '📌 Referência/Guia', 'Camada visível só no editor, nunca exportada', () => {
+        pushUndo(); l.isRef = !l.isRef; renderLayersList(); renderAll();
+      }, l.isRef);
+      if (!l.isGroup) {
+        add(efeitos, l.linked ? '🔗 Desvincular' : '🔗 Vincular', 'Vincular camada (compartilha crop e mescla junta)', () => { l.linked = !l.linked; renderLayersList(); renderAll(); }, l.linked);
+        add(efeitos, l.groupId ? '↖ Desaninhar da pasta' : '↳ Aninhar na pasta acima', 'Mover para dentro/fora da pasta', () => window.edToggleNest(i));
+      }
+    }
+    mkMenu('＋ Criar ▾', 'Criar camada especial: ajuste, filtro, vetor, quadro, balão, retícula, vinculada, subcamada', criar);
+    mkMenu('fx Efeitos ▾', 'Efeitos e opções da camada: mesclagem, estilo, liquify, recorte, referência', efeitos);
+    if (l.kind === 'bleed-marks') {
+      mk('📌 Marcações', 'Marcações de impressão — clique para ligar/desligar', () => {
+        const m = curPageMeta(); if (!m) return;
+        m.marks.enabled = !m.marks.enabled;
+        if (!m.marks.enabled && !(m.bleed && m.bleed.enabled)) syncMarksLayer();
+        else { const ml = getMarksLayer(); if (ml) ml.visible = m.marks.enabled; }
+        syncPaperControls(); renderLayersList(); renderAll();
+      }, !!(curPageMeta() && curPageMeta().marks && curPageMeta().marks.enabled));
+    } else if (layerCanMask(l)) {
+      if (!l.mask) mk('🎭 Máscara', 'Adicionar máscara de camada (branca: revela tudo)', () => window.edAddLayerMask('white', i));
+      else mk(editingMask(l) ? '🖼 Camada' : '🎭 Máscara',
+        editingMask(l) ? 'Editando a MÁSCARA — clique para voltar à camada' : 'Clique para pintar a MÁSCARA',
+        () => window.edEditMask(i, !editingMask(l)), editingMask(l));
+    }
+    mk('↑', 'Subir camada (ou arraste na lista)', () => moveLayer(i, 1));
+    mk('↓', 'Descer camada (ou arraste na lista)', () => moveLayer(i, -1));
     mk('✕', 'Excluir camada', () => deleteLayer(i)).classList.add('ed-act-del');
   }
-
 
   // ---- Menu de contexto das camadas (botão direito / Shift+F10) ----
   // Só opções aplicáveis ao tipo/estado da camada; ordem fundo->topo

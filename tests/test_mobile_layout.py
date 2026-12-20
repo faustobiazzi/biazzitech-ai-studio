@@ -104,5 +104,39 @@ class MobileLayoutTests(unittest.TestCase):
         self.assertIn("Repositório no GitHub", self.updater)
 
 
+    def test_mobile_compacto_1_13_5(self):
+        # Prints 2026-12-19: video em 3 linhas, config empilhada,
+        # titulo do Sobre quebrando "BiazziTec/h".
+        self.assertIn("Mobile compacto (v1.13.5)", self.css)
+        self.assertIn("#vid-play-bar > :nth-child(11) { order: 11; }", self.css)
+        self.assertIn("#cfg-start-bar > label { flex: 1 1 100%; flex-wrap: nowrap;", self.css)
+        self.assertIn("#cfg-pane-about h2, #cfg-pane-about h3 { overflow-wrap: normal;", self.css)
+        self.assertIn("min-height: 38px", self.css)
+
+
 if __name__ == "__main__":
     unittest.main()
+
+class TestLayoutForcadoETelaCheia(unittest.TestCase):
+    def test_controles_config(self):
+        html=load("studio_ui.html"); js=load("ui/studio.js")
+        for x in ('cfg-layout-mode','Forçar mobile','Forçar desktop','cfg-fullscreen-btn','bt-main-css'): self.assertIn(x,html)
+        for x in ('btTransformLayoutCss','bt_layout_mode','requestFullscreen','fullscreenchange','btSyncFullscreenBtn'): self.assertIn(x,js)
+
+    def test_layout_forcado_sem_blob_csp(self):
+        # Regressao 2026-12-19: blob: em <link> bloqueado pela CSP
+        # style-src 'self' -> Studio inteiro sem CSS.
+        js=load("ui/studio.js")
+        self.assertNotIn("createObjectURL", js.split("btApplyLayoutMode")[1].split("btSetLayoutMode")[0])
+        self.assertIn("bt-layout-css", js)
+        self.assertIn("link.disabled = true", js)
+
+    def test_voltar_automatico_sem_reativar_link_e_com_rollback(self):
+        # Regressao 2026-12-20: alternar entre os 3 modos e voltar ao
+        # Automatico derrubava o CSS (link.disabled=false nao reaplica).
+        # Folha unica inline + check pos-troca + rollback ao anterior.
+        js=load("ui/studio.js")
+        self.assertIn("btLayoutCssOk", js)
+        self.assertIn("mode === 'auto' ? _btCssCache", js)
+        self.assertIn("_btLayoutSeq", js)
+        self.assertIn("voltou sozinho ao anterior", js)

@@ -326,7 +326,7 @@ class TestLiquifyWiring(unittest.TestCase):
         js, html, css = self.js, self.html, self.css
         self.assertIn("window.edOpenLiquify", js)
         self.assertIn("function openLiquifyDialog(idx)", js)
-        self.assertIn("mk('🫠 Liquify'", js)          # ações da camada
+        self.assertIn("add(efeitos, '🫠 Liquify'", js)          # ações da camada
         self.assertIn("case 'liquify':", js)          # menu de contexto
         self.assertIn("canLiquify: !!filterApplyTarget(l)", js)
         # Entrada no modal Filtros & Cores existente, sem ribbon nova.

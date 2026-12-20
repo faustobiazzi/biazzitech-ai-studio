@@ -21,7 +21,7 @@ class FrameCompactTests(unittest.TestCase):
                 if 'frame-compact' in line:
                     self.assertNotIn(sel, line)
     def test_version(self):
-        self.assertEqual(load('VERSION').strip(), '1.13.4')
-        self.assertIn('v1.13.4 (Atual)', load('studio_ui.html'))
+        self.assertEqual(load('VERSION').strip(), '1.13.13')
+        self.assertIn('v1.13.13 (Atual)', load('studio_ui.html'))
 if __name__ == '__main__':
     unittest.main()

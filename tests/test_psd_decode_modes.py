@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """PSD grayscale/indexed/CMYK/16-bit/ZIP/PSB + thumb sem Pillow (v1.12.29).
 
-Regressão: 21 dos 36 PSD do Obra-Principal são Grayscale (modo 1, ex.
+Regressão: 21 dos 36 PSD do Obra Principal são Grayscale (modo 1, ex.
 paginas/editando/02.psd 1660×2283) e o decoder só aceitava RGB;
 o thumb ainda quebrava no im.seek(0) do Pillow e devolvia PSD cru.
 """
@@ -107,8 +107,8 @@ class PsdModesTests(unittest.TestCase):
 
     def test_version_pins(self):
         self.assertEqual((ROOT / "VERSION").read_text(encoding="utf-8").strip(),
-                         "1.13.4")
-        self.assertIn("v1.13.4 (Atual)",
+                         "1.13.13")
+        self.assertIn("v1.13.13 (Atual)",
                       (ROOT / "studio_ui.html").read_text(encoding="utf-8"))
         self.assertIn("## v1.12.29",
                       (ROOT / "CHANGELOG.md").read_text(encoding="utf-8"))

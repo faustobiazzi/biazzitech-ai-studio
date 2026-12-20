@@ -133,10 +133,9 @@ if (-not $tkVersao) {
 # incompleta e o build para antes de gerar um .exe quebrado.
 $hiddenImports = @(
     "studio_server", "provider_router", "model_health", "image_providers",
-    "access_control", "doc_extract", "prompt_assist", "transcribe", "characters",
+    "access_control", "deglutidor_remoto", "doc_extract", "prompt_assist", "transcribe", "characters",
     "comic_layouts", "conversations", "web_search", "godot_export",
-    "blend_importer", "sd_local", "auto_update", "file_assoc", "pillow_sprite", "sprite_export",
-    "adult_marks", "psd_decode", "xcf_decode", "thumb_preview"
+    "blend_importer", "sd_local", "auto_update", "file_assoc", "pillow_sprite", "sprite_export", "adult_marks"
 )
 $hiddenStatus = @()
 $hiddenFaltando = @()

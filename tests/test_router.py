@@ -248,3 +248,118 @@ class RouterTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class _FakeResp:
+    def __init__(self, data, ctype="application/json"):
+        import json as _j
+        self.headers = {"Content-Type": ctype}
+        self._raw = data if isinstance(data, bytes) else _j.dumps(data).encode()
+    def read(self, *a):
+        return self._raw
+    def __iter__(self):
+        return iter(self._raw.splitlines(True))
+    def close(self):
+        pass
+
+
+def _ok(text="resposta boa"):
+    return {"model": "m", "choices": [{"message": {"role": "assistant", "content": text}}]}
+
+
+PAYMENT_TEXT = ("This request needs about $0.1823 available. That is more than your balance. "
+                "[Complete a Quest](https://enter.pollinations.ai/x?ref=agent_low_balance_topup).")
+
+
+class PaymentRequestTest(unittest.TestCase):
+    def setUp(self):
+        clear_data()
+        write_env(GEMINI_API_KEY="g", GROQ_API_KEY="q")
+        router.load_env()
+        from unittest.mock import patch
+        self._patches = [patch.object(router, "_discover_models", return_value=[]),
+                         patch.object(router, "wait_key_switch", return_value=0)]
+        for p in self._patches:
+            p.start()
+
+    def tearDown(self):
+        for p in self._patches:
+            p.stop()
+
+    def _mock_urlopen(self, handler):
+        from unittest.mock import patch
+        return patch.object(router.urllib.request, "urlopen", side_effect=handler)
+
+    def test_detection(self):
+        self.assertTrue(router.is_payment_request(402, ""))
+        self.assertTrue(router._content_is_payment_request(PAYMENT_TEXT))
+        self.assertTrue(router._content_is_payment_request("Saldo insuficiente para continuar."))
+        self.assertFalse(router._content_is_payment_request("resposta boa"))
+        # texto longo falando de saldo é conteúdo, não cobrança
+        self.assertFalse(router._content_is_payment_request("saldo insuficiente " + "x" * 900))
+
+    def test_payment_200_falls_back_asks_and_goes_last(self):
+        def handler(req, timeout=None):
+            return _FakeResp(_ok(PAYMENT_TEXT)) if "generativelanguage" in req.full_url else _FakeResp(_ok())
+        events = []
+        with self._mock_urlopen(handler):
+            data, info = router.chat_completion(
+                {"model": "auto", "messages": [{"role": "user", "content": "oi"}]},
+                on_event=events.append)
+        self.assertEqual(info["provider"], "groq")  # não travou: caiu para o próximo
+        self.assertEqual(data["choices"][0]["message"]["content"], "resposta boa")
+        self.assertEqual([a["provider"] for a in info["payment_asks"]], ["gemini"])
+        self.assertIn("payment", [e["stage"] for e in events])
+        self.assertEqual(router.provider_order(with_instances=False)[-1], "gemini")  # por último
+        st = {p["id"]: p for p in router.status()["providers"]}["gemini"]
+        self.assertTrue(st["payment_pending"])
+
+    def test_http_402_falls_back_and_asks(self):
+        import io as _io
+        import urllib.error
+        def handler(req, timeout=None):
+            if "generativelanguage" in req.full_url:
+                raise urllib.error.HTTPError(req.full_url, 402, "Payment Required", {},
+                                             _io.BytesIO(b'{"error":"insufficient balance"}'))
+            return _FakeResp(_ok())
+        with self._mock_urlopen(handler):
+            data, info = router.chat_completion({"model": "auto", "messages": []})
+        self.assertEqual(info["provider"], "groq")
+        self.assertEqual([a["provider"] for a in info["payment_asks"]], ["gemini"])
+
+    def test_policy_persists_last_disabled_keep(self):
+        router._record_payment("gemini", "m", PAYMENT_TEXT)
+        self.assertEqual(router.provider_order(with_instances=False)[-1], "gemini")
+        ok, _ = router.set_payment_policy("gemini", "keep")
+        self.assertTrue(ok)
+        self.assertEqual(router.provider_order(with_instances=False)[0], "gemini")
+        self.assertFalse(router._get("gemini")["payment_pending"])
+        router.set_payment_policy("gemini", "disabled")
+        self.assertIn("pediu pagamento", router.unavailable_reason("gemini"))
+        router.set_payment_policy("gemini", "last")
+        self.assertIsNone(router.unavailable_reason("gemini"))
+        self.assertEqual(router.provider_order(with_instances=False)[-1], "gemini")
+        self.assertFalse(router.set_payment_policy("gemini", "x")[0])
+        # escolha já gravada: novo pedido não pergunta de novo
+        self.assertFalse(router._record_payment("gemini", "m", PAYMENT_TEXT))
+
+    def test_streaming_payment_discarded_and_falls_back(self):
+        def sse(text):
+            import json as _j
+            chunk = _j.dumps({"model": "m", "choices": [{"delta": {"content": text}}]})
+            return _FakeResp(f"data: {chunk}\n\ndata: [DONE]\n".encode(), "text/event-stream")
+        def handler(req, timeout=None):
+            return sse(PAYMENT_TEXT) if "generativelanguage" in req.full_url else sse("resposta boa")
+        with self._mock_urlopen(handler):
+            data, info = router.chat_completion_progress({"model": "auto", "messages": []})
+        self.assertEqual(info["provider"], "groq")
+        self.assertEqual(data["choices"][0]["message"]["content"], "resposta boa")
+        self.assertEqual([a["provider"] for a in info["payment_asks"]], ["gemini"])
+
+    def test_only_provider_payment_raises_with_ask(self):
+        with self._mock_urlopen(lambda req, timeout=None: _FakeResp(_ok(PAYMENT_TEXT))):
+            with self.assertRaises(router.RouterError) as cm:
+                router.chat_completion({"model": "auto", "messages": []}, only="gemini")
+        self.assertEqual(cm.exception.status, 402)
+        self.assertEqual([a["provider"] for a in
+                          router.payment_asks_from_attempts(cm.exception.attempts)], ["gemini"])

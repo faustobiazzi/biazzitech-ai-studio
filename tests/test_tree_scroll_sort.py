@@ -107,7 +107,7 @@ console.log(JSON.stringify({
         path = os.path.join(root, "cap1.md")
         with open(path, "w", encoding="utf-8") as f:
             f.write("# Capitulo 1\n")
-        u = lore.create_universe("Universo-Exemplo", owner="ana", as_folder=False)
+        u = lore.create_universe("Universo Exemplo", owner="ana", as_folder=False)
         lore.link_path(u["id"], root, owner="ana")
         tree = lore.list_project_tree(u["id"], owner="ana")
         files = [f for sc in tree["scopes"] for f in sc["files"]]
@@ -116,8 +116,8 @@ console.log(JSON.stringify({
         self.assertGreater(files[0]["mtime"], 0)
 
     def test_version(self):
-        self.assertEqual(load("VERSION").strip(), "1.13.4")
-        self.assertIn("v1.13.4 (Atual)", self.html)
+        self.assertEqual(load("VERSION").strip(), "1.13.13")
+        self.assertIn("v1.13.13 (Atual)", self.html)
         self.assertIn("## v1.12.14", load("CHANGELOG.md"))
         self.assertIn("## v1.12.12", load("CHANGELOG.md"))
 

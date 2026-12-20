@@ -292,7 +292,7 @@ class TestLayerStyleWiring(unittest.TestCase):
         cls.css = load("ui/studio.css")
 
     def test_entry_points_no_new_toolbar(self):
-        self.assertIn("mk('fx Estilo'", self.js)
+        self.assertIn("add(efeitos, 'fx Estilo'", self.js)
         self.assertIn("item('layer-style', 'fx'", self.js)
         self.assertIn("edOpenLayerStyle()", self.html)
         self.assertIn("ed-layer-fx", self.js)

@@ -47,20 +47,20 @@ class UniverseOrderTests(unittest.TestCase):
         self.assertEqual(len(set(orders)), 4)
 
     def test_edit_universe_keeps_works_and_events(self):
-        u = self.mk("Universo-Exemplo")
-        w = lore.upsert_work(u["id"], "Obra-Principal", order=1, owner="ana", is_admin=False)
+        u = self.mk("Universo Exemplo")
+        w = lore.upsert_work(u["id"], "Obra Principal", order=1, owner="ana", is_admin=False)
         lore.add_event(u["id"], "Fato", work_id=w["id"], owner="ana", is_admin=False)
-        lore.update_universe(u["id"], name="Universo-Exemplo Editado",
+        lore.update_universe(u["id"], name="Universo Exemplo Editado",
                              description="desc", owner="ana", is_admin=False)
         got = lore.list_universes(owner="ana", is_admin=False)[0]
-        self.assertEqual(got["name"], "Universo-Exemplo Editado")
+        self.assertEqual(got["name"], "Universo Exemplo Editado")
         self.assertEqual(got["description"], "desc")
         self.assertEqual(len(got["works"]), 1)
         self.assertEqual(len(got["events"]), 1)
 
     def test_legacy_without_order_migrates_stably(self):
         legacy = {"universes": [
-            {"id": "m", "name": "Universo-Exemplo", "owner": "ana", "linked_paths": [],
+            {"id": "m", "name": "Universo Exemplo", "owner": "ana", "linked_paths": [],
              "works": [{"id": "w%d" % i, "title": "Obra %d" % i, "order": i + 1,
                         "role": "principal", "parent_id": None,
                         "linked_paths": []} for i in range(9)],
@@ -72,12 +72,12 @@ class UniverseOrderTests(unittest.TestCase):
         with open(lore._store_path(), "w", encoding="utf-8") as f:
             json.dump(legacy, f)
         got = lore.list_universes(owner="ana", is_admin=False)
-        self.assertEqual([u["name"] for u in got], ["Universo-Exemplo", "Outro"])
+        self.assertEqual([u["name"] for u in got], ["Universo Exemplo", "Outro"])
         self.assertEqual(len(got[0]["works"]), 9)
         self.assertEqual(len(got[0]["events"]), 43)
         self.assertEqual([u["order"] for u in got], [1, 2])
         # persistido: segunda leitura não embaralha
-        self.assertEqual(names(), ["Universo-Exemplo", "Outro"])
+        self.assertEqual(names(), ["Universo Exemplo", "Outro"])
 
     def test_owner_isolation_on_reorder(self):
         a = self.mk("Da Ana")
@@ -89,13 +89,13 @@ class UniverseOrderTests(unittest.TestCase):
         self.assertEqual(names(), ["Da Ana"])
 
     def test_duplicate_universe_structure_without_events(self):
-        u = self.mk("Universo-Exemplo")
-        h = lore.upsert_work(u["id"], "Obra-Pai", order=1, owner="ana", is_admin=False)
-        lore.upsert_work(u["id"], "Obra-A", parent_id=h["id"], owner="ana", is_admin=False)
+        u = self.mk("Universo Exemplo")
+        h = lore.upsert_work(u["id"], "Obra Pai", order=1, owner="ana", is_admin=False)
+        lore.upsert_work(u["id"], "Obra A", parent_id=h["id"], owner="ana", is_admin=False)
         lore.add_event(u["id"], "Fato", work_id=h["id"], owner="ana", is_admin=False)
         copy = lore.duplicate_universe(u["id"], owner="ana", is_admin=False)
-        self.assertEqual(names(), ["Universo-Exemplo", "Universo-Exemplo (cópia)"])
-        self.assertEqual([w["title"] for w in copy["works"]], ["Obra-Pai", "Obra-A"])
+        self.assertEqual(names(), ["Universo Exemplo", "Universo Exemplo (cópia)"])
+        self.assertEqual([w["title"] for w in copy["works"]], ["Obra Pai", "Obra A"])
         self.assertEqual(copy["works"][1]["parent_id"], copy["works"][0]["id"])
         self.assertEqual(copy["events"], [])
         self.assertEqual(copy["linked_paths"], [])
@@ -104,7 +104,7 @@ class UniverseOrderTests(unittest.TestCase):
 class WorkOrderTests(unittest.TestCase):
     def setUp(self):
         clear_data()
-        self.u = lore.create_universe("Universo-Exemplo", owner="ana", as_folder=False)
+        self.u = lore.create_universe("Universo Exemplo", owner="ana", as_folder=False)
 
     def work(self, title, **kw):
         kw.setdefault("owner", "ana"); kw.setdefault("is_admin", False)
@@ -132,18 +132,18 @@ class WorkOrderTests(unittest.TestCase):
     def test_edit_work_keeps_children_links_and_events(self):
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:
-            pai = self.work("Obra-Pai", order=1)
-            filha = self.work("Obra-A", parent_id=pai["id"])
+            pai = self.work("Obra Pai", order=1)
+            filha = self.work("Obra A", parent_id=pai["id"])
             lore.link_path(self.u["id"], tmp, work_id=filha["id"],
                            owner="ana", is_admin=False)
             lore.add_event(self.u["id"], "Fato", work_id=filha["id"],
                            owner="ana", is_admin=False)
-            lore.upsert_work(self.u["id"], "Obra-Pai Editado", role="principal",
+            lore.upsert_work(self.u["id"], "Obra Pai Editado", role="principal",
                              order=1, summary="novo resumo", work_id=pai["id"],
                              parent_id=None, owner="ana", is_admin=False)
             got = lore.list_universes(owner="ana", is_admin=False)[0]
             self.assertEqual([w["title"] for w in got["works"]],
-                             ["Obra-Pai Editado", "Obra-A"])
+                             ["Obra Pai Editado", "Obra A"])
             self.assertEqual(got["works"][1]["linked_paths"], [tmp])
             self.assertEqual(len(got["events"]), 1)
 
@@ -173,14 +173,14 @@ class WorkOrderTests(unittest.TestCase):
                          ["Fato viajante"])
 
     def test_duplicate_work_structure_without_events(self):
-        pai = self.work("Obra-Pai", order=1)
-        self.work("Obra-A", parent_id=pai["id"])
+        pai = self.work("Obra Pai", order=1)
+        self.work("Obra A", parent_id=pai["id"])
         lore.add_event(self.u["id"], "Fato", work_id=pai["id"],
                        owner="ana", is_admin=False)
         copy = lore.duplicate_work(self.u["id"], pai["id"],
                                    owner="ana", is_admin=False)
         self.assertEqual([t[0] for t in titles(self.u["id"])],
-                         ["Obra-Pai", "Obra-A", "Obra-Pai (cópia)", "Obra-A"])
+                         ["Obra Pai", "Obra A", "Obra Pai (cópia)", "Obra A"])
         got = lore.list_universes(owner="ana", is_admin=False)[0]
         self.assertEqual(len(got["events"]), 1)
         self.assertEqual(copy["linked_paths"], [])

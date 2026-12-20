@@ -454,7 +454,7 @@ class TestSmartFilterWiring(unittest.TestCase):
         self.assertIn("Filtro inteligente reeditável acima", js)
         self.assertIn("Só dentro da seleção (alfa/feather respeitado)", js)
         self.assertIn("Limitar pela máscara da camada", js)
-        self.assertIn("mk('🪄+ Filtro'", js)  # ações da camada
+        self.assertIn("add(criar, '🪄+ Filtro'", js)  # ações da camada
         self.assertIn("case 'filter-gallery':", js)  # menu de contexto
         # Entrada no modal Filtros & Cores existente, sem botão novo
         # na ribbon: a galeria só é chamada de dentro do overlay.

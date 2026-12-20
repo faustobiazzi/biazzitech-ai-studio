@@ -3,6 +3,33 @@
 <!-- changelog-publico-resumido -->
 > Versao resumida: inclusoes de recursos e correcoes de usabilidade e desempenho.
 
+## v1.13.13 — 2026-12-20
+- **Deglutidor entre máquinas (fase 0)**
+
+## v1.13.12 — 2026-12-20
+- **Provedor que pede pagamento não trava a consulta**
+
+## v1.13.11 — 2026-12-20
+- **Consulta deglute os docs do projeto**
+
+## v1.13.10 — 2026-12-20
+- **Alternância de layout com check pós-troca e rollback**
+
+## v1.13.9 — 2026-12-19
+- **Correção urgente do layout forçado**
+
+## v1.13.8 — 2026-12-19
+- **Feedback real da consulta na conversa/texto IA**
+
+## v1.13.7 — 2026-12-19
+- **Tela cheia + layout forçado em Configurações**
+
+## v1.13.6 — 2026-12-19
+- **Painel de Camadas reorganizado**
+
+## v1.13.5 — 2026-12-19
+- **Mobile compacto (prints do Fausto no celular)**
+
 ## v1.13.4 — 2026-12-19
 - **Editor de Imagens preto no mobile sem aviso (prints do Fausto)**
 - **Configurações/Sobre no mobile sem overflow horizontal**
@@ -90,7 +117,7 @@
 - **Arquivo movido sumia da árvore corrigido**
 
 ## v1.12.18 — 2026-12-18
-- Deduplicação da árvore por especificidade: pasta mais profunda/específica (ex. Obra-B dentro de Bab...
+- Deduplicação da árvore por especificidade: pasta mais profunda/específica (ex. Obra B dentro de Bab...
 
 ## v1.12.17 — 2026-12-18
 - **Obras hierárquicas**

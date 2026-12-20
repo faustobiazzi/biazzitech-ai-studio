@@ -9,6 +9,10 @@ Roteador de provedores de IA (rodízio automático entre planos gratuitos/pagos)
   Entre o uso de uma chave e outra do mesmo provedor há uma pausa (ROUTER_KEY_DELAY, padrão 5 s).
 - Tenta os provedores em ordem; se um devolver limite (429), falta de saldo (402),
   chave inválida (401/403) ou ficar fora do ar, ele entra "em espera" e o próximo é usado.
+- Pedido de pagamento/saldo (402 ou texto tipo "more than your balance", mesmo vindo como
+  resposta 200) NÃO vira resposta: marca o provedor, cai para o próximo na mesma consulta e
+  pergunta ao usuário o que prefere — jogar para o último do rodízio, desabilitar ou manter.
+  Enquanto não responde, fica por último; a escolha persiste no estado do rodízio.
 - Guarda contadores de uso do dia, último erro e limites informados pelos provedores em
   ~/.gemini/antigravity/router_state.json (compartilhado entre proxy, MCP e CLI).
 - Só usa a biblioteca padrão do Python.
@@ -882,11 +886,22 @@ def provider_order(with_instances=True):
             i = anchors[pos]
             order = order[:i] + group + order[i:]
     if not with_instances:
-        return order
-    extras = []
-    for p in order:
-        extras += instances_of(p)[1:]
-    return order + extras
+        full = order
+    else:
+        extras = []
+        for p in order:
+            extras += instances_of(p)[1:]
+        full = order + extras
+    # quem pediu pagamento vai para o FIM (escolha "último" ou ainda sem resposta);
+    # "manter" volta à posição normal e "desabilitar" é barrado em unavailable_reason.
+    try:
+        states = _load_state().get("providers", {})
+    except Exception:
+        states = {}
+    def _demoted(pid):
+        ps = states.get(pid) or {}
+        return ps.get("payment_policy") == "last" or (not ps.get("payment_policy") and ps.get("payment_pending"))
+    return [p for p in full if not _demoted(p)] + [p for p in full if _demoted(p)]
 
 
 def daily_limit(pid):
@@ -1157,6 +1172,90 @@ def extract_replacement_model(error_text, current_model=""):
     return None
 
 
+# ---------------------------------------------------------------- pedido de pagamento/saldo
+# Alguns provedores (ex.: Pollinations sem saldo) devolvem o pedido de pagamento como se
+# fosse a resposta (HTTP 200, texto no content). Isso não é resposta: é falha do provedor.
+
+PAYMENT_POLICIES = ("last", "disabled", "keep")
+_PAYMENT_RE = re.compile(
+    r"(insufficient\s+(balance|funds|credits?)|more than your balance|"
+    r"balance\s+(is\s+)?(too low|insufficient)|needs? about\s*\$|top[ _-]?up|"
+    r"payment required|add\s+(funds|credits|balance)|update\s+(your\s+)?(billing|payment method)|"
+    r"saldo insuficiente|sem saldo|cr[eé]ditos?\s+insuficientes?|complete a quest|low_balance)",
+    re.I)
+
+
+def is_payment_request(code=None, text=""):
+    """True se o retorno é pedido de pagamento/saldo (402 ou texto inequívoco)."""
+    return code == 402 or bool(_PAYMENT_RE.search(text or ""))
+
+
+def _content_is_payment_request(text):
+    """No content de uma resposta 200 só conta texto curto: resposta longa que FALA de
+    saldo/pagamento é conteúdo legítimo, não cobrança do provedor."""
+    t = (text or "").strip()
+    return bool(t) and len(t) <= 800 and is_payment_request(None, t)
+
+
+def payment_policy(pid):
+    return _get(pid).get("payment_policy")
+
+
+def set_payment_policy(pid, policy):
+    """Grava a preferência do usuário para provedor que pediu pagamento:
+    'last' (fim do rodízio), 'disabled' (fora até reativar) ou 'keep' (como estava)."""
+    if pid not in PROVIDERS:
+        return False, "Provedor inválido."
+    if policy not in PAYMENT_POLICIES:
+        return False, "Opção inválida (last, disabled ou keep)."
+    def fn(ps):
+        ps["payment_policy"] = policy
+        ps["payment_pending"] = False
+        if policy != "disabled":
+            ps["cooldown_until"] = 0
+            ps["cooldown_reason"] = None
+    _update(pid, fn)
+    label = PROVIDERS[pid]["label"]
+    msg = {"last": f"{label} fica por último no rodízio.",
+           "disabled": f"{label} desabilitado (dá para reativar no painel de provedores).",
+           "keep": f"{label} mantido na posição normal do rodízio."}[policy]
+    return True, msg
+
+
+def _record_payment(pid, model, message, undo_ok=False):
+    """Marca o pedido de pagamento. Devolve True se ainda precisa perguntar ao usuário
+    (sem preferência gravada). Sem cooldown longo: a posição/fallback resolve."""
+    ask = []
+    def fn(ps):
+        ps["today"]["requests"] += 1
+        ps["today"]["errors"] += 1
+        if undo_ok:  # tinha sido contado como ok ao abrir a resposta 200
+            ps["today"]["ok"] = max(0, ps["today"].get("ok", 0) - 1)
+        ps["last_used"] = time.time()
+        ps["last_error"] = {"at": time.time(), "code": 402, "model": model,
+                            "message": (message or "")[:300]}
+        ps["payment_at"] = time.time()
+        ps["payment_message"] = (message or "")[:300]
+        ps["payment_pending"] = not ps.get("payment_policy")
+        ps["cooldown_until"] = 0
+        ps["cooldown_reason"] = None
+        ask.append(bool(ps["payment_pending"]))
+    _update(pid, fn)
+    return ask[0] if ask else False
+
+
+def payment_asks_from_attempts(attempts):
+    """Perguntas pendentes (uma por provedor) a partir das tentativas da consulta."""
+    out, seen = [], set()
+    for a in attempts or []:
+        if a.get("payment") and a.get("ask") and a.get("provider") not in seen:
+            seen.add(a["provider"])
+            out.append({"provider": a["provider"],
+                        "label": PROVIDERS.get(a["provider"], {}).get("label", a["provider"]),
+                        "message": (a.get("message") or "")[:300]})
+    return out
+
+
 # ---------------------------------------------------------------- cooldown
 
 def _parse_duration(text):
@@ -1226,6 +1325,7 @@ def _record_ok(pid, model, headers):
         ps["last_model"] = model
         ps["cooldown_until"] = 0
         ps["cooldown_reason"] = None
+        ps["payment_pending"] = False  # respondeu: o pedido de pagamento ficou para trás
         if rl:
             ps["ratelimit"] = rl
             ps["ratelimit_at"] = time.time()
@@ -1271,6 +1371,8 @@ def unavailable_reason(pid, ps=None):
         return "removido por você"
     if PROVIDERS[pid].get("user_disabled"):
         return "desligado por você"
+    if (ps or _get(pid)).get("payment_policy") == "disabled":
+        return "desabilitado: pediu pagamento/saldo (reative no painel de provedores)"
     if pid == "sdlocal":  # o painel liga o motor sozinho na hora de gerar
         import sd_local
         if not provider_key(pid):
@@ -1373,6 +1475,9 @@ def reset(pid=None):
             ps = _pstate(state, p)
             ps["cooldown_until"] = 0
             ps["cooldown_reason"] = None
+            ps["payment_pending"] = False
+            if ps.get("payment_policy") == "disabled":
+                ps.pop("payment_policy", None)  # "tentar de novo agora" reativa
             ps.pop("discovered", None)
             ps.pop("model_cooldown", None)
         _save_state(state)
@@ -1548,7 +1653,7 @@ def _open_anthropic(pid, key, model, payload, timeout):
         return _ConvertedResponse(_anthropic_to_openai(data, model), bool(payload.get("stream")), resp.headers)
 
 
-def open_chat(payload, explicit_deepseek_key=None, only=None, timeout=90):
+def open_chat(payload, explicit_deepseek_key=None, only=None, timeout=90, on_event=None, exclude=None):
     """
     Abre uma requisição /chat/completions no primeiro provedor disponível.
     Retorna (resposta_http_aberta, info). Quem chama deve ler e fechar a resposta.
@@ -1559,20 +1664,23 @@ def open_chat(payload, explicit_deepseek_key=None, only=None, timeout=90):
     if requested != payload.get("model"):
         payload = dict(payload, model=requested)
     attempts = []
+    emit = on_event or (lambda e: None)
     with_images = payload_has_images(payload)
 
     for pid in _candidate_plan(requested, only):
+        if exclude and pid in exclude:
+            continue  # já pediu pagamento nesta consulta: não tenta de novo
         key = provider_key(pid)
         use_explicit = pid == "deepseek" and explicit_deepseek_key
         if use_explicit:
             key = explicit_deepseek_key
         reason = None if use_explicit else unavailable_reason(pid)
         if reason:
-            attempts.append({"provider": pid, "skipped": reason})
+            attempts.append({"provider": pid, "skipped": reason}); emit({"stage":"skipped","provider":pid,"label":PROVIDERS[pid]["label"],"reason":reason})
             continue
 
         if with_images and not accepts_images(pid):
-            attempts.append({"provider": pid, "skipped": "não aceita imagens"})
+            attempts.append({"provider": pid, "skipped": "não aceita imagens"}); emit({"stage":"skipped","provider":pid,"label":PROVIDERS[pid]["label"],"reason":"não aceita imagens"})
             continue
         models = resolve_models(pid, requested)
         if with_images and base_id(pid) == "ollama":
@@ -1580,18 +1688,18 @@ def open_chat(payload, explicit_deepseek_key=None, only=None, timeout=90):
             # provedor em vez de mandar imagem para modelo só-texto.
             models = [m for m in models if VISION_HINT.search(m)]
             if not models:
-                attempts.append({"provider": pid, "skipped": "sem modelo local de visão"})
+                attempts.append({"provider": pid, "skipped": "sem modelo local de visão"}); emit({"stage":"skipped","provider":pid,"label":PROVIDERS[pid]["label"],"reason":"sem modelo local de visão"})
                 continue
         if with_images and len(models) > 1:
             # com imagens, modelos que enxergam vêm primeiro (ex.: os ':free' com 'vl' no OpenRouter)
             models = sorted(models, key=lambda m: 0 if VISION_HINT.search(m) else 1)
         if not models:
-            attempts.append({"provider": pid, "skipped": "nenhum modelo disponível"})
+            attempts.append({"provider": pid, "skipped": "nenhum modelo disponível"}); emit({"stage":"skipped","provider":pid,"label":PROVIDERS[pid]["label"],"reason":"nenhum modelo disponível"})
             continue
 
         waited = wait_key_switch(pid)
         if waited:
-            attempts.append({"provider": pid, "waited": round(waited, 1)})
+            attempts.append({"provider": pid, "waited": round(waited, 1)}); emit({"stage":"waiting","provider":pid,"label":PROVIDERS[pid]["label"],"seconds":round(waited,1)})
         mark_key_use(pid)
         tried_models = set()
         idx = 0
@@ -1607,6 +1715,7 @@ def open_chat(payload, explicit_deepseek_key=None, only=None, timeout=90):
                 headers["X-Title"] = "BiazziTech Studio"
             req = urllib.request.Request(PROVIDERS[pid]["base"] + "/chat/completions",
                                          data=_build_body(pid, model, payload), headers=headers, method="POST")
+            emit({"stage":"trying","provider":pid,"label":PROVIDERS[pid]["label"],"model":model})
             try:
                 if PROVIDERS[pid].get("api") == "anthropic":
                     resp = _open_anthropic(pid, key, model, payload, timeout)
@@ -1614,7 +1723,7 @@ def open_chat(payload, explicit_deepseek_key=None, only=None, timeout=90):
                     # modelos locais em CPU podem levar minutos para responder
                     cfg_t = 600 if PROVIDERS[pid].get("local") else PROVIDERS[pid].get("timeout", 0)
                     resp = urllib.request.urlopen(req, timeout=max(timeout, cfg_t))
-                _record_ok(pid, model, resp.headers)
+                _record_ok(pid, model, resp.headers); emit({"stage":"connected","provider":pid,"label":PROVIDERS[pid]["label"],"model":model})
                 info = {"provider": pid, "provider_label": PROVIDERS[pid]["label"], "model": model,
                         "requested": requested, "attempts": attempts}
                 return resp, info
@@ -1623,7 +1732,7 @@ def open_chat(payload, explicit_deepseek_key=None, only=None, timeout=90):
                     body_text = e.read().decode("utf-8", errors="ignore")
                 except Exception:
                     body_text = ""
-                attempts.append({"provider": pid, "model": model, "error": e.code, "message": body_text[:200]})
+                attempts.append({"provider": pid, "model": model, "error": e.code, "message": body_text[:200]}); emit({"stage":"failed","provider":pid,"label":PROVIDERS[pid]["label"],"model":model,"error":e.code})
                 low = body_text.lower()
                 if (e.code == 429 and "upstream" in low) or e.code == 404:
                     # problema só deste modelo (ex.: modelo grátis congestionado ou descontinuado): tenta o próximo
@@ -1634,12 +1743,18 @@ def open_chat(payload, explicit_deepseek_key=None, only=None, timeout=90):
                         if repl and repl not in tried_models and repl not in models:
                             models.append(repl)
                     continue
+                if is_payment_request(e.code, body_text):
+                    ask = _record_payment(pid, model, body_text or str(e))
+                    attempts[-1].update({"payment": True, "ask": ask})
+                    emit({"stage": "payment", "provider": pid, "label": PROVIDERS[pid]["label"],
+                          "model": model, "ask": ask, "message": body_text[:200]})
+                    break  # próximo provedor, sem travar a consulta
                 _record_error(pid, model, e.code, body_text or str(e), e.headers, body_text)
                 if base_id(pid) != "pollinations" or e.code in (401, 402, 403):
                     break  # passa para o próximo provedor
             except Exception as e:
                 _record_error(pid, model, None, str(e))
-                attempts.append({"provider": pid, "model": model, "error": "rede", "message": str(e)[:200]})
+                attempts.append({"provider": pid, "model": model, "error": "rede", "message": str(e)[:200]}); emit({"stage":"failed","provider":pid,"label":PROVIDERS[pid]["label"],"model":model,"error":"rede"})
                 break
 
     if not attempts:
@@ -1650,18 +1765,127 @@ def open_chat(payload, explicit_deepseek_key=None, only=None, timeout=90):
     raise RouterError(f"Todos os provedores falharam ou estão em espera ({resumo})", attempts)
 
 
-def chat_completion(payload, explicit_deepseek_key=None, only=None, timeout=90):
-    """Versão sem streaming: devolve (json_da_resposta, info) com campo 'provider' incluído."""
+def _reply_text(data):
+    msg = ((data.get("choices") or [{}])[0].get("message") or {}) if isinstance(data, dict) else {}
+    content = msg.get("content") or ""
+    return content if isinstance(content, str) else ""
+
+
+def _payment_in_data(data):
+    """Mensagem de cobrança escondida numa resposta 200 (content curto ou campo error)."""
+    if not isinstance(data, dict):
+        return None
+    err = data.get("error")
+    if err:
+        text = err.get("message") if isinstance(err, dict) else str(err)
+        if is_payment_request(None, text or ""):
+            return text
+    text = _reply_text(data)
+    return text if _content_is_payment_request(text) else None
+
+
+def _payment_fallback(info, message, attempts, emit):
+    """Registra a cobrança vinda como 200 e devolve a tentativa para o fallback."""
+    ask = _record_payment(info["provider"], info["model"], message, undo_ok=True)
+    attempt = {"provider": info["provider"], "model": info["model"], "error": 402,
+               "payment": True, "ask": ask, "message": (message or "")[:200]}
+    attempts.append(attempt)
+    emit({"stage": "payment", "provider": info["provider"], "label": info["provider_label"],
+          "model": info["model"], "ask": ask, "message": (message or "")[:200]})
+    return attempt
+
+
+def chat_completion(payload, explicit_deepseek_key=None, only=None, timeout=90, on_event=None):
+    """Versão sem streaming: devolve (json_da_resposta, info) com campo 'provider' incluído.
+    Cobrança disfarçada de resposta (200) cai para o próximo provedor na mesma consulta."""
+    emit = on_event or (lambda e: None)
     body = dict(payload)
     body["stream"] = False
-    resp, info = open_chat(body, explicit_deepseek_key, only, timeout)
-    try:
-        data = json.loads(resp.read().decode("utf-8"))
-    finally:
-        resp.close()
-    data["provider"] = info["provider"]
-    data.setdefault("model", info["model"])
-    return data, info
+    excluded, attempts = set(), []
+    while True:
+        try:
+            resp, info = open_chat(body, explicit_deepseek_key, only, timeout,
+                                   on_event=on_event, exclude=excluded)
+        except RouterError as e:
+            e.attempts = attempts + e.attempts
+            raise
+        try:
+            data = json.loads(resp.read().decode("utf-8"))
+        finally:
+            resp.close()
+        attempts = attempts + info.get("attempts", [])
+        pay = _payment_in_data(data)
+        if pay:
+            _payment_fallback(info, pay, attempts, emit)
+            if only:
+                raise RouterError(
+                    f"{info['provider_label']} pediu pagamento/saldo e nenhum outro provedor "
+                    f"foi tentado (modelo fixo).", attempts, 402)
+            excluded.add(info["provider"])
+            continue
+        data["provider"] = info["provider"]
+        data.setdefault("model", info["model"])
+        info["attempts"] = attempts
+        info["payment_asks"] = payment_asks_from_attempts(attempts)
+        return data, info
+
+
+def chat_completion_progress(payload, timeout=90, on_event=None):
+    """Streaming real: emite chunks recebidos; devolve mesmo formato de chat_completion.
+    Se o texto recebido for cobrança (200), descarta e tenta o próximo provedor."""
+    emit = on_event or (lambda e: None)
+    body = dict(payload, stream=True)
+    excluded, attempts = set(), []
+    while True:
+        try:
+            resp, info = open_chat(body, timeout=timeout, on_event=emit, exclude=excluded)
+        except RouterError as e:
+            e.attempts = attempts + e.attempts
+            raise
+        attempts = attempts + info.get("attempts", [])
+        parts, usage, model = [], {}, info["model"]
+        data = None
+        try:
+            ctype = (resp.headers.get("Content-Type") or "") if getattr(resp, "headers", None) else ""
+            if "text/event-stream" not in ctype:
+                data = json.loads(resp.read().decode("utf-8"))
+            else:
+                emit({"stage": "streaming", "provider": info["provider"], "label": info["provider_label"],
+                      "model": model, "chars": 0, "chunks": 0})
+                for raw in resp:
+                    line = raw.decode("utf-8", "ignore").strip() if isinstance(raw, bytes) else str(raw).strip()
+                    if not line.startswith("data:"):
+                        continue
+                    payload_line = line[5:].strip()
+                    if payload_line == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(payload_line)
+                    except Exception:
+                        continue
+                    model = chunk.get("model") or model
+                    usage = chunk.get("usage") or usage
+                    for ch in chunk.get("choices") or []:
+                        delta = ch.get("delta") or ch.get("message") or {}
+                        txt = delta.get("content") or ""
+                        if txt:
+                            parts.append(txt)
+                            emit({"stage": "streaming", "provider": info["provider"],
+                                  "label": info["provider_label"], "model": model,
+                                  "chars": sum(map(len, parts)), "chunks": len(parts)})
+                data = {"model": model, "provider": info["provider"], "usage": usage,
+                        "choices": [{"message": {"role": "assistant", "content": "".join(parts)},
+                                     "finish_reason": "stop"}]}
+        finally:
+            resp.close()
+        pay = _payment_in_data(data)
+        if pay:
+            _payment_fallback(info, pay, attempts, emit)
+            excluded.add(info["provider"])
+            continue
+        info["attempts"] = attempts
+        info["payment_asks"] = payment_asks_from_attempts(attempts)
+        return data, info
 
 
 def simple_chat(prompt, system="", model="auto", temperature=0.7, only=None):
@@ -1766,6 +1990,10 @@ def status(refresh=False):
             "last_model": ps.get("last_model") or (ps.get("discovered") or {}).get("model"),
             "models": (ps.get("discovered") or {}).get("models"),
             "last_error": ps.get("last_error"),
+            "payment_policy": ps.get("payment_policy"),
+            "payment_pending": bool(ps.get("payment_pending")),
+            "payment_at": ps.get("payment_at"),
+            "payment_message": ps.get("payment_message"),
             "ratelimit": ps.get("ratelimit"),
             "account": ps.get("account"),
             "note": _provider_note(pid),

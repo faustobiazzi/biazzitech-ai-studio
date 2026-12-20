@@ -6,12 +6,12 @@ class T(unittest.TestCase):
         # Obra so com arquivo vinculado (Obra-Filha/designdoc): mover cai
         # em <project_dir>/arquivos/<obra> e tem que aparecer na arvore.
         with tempfile.TemporaryDirectory() as d:
-            pdir = os.path.join(d, "projetos", "Universo-Exemplo"); os.makedirs(pdir)
+            pdir = os.path.join(d, "projetos", "Universo"); os.makedirs(pdir)
             dest = os.path.join(pdir, "arquivos", "Obra-Filha"); os.makedirs(dest)
             pathlib.Path(dest, "gamedesign.md").write_text("x")
             design = os.path.join(d, "roteiro.md"); pathlib.Path(design).write_text("y")
             orig = lu._load
-            lu._load = lambda: {"universes": [{"id": "u", "name": "Universo-Exemplo",
+            lu._load = lambda: {"universes": [{"id": "u", "name": "Universo",
                 "project_dir": pdir, "linked_paths": [],
                 "works": [{"id": "n", "title": "Obra-Filha", "order": 1,
                            "linked_paths": [design]}], "events": []}]}
@@ -22,6 +22,6 @@ class T(unittest.TestCase):
             scope = next(s for s in tree["scopes"] if s["title"] == "Obra-Filha")
             self.assertIn("gamedesign.md", [f["name"] for f in scope["files"]])
     def test_version(self):
-        self.assertEqual((ROOT / "VERSION").read_text(encoding="utf-8").strip(), "1.13.4")
+        self.assertEqual((ROOT / "VERSION").read_text(encoding="utf-8").strip(), "1.13.13")
 if __name__ == "__main__":
     unittest.main()

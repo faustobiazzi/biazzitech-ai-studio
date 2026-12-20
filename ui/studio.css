@@ -807,6 +807,8 @@ input.ed-zoom-lbl:focus { border-color: var(--accent); color: var(--text, #e6edf
 .ed-layer-actions .mini-btn { padding: 2px 7px; font-size: var(--fs-md); }
 .ed-layer-actions .ed-act-on { color: #ffd54f; border-color: #ffd54f; }
 .ed-layer-actions .ed-act-del:hover { color: #ff6b6b; border-color: #ff6b6b; }
+.ed-layer-menu-head { padding: 6px 10px 2px; font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+#ed-layer-group-menu .ed-act-on { color: #ffd54f; }
 .ed-layer-row { position: relative; user-select: none; }
 .ed-layer-drag { cursor: grab; color: var(--muted); opacity: .55; padding: 0 3px 0 0; font-size: var(--fs-md); touch-action: none; flex-shrink: 0; }
 .ed-layer-row:hover .ed-layer-drag { opacity: 1; }
@@ -2386,3 +2388,97 @@ body.frame-compact header { padding-top: calc(4px + env(safe-area-inset-top, 0px
     bottom: calc(8px + env(safe-area-inset-bottom, 0px));
   }
 }
+
+/* Mobile compacto (v1.13.5): prints do Fausto no celular — com os
+   insets do APK novo a altura util encolheu e video/Configuracoes
+   ficaram mais espremidos que nas versoes anteriores (barra de
+   reproducao em 3 linhas, cada preferencia empilhada com select de
+   largura total, titulo do Sobre quebrando "BiazziTec/h").
+   Compacta padding/gap e poe rotulo+select na mesma linha, sem
+   baixar o alvo de toque abaixo de 38px (abas/cabecalho 40px).
+   So faixa mobile: desktop intacto. */
+@media (max-width: 768px), (max-height: 520px) {
+  header { padding-top: calc(4px + env(safe-area-inset-top, 0px)); padding-bottom: 4px; gap: 5px; }
+  #frame-compact-btn, #mob-nav-btn { min-height: 40px; padding: 4px 10px; }
+  header .tabs .tab-btn, header .tabs .mini-btn { min-height: 40px; padding: 4px 9px; }
+  .toolbar { padding: 5px 8px; gap: 5px; }
+  .mini-btn { padding: 4px 8px; line-height: 1.25; }
+  button, select, input:not([type="checkbox"]):not([type="radio"]) { min-height: 38px; }
+  select, input:not([type="checkbox"]):not([type="radio"]) { padding: 4px 8px; line-height: 1.25; }
+  .primary-btn { padding: 7px 13px; }
+
+  /* Video: barra de reproducao em 2 linhas (antes 3): linha 1
+     Controles/Play/parar/Frame/Trecho, linha 2 loop/desfazer/zoom. */
+  #vid-play-bar { gap: 4px; padding: 4px 6px; }
+  #vid-play-bar .mini-btn { min-height: 38px; min-width: 36px; padding: 4px 7px; }
+  #vid-frame-lbl { min-width: 0 !important; white-space: nowrap; }
+  #vid-play-bar input[type="number"] { width: 38px !important; padding: 4px 3px; text-align: center; }
+  #vid-play-bar .vid-zoom-ctl { display: inline-flex; align-items: center; gap: 4px; }
+  #vid-play-bar .ed-zoom-lbl { width: 46px; padding: 4px 2px; text-align: center; }
+  .vid-timeline-wrap { height: 104px; }
+  .vid-tl-toolbar { padding: 2px 6px; gap: 5px; }
+  .vid-stage-area { padding: 4px; gap: 4px; }
+
+  /* Dock dos editores (Acoes/Ferramentas/Camadas): uma linha baixa. */
+  body.in-editors-tab #mob-ed-dock { gap: 5px; padding-top: 4px; }
+  #mob-ed-dock button { min-height: 40px; padding: 4px 9px; line-height: 1.2; }
+
+  /* Configuracoes: abas 2x2 baixas; rotulo e select na mesma linha
+     (antes select 100% abaixo do rotulo); checkboxes curtos dois
+     por linha quando cabem, longos ocupam a linha. */
+  #view-config > .cfg-tabs { padding: 5px 8px; gap: 5px; }
+  #view-config > .cfg-tabs .mini-btn { min-height: 40px; padding: 4px 8px; }
+  #cfg-start-bar { padding: 6px 8px; gap: 6px 10px; }
+  #cfg-start-bar > label { flex: 1 1 100%; flex-wrap: nowrap; gap: 6px; min-height: 38px; }
+  #cfg-start-bar select { flex: 1 1 auto; width: auto; min-width: 0; }
+  #cfg-start-bar > label:has(> input[type="checkbox"]) {
+    flex: 1 1 150px; min-height: 38px; align-items: center;
+  }
+  #cfg-start-bar > label:has(> input[type="checkbox"]) { line-height: 1.3; }
+  #cfg-pane-providers > .toolbar .mini-btn { min-height: 38px; padding: 4px 8px; }
+  #providers-list { padding: 8px; gap: 8px; }
+  .access-body { padding: 8px; }
+
+  /* Sobre: logo menor acima do texto, titulo nunca quebra no meio
+     da palavra (o overflow-wrap:anywhere geral era p/ token longo
+     do Datalog, nao p/ titulo). */
+  #cfg-pane-about { padding: 10px !important; }
+  #cfg-pane-about h2, #cfg-pane-about h3 { overflow-wrap: normal; word-break: normal; }
+  #cfg-pane-about img[alt="BiazziTech Logo"] { width: 150px !important; }
+  .bt-upd-actions .mini-btn, .bt-upd-actions .primary-btn { min-height: 40px; padding: 5px 9px; }
+}
+@media (max-width: 768px), (max-height: 520px) {
+  /* Barra de reproducao em 2 linhas por ordem: reproducao/trecho/
+     desfazer em cima, frame/loop/zoom embaixo, sem quebrar rotulo. */
+  #vid-play-bar { display: flex; flex-wrap: wrap; }
+  #vid-play-bar > * { flex: 0 1 auto; min-width: 0; white-space: nowrap; }
+  #vid-play-bar > :nth-child(1) { order: 1; }
+  #vid-play-bar > :nth-child(2) { order: 2; }
+  #vid-play-bar > :nth-child(3) { order: 3; }
+  #vid-play-bar > :nth-child(5) { order: 4; }
+  #vid-play-bar > :nth-child(9) { order: 5; }
+  #vid-play-bar > :nth-child(10) { order: 6; }
+  #vid-play-bar > :nth-child(4) { order: 7; }
+  #vid-play-bar > :nth-child(6) { order: 8; }
+  #vid-play-bar > :nth-child(7) { order: 9; }
+  #vid-play-bar > :nth-child(8) { order: 10; }
+  #vid-play-bar > :nth-child(11) { order: 11; }
+  #vid-play-bar .bt-bar-toggle { padding: 4px 5px; }
+  #vid-play-bar .ed-zoom-lbl { width: 40px; }
+}
+@media (max-width: 768px), (max-height: 520px) {
+  #vid-play-bar input[type="number"] { width: 34px !important; }
+  #vid-play-bar .vid-zoom-ctl .mini-btn { min-width: 32px; padding: 4px 5px; }
+  #vid-play-bar .ed-zoom-lbl { width: 36px; }
+  #vid-frame-lbl { font-size: var(--fs-sm) !important; }
+}
+@media (max-width: 768px), (max-height: 520px) {
+  #vid-play-bar input[type="number"] { width: 38px !important; }
+  #vid-play-bar input[type="number"]::-webkit-inner-spin-button,
+  #vid-play-bar input[type="number"]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
+  #vid-play-bar .ed-zoom-lbl { width: 34px; }
+  #mob-ed-dock button { min-height: 40px; }
+}
+
+.chat-progress-head{font-weight:600}.chat-progress-list{margin:6px 0;padding-left:18px;color:var(--muted);font-size:var(--fs-sm)}
+.chat-progress-foot{display:flex;justify-content:space-between;align-items:center;color:var(--muted);font-size:var(--fs-sm)}

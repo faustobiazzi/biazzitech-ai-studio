@@ -48,6 +48,7 @@ import vectorize_svg
 import swf_importer
 import video_assets
 import lore_universe
+import deglutidor_remoto
 import thumb_preview
 import adult_marks
 import project_export
@@ -2030,6 +2031,64 @@ class StudioHandler(BaseHTTPRequestHandler):
     def _is_admin(self) -> bool:
         return access.decide("admin", self._is_local(), self._user())[0]
 
+    def _machine_transport_ok(self) -> bool:
+        """Deglutidor entre máquinas: só neste PC, HTTPS ou Tailscale
+        (100.64.0.0/10) — trecho de projeto não trafega em HTTP puro na LAN."""
+        if self._is_local() or self._is_https():
+            return True
+        ip = self.client_address[0]
+        if ip in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+            return True
+        try:
+            import ipaddress
+            return ipaddress.ip_address(ip) in ipaddress.ip_network("100.64.0.0/10")
+        except Exception:
+            return False
+
+    def _handle_deglutidor(self, path, body):
+        """Fase 0 entre máquinas: parear e servir SÓ trechos com fonte."""
+        req = self._read_json(body)
+        ip = self.client_address[0]
+        if not self._machine_transport_ok():
+            self._send_json(403, {"ok": False, "message": "Deglutidor entre máquinas só via "
+                                  "Tailscale ou HTTPS (trecho de projeto não vai em HTTP puro)."})
+            return
+        if path == "/api/deglutidor/parear":
+            if not self._is_local() and not access.lan_effective():
+                self._send_json(403, {"ok": False, "message": "Acesso pela rede desligado neste Studio."})
+                return
+            token, machine, msg = access.redeem_pairing_code(req.get("code"), ip)
+            if not token:
+                self._send_json(401, {"ok": False, "message": msg})
+                return
+            self._send_json(200, {"ok": True, "token": token, "machine": machine, "message": msg})
+            return
+        machine = access.machine_from_request(self.headers.get("Authorization"), ip)
+        if not access.machine_can(machine, "deglutidor"):
+            access.log_event("deglutidor_negado", ip, (machine or {}).get("name", ""))
+            self._send_json(401, {"ok": False, "message": "Token de máquina inválido, expirado, "
+                                  "revogado ou sem escopo 'deglutidor'."})
+            return
+        query = str(req.get("query") or "")[:deglutidor_remoto.MAX_QUERY].strip()
+        if not query:
+            self._send_json(400, {"ok": False, "message": "Pergunta vazia."})
+            return
+        owner = machine.get("owner") or "local"
+        uid = lore_universe.pick_universe(query, owner, True)
+        trechos, total = [], 0
+        if uid:
+            for h in lore_universe.search_universe(uid, query, limit=14, owner=owner, is_admin=True):
+                texto = str(h.get("snippet") or "")[:deglutidor_remoto.MAX_TRECHO]
+                if not texto or total >= deglutidor_remoto.MAX_TOTAL:
+                    continue
+                texto = texto[:deglutidor_remoto.MAX_TOTAL - total]
+                total += len(texto)
+                # Só fonte/obra/texto: caminho de arquivo nunca sai daqui.
+                trechos.append({"fonte": str(h.get("title") or "arquivo"),
+                                "obra": str(h.get("work_title") or ""), "texto": texto})
+        access.log_event("deglutidor", ip, machine.get("name", ""), f"{len(trechos)} trechos")
+        self._send_json(200, {"ok": True, "trechos": trechos})
+
     def _can_access_server_files(self) -> bool:
         """Arquivos do disco do SERVIDOR: neste PC (localhost) ou admin
         autenticado pela rede (LAN/Tailscale). Sem login ou usuario comum
@@ -2054,8 +2113,19 @@ class StudioHandler(BaseHTTPRequestHandler):
     def _annotate_adult(self, items):
         return adult_marks.annotate_items(self._adult_read_keys(), items)
 
+    def _chat_progress_begin(self):
+        self._chat_progress_active=True
+        self.send_response(200); self._set_cors()
+        self.send_header("Content-Type","application/x-ndjson; charset=utf-8")
+        self.send_header("Cache-Control","no-store"); self.end_headers()
+    def _chat_progress(self,event):
+        if getattr(self,"_chat_progress_active",False):
+            try:
+                self.wfile.write((json.dumps(event,ensure_ascii=False)+"\n").encode());self.wfile.flush()
+            except Exception: pass
     def _handle_conversation_chat(self, req):
         """Pergunta numa conversa guardada: grava, monta o contexto com a memória, responde e grava a resposta."""
+        if req.get("progress"): self._chat_progress_begin(); self._chat_progress({"stage":"preparing"})
         me, content = self._owner(), (req.get("content") or "").strip()
         keys = self._owner_keys()
         if not content:
@@ -2091,6 +2161,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                              if answer else
                              "👍 Fica desligado: sigo pela detecção de frases, sem gastar consultas extras. "
                              "Dá para ligar depois na 🧠 Memória.")
+                    self._chat_progress({"stage":"saving"})
                     conv = conversations.append(cid, keys, "assistant", reply, meta={"provider": "painel", "model": "local"})
                     self._send_json(200, {"ok": True, "reply": reply, "provider": "painel", "model": "local",
                                           "conversation_id": cid, "title": conv["title"], "prefs": prefs,
@@ -2103,6 +2174,7 @@ class StudioHandler(BaseHTTPRequestHandler):
             def ai_route(text):
                 web_calls.append(1)
                 return web_search.ai_classifier(text)
+            self._chat_progress({"stage":"routing"})
             route = web_search.classify(said, req.get("web") or "auto", req.get("preset") or "free",
                                         ask=ai_route if prefs.get("ai_confirm") else None)
             if route in ("web", "places") and self._answer_from_web(route, cid, keys, conv, content, said, req, len(web_calls)):
@@ -2122,25 +2194,44 @@ class StudioHandler(BaseHTTPRequestHandler):
             self._send_json(403, {"ok": False, "message": str(e)})
             return
         system_txt = req.get("system") or ""
-        if req.get("universe_id"):
-            lore_ctx = lore_universe.build_lore_context(
-                req.get("universe_id"), req.get("work_id") or "", req.get("display") or content,
-                owner=me, is_admin=self._is_admin(),
-            )
-            if lore_ctx:
-                system_txt = (system_txt + "\n\n" + lore_ctx).strip()
+        lore_query = req.get("display") or content
+        # Deglutidor remoto (máquina pareada) primeiro; sem config, sem
+        # resposta ou sem trecho, cai para os arquivos locais (fallback).
+        remote_ctx = ""
+        if deglutidor_remoto.get_config().get("has_token"):
+            self._chat_progress({"stage":"lore","detail":"pedindo trechos à máquina pareada"})
+            remote_ctx = deglutidor_remoto.build_remote_context(
+                deglutidor_remoto.fetch_trechos(lore_query))
+        if remote_ctx:
+            system_txt = (system_txt + "\n\n" + remote_ctx).strip()
+        else:
+            uid = req.get("universe_id") or lore_universe.pick_universe(lore_query, me, self._is_admin())
+            if uid:
+                self._chat_progress({"stage":"lore","detail":"lendo dossiês e docs do projeto"})
+                lore_ctx = lore_universe.build_lore_context(
+                    uid, req.get("work_id") or "", lore_query,
+                    owner=me, is_admin=self._is_admin(),
+                )
+                if lore_ctx:
+                    system_txt = (system_txt + "\n\n" + lore_ctx).strip()
+        self._chat_progress({"stage":"context"})
         messages = conversations.build_context(conv, system_txt, intent=intent,
                                                query=req.get("display") or content)
         rescue = conv.pop("_last_rescue", {})
         try:
-            data, info = router.chat_completion({"model": model, "messages": messages,
-                                                 "temperature": req.get("temperature", 0.7)}, timeout=180)
+            payload={"model": model, "messages": messages, "temperature": req.get("temperature", 0.7)}
+            if getattr(self,"_chat_progress_active",False):
+                data, info = router.chat_completion_progress(payload, timeout=180, on_event=self._chat_progress)
+            else:
+                data, info = router.chat_completion(payload, timeout=180)
         except router.RouterError as e:
             conversations.pop_last_user(cid, keys)
-            self._send_json(502, {"ok": False, "message": str(e), "conversation_id": cid})
+            self._send_json(502, {"ok": False, "message": str(e), "conversation_id": cid,
+                                  "payment_asks": router.payment_asks_from_attempts(e.attempts)})
             return
         msg = (data.get("choices") or [{}])[0].get("message") or {}
         reply = msg.get("content") or "(Sem conteúdo)"
+        self._chat_progress({"stage":"saving"})
         conv = conversations.append(cid, keys, "assistant", reply,
                                     meta={"provider": info.get("provider"), "model": data.get("model") or info.get("model")})
         user_index = len(conv["messages"]) - 2
@@ -2171,6 +2262,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                               "title": conv["title"], "compacting": compacting, "intent": intent,
                               "rescue": rescue, "question": question, "removed_anchors": removed,
                               "extra_calls": extra_calls, "user_index": user_index, "reply_index": user_index + 1,
+                              "payment_asks": info.get("payment_asks") or [],
                               "can_undo": intent == "reset",
                               "context_chars": conversations.summary(conv)["context_chars"]})
 
@@ -2178,6 +2270,7 @@ class StudioHandler(BaseHTTPRequestHandler):
         """Responde com a busca na internet ou com lugares perto. Devolve False para cair na IA de conversa."""
         secure = bool(req.get("secure"))
         note = ""
+        self._chat_progress({"stage":"web","route":route})
         try:
             if route == "places":
                 loc = req.get("location") if isinstance(req.get("location"), dict) else {}
@@ -2441,6 +2534,12 @@ class StudioHandler(BaseHTTPRequestHandler):
                 + ("; Secure" if self._is_https() else ""))
 
     def _send_json(self, code: int, obj: dict, retry_after=None):
+        if getattr(self,"_chat_progress_active",False):
+            self._chat_progress_active=False
+            try:
+                self.wfile.write((json.dumps({"stage":"done","status":code,"data":obj},ensure_ascii=False)+"\n").encode());self.wfile.flush()
+            except Exception: pass
+            return
         raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
         self._set_cors()
@@ -2529,6 +2628,32 @@ class StudioHandler(BaseHTTPRequestHandler):
                     msg += " Sem usuários, a rede foi fechada: só este PC acessa até você criar um usuário."
                 request_rebind()
                 self._send_json(200 if ok else 400, {"ok": ok, "message": msg})
+            else:
+                self._send_json(400, {"ok": False, "message": "Ação inválida."})
+        elif path == "/api/access/machines":
+            action = req.get("action")
+            ip = self.client_address[0]
+            if action == "pair_code":
+                ok, msg, code = access.create_pairing_code(
+                    req.get("name"), req.get("scopes") or ["deglutidor"], owner=self._owner())
+                self._send_json(200 if ok else 400, {"ok": ok, "message": msg, "code": code})
+            elif action == "revoke":
+                ok, msg = access.revoke_machine(str(req.get("id") or ""), ip)
+                self._send_json(200 if ok else 400, {"ok": ok, "message": msg})
+            elif action == "renew":
+                ok, msg = access.renew_machine(str(req.get("id") or ""), ip=ip)
+                self._send_json(200 if ok else 400, {"ok": ok, "message": msg})
+            elif action == "remote_pair":
+                ok, msg = deglutidor_remoto.pair(req.get("url"), req.get("code"))
+                self._send_json(200 if ok else 400, {"ok": ok, "message": msg})
+            elif action == "remote_config":
+                token = req.get("token")
+                ok, msg = deglutidor_remoto.set_config(
+                    req.get("url"), token if isinstance(token, str) else None)
+                self._send_json(200 if ok else 400, {"ok": ok, "message": msg})
+            elif action == "remote_clear":
+                ok, msg = deglutidor_remoto.set_config("", token="")
+                self._send_json(200, {"ok": ok, "message": msg})
             else:
                 self._send_json(400, {"ok": False, "message": "Ação inválida."})
         else:
@@ -2996,7 +3121,10 @@ class StudioHandler(BaseHTTPRequestHandler):
             if not self._guard("admin"):
                 return
             cfg = access.get_config()
-            self._send_json(200, {"config": cfg, "users": access.list_users(), "lan_ips": access.lan_addresses(),
+            self._send_json(200, {"config": cfg, "users": access.list_users(),
+                                  "machines": access.list_machines(),
+                                  "deglutidor_remoto": deglutidor_remoto.get_config(),
+                                  "lan_ips": access.lan_addresses(),
                                   "running_port": self.server.server_port, "bound_host": self.server.server_address[0],
                                   "is_local": self._is_local(), "https": access.https_status(),
                                   "lan_active": access.lan_effective(), "risk_text": access.LAN_RISK_TEXT})
@@ -3589,6 +3717,10 @@ class StudioHandler(BaseHTTPRequestHandler):
                 self._send_json(200, {"ok": True, "deleted": fn})
             except Exception as e:
                 self._send_json(500, {"ok": False, "message": str(e)})
+            return
+
+        if parsed_path in ("/api/deglutidor", "/api/deglutidor/parear"):
+            self._handle_deglutidor(parsed_path, body)
             return
 
         if parsed_path.startswith("/api/access/"):
@@ -5554,6 +5686,16 @@ class StudioHandler(BaseHTTPRequestHandler):
             else:
                 ok, msg = router.edit_provider(pid, {k: req[k] for k in ("label", "model", "disabled") if k in req})
             self._send_json(200 if ok else 400, {"ok": ok, "message": msg})
+            return
+
+        if parsed_path == "/api/providers/payment-policy":
+            # preferência para provedor que pediu pagamento: último / desabilitar / manter
+            if not self._guard("admin", check_origin=True):
+                return
+            req = self._read_json(body)
+            router.load_env()
+            ok, msg = router.set_payment_policy(req.get("id"), req.get("policy"))
+            self._send_json(200 if ok else 400, {"ok": ok, "message": msg, "status": router.status()})
             return
 
         if parsed_path == "/api/providers/reset":

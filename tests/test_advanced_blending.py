@@ -413,7 +413,7 @@ class TestAdvancedBlendingWiring(unittest.TestCase):
 
     def test_panel_on_demand_no_toolbar(self):
         self.assertIn("window.edOpenBlendOptions", self.js)
-        self.assertIn("mk('◑ Mesclagem'", self.js)
+        self.assertIn("add(efeitos, '◑ Mesclagem'", self.js)
         self.assertIn("case 'blend-options': window.edOpenBlendOptions(idx);",
                       self.js)
         # Sanduíches intactos: nenhum botão novo de ribbon/toolbar.

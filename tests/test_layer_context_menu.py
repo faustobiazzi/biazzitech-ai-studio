@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import pathlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -237,3 +238,15 @@ console.log(JSON.stringify({
 
 if __name__ == "__main__":
     unittest.main()
+
+class TestLayerPanelGroupedMenus(unittest.TestCase):
+    def test_new_functions_grouped_on_demand(self):
+        js = pathlib.Path(ROOT,"ui/pixel_editor.js").read_text(encoding="utf-8")
+        seg = js[js.index("function renderLayerActions()"):js.index("// ---- Menu de contexto das camadas")]
+        self.assertIn("＋ Criar ▾", seg)
+        self.assertIn("fx Efeitos ▾", seg)
+        for label in ["◐+ Ajuste", "🪄+ Filtro", "✒+ Vetor", "▭+ Quadro", "💬+ Balão", "▒+ Retícula", "🧩+ Vinculada", "◑ Mesclagem", "fx Estilo", "🫠 Liquify", "↳ Recorte"]:
+            self.assertIn("add(criar, '" + label, seg) if label.endswith(("+ Ajuste","+ Filtro","+ Vetor","+ Quadro","+ Balão","+ Retícula","+ Vinculada")) else self.assertIn("add(efeitos, '" + label, seg)
+        # frequente continua visível fora dos menus
+        self.assertIn("mk('🎭 Máscara'", seg)
+        self.assertIn("mk('↑'", seg); self.assertIn("mk('✕'", seg)

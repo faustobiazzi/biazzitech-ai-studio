@@ -608,7 +608,7 @@
       <div class="lore-card">
         <strong>1. Obras / Histórias no Guarda-Chuva (ordem cronológica)</strong>
         <div class="lore-form-row">
-          <input id="lw-title" placeholder="Título (ex.: Obra-Inicial)">
+          <input id="lw-title" placeholder="Título (ex.: Obra Inicial)">
           <select id="lw-role" style="max-width:120px">${roleOpts}</select>
           <select id="lw-parent" title="Obra pai (opcional)"><option value="">(sem pai)</option>${(u.works || []).map(w => `<option value="${w.id}">${'  '.repeat(w.depth || 0)}${w.title}</option>`).join('')}</select>
           <input id="lw-order" type="number" min="1" value="${(u.works || []).length + 1}" style="max-width:56px" title="Ordem cronológica">

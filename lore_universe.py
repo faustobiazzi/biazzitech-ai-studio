@@ -40,7 +40,7 @@ WORK_ROLES = (
 )
 ROLE_ORDER = {r[0]: idx for idx, r in enumerate(WORK_ROLES)}
 
-TEXT_EXTS = {".md", ".txt", ".json", ".rst", ".csv", ".yaml", ".yml"}
+TEXT_EXTS = {".md", ".txt", ".json", ".rst", ".csv", ".yaml", ".yml", ".docx", ".pdf"}
 SKIP_DIRS = {".git", ".hg", ".svn", "__pycache__", "node_modules", ".venv", "venv", "output",
              "historico_conversas_antigravity"}
 MAX_FILE_BYTES = 2 * 1024 * 1024  # 2 MB por arquivo de texto vinculado
@@ -1079,36 +1079,40 @@ def _iter_linked_text_files(paths, limit_files=200):
                         yield fp
 
 
-def _read_snippet(path, terms):
-    try:
-        if os.path.getsize(path) > MAX_FILE_BYTES:
-            return None
-        with open(path, "r", encoding="utf-8", errors="ignore") as f:
-            text = f.read()
-    except Exception:
-        return None
-    low = text.lower()
-    if not terms:
-        return text[:300].strip()
-    best_pos = -1
-    score = 0
-    for t in terms:
-        cnt = low.count(t)
-        if cnt:
-            score += cnt
-            if best_pos < 0:
-                best_pos = low.find(t)
-    if score == 0:
-        return None
-    start = max(0, best_pos - 120)
-    end = min(len(text), best_pos + 240)
-    snip = text[start:end].replace("\r", "").strip()
-    if start > 0:
-        snip = "…" + snip
-    if end < len(text):
-        snip += "…"
-    return score, snip
-
+STOP=set("a o e de da do das dos em no na nos nas um uma uns umas que com por para se ao aos as os é ser foi como mais mas ou quando muito já eu você ele ela isso esse essa este esta meu minha seu sua sobre entre sem também só pelo pela pelos pelas the and for with that this from are was were has have not but you your can consegue ler dossie dossies doc docs arquivo arquivos".split())
+def _terms(query):
+    raw=[t.lower() for t in re.findall(r"[a-zA-ZÀ-ÿ0-9_-]{2,}",query or "")]
+    out=[]
+    for t in raw:
+        if t not in STOP and t not in out: out.append(t)
+    return out[:24]
+def _read_text(path):
+    if os.path.getsize(path)>8*1024*1024: return ""
+    if path.lower().endswith((".docx",".pdf")):
+        import doc_extract
+        with open(path,"rb") as f: return doc_extract.extract(os.path.basename(path),f.read())[0]
+    with open(path,encoding="utf-8",errors="ignore") as f: return f.read()
+def _chunks(text,size=1400):
+    paras=[x.strip() for x in re.split(r"\n\s*\n",text) if x.strip()]
+    cur=""
+    for para in paras:
+        if len(cur)+len(para)+2>size and cur:
+            yield cur; cur=para[:size]
+        else: cur=(cur+"\n\n"+para).strip()
+    if cur: yield cur
+def _read_snippet(path,terms):
+    try: text=_read_text(path)
+    except Exception: return None
+    if not text: return None
+    name=os.path.basename(path).lower()
+    boost=sum(8 for t in terms if t in name)
+    scored=[]
+    for i,ch in enumerate(_chunks(text)):
+        low=ch.lower(); score=boost+sum(low.count(t)*3 for t in terms)+sum(5 for t in terms if t in low)
+        if score>boost or not terms: scored.append((score,i,ch))
+    if not scored: return None
+    scored.sort(key=lambda x:-x[0])
+    return scored[0][0], scored[0][2][:1400]
 
 def search_universe(uid, query, limit=12, owner="", is_admin=True):
     """Busca referências em todo o guarda-chuva (acontecimentos + pastas/arquivos vinculados)."""
@@ -1116,7 +1120,7 @@ def search_universe(uid, query, limit=12, owner="", is_admin=True):
         data = _load()
         u = _enrich(_require_universe(data, uid, owner, is_admin))
 
-    terms = [t.lower() for t in re.findall(r"[a-zA-ZÀ-ÿ0-9_-]{2,}", query or "")]
+    terms = _terms(query)
     works_by_id = {w["id"]: w for w in u.get("works", [])}
     results = []
 
@@ -1189,6 +1193,14 @@ def search_universe(uid, query, limit=12, owner="", is_admin=True):
     return results[:limit]
 
 
+def pick_universe(query,owner="",is_admin=True):
+    """Sem universo selecionado: escolhe pelo nome/obra citado, ou o único existente."""
+    us=list_universes(owner,is_admin); q=(query or "").lower()
+    for u in us:
+        names=[u.get("name","")]+[w.get("title","") for w in u.get("works") or []]
+        if any(n and n.lower() in q for n in names): return u["id"]
+    return us[0]["id"] if len(us)==1 else ""
+
 def build_lore_context(uid, work_id="", query="", owner="", is_admin=True):
     """Monta bloco de contexto com a estrutura do universo e referências relevantes para a IA."""
     with _lock:
@@ -1207,11 +1219,18 @@ def build_lore_context(uid, work_id="", query="", owner="", is_admin=True):
             mark = " (OBRA ATUAL)" if w["id"] == work_id else ""
             lines.append("  "*int(w.get('depth') or 0)+f"- [{w.get('order', 0)}] {w['title']} ({w.get('role')}){mark}: {w.get('summary') or ''}")
 
-    hits = search_universe(uid, query, limit=8)
+    hits = search_universe(uid, query, limit=14)
+    lines.append("\n[INSTRUÇÕES DE USO DAS FONTES] Os trechos abaixo foram lidos AGORA dos arquivos locais do projeto pelo Studio e já estão nesta consulta: NUNCA peça ao usuário para colar/enviar trecho de arquivo que aparece aqui, nem diga que não consegue abrir Dropbox/arquivo local. Responda a partir destes trechos, citando a fonte no formato [fonte: arquivo]. Separe o que é fato das fontes do que é inferência/sugestão sua. Não confunda o autor/usuário com personagem salvo se a fonte disser isso explicitamente. Se os trechos não bastarem, diga exatamente o que faltou nos arquivos lidos — sem inventar cânone.")
     if hits:
-        lines.append("\nReferências encontradas em todo o universo (verifique coerência cronológica e regras):")
+        lines.append("\nTrechos lidos dos arquivos do projeto (pedaços selecionados pela pergunta):")
+        budget=14000
         for h in hits:
-            lines.append(f"- [{h['work_title']} · {h['work_role']}] {h['title']}: {h['snippet']}")
+            snip=(h.get("snippet") or "")[:1400]
+            if budget<=0: break
+            snip=snip[:budget]; budget-=len(snip)
+            lines.append(f"\n[fonte: {h['title']} · obra {h['work_title']} ({h['work_role']})]\n{snip}")
+    else:
+        lines.append("\nNenhum trecho relevante foi encontrado nos arquivos vinculados para esta pergunta.")
     return "\n".join(lines)
 
 
@@ -1265,7 +1284,7 @@ def list_project_tree(uid, owner="", is_admin=True, limit_files=400):
         u = _enrich(_require_universe(data, uid, owner, is_admin))
 
     # Obras PRIMEIRO, universo por ultimo (catch-all): se o universo
-    # vincula a pasta-mae (ex.: Dropbox/Universo-Exemplo) e cada obra vincula a
+    # vincula a pasta-mae (ex.: Dropbox/Universo Exemplo) e cada obra vincula a
     # subpasta, a deduplicacao global atribuia tudo ao universo e cada
     # obra aparecia com 0 arquivos.
     scopes_def = []
@@ -1273,7 +1292,7 @@ def list_project_tree(uid, owner="", is_admin=True, limit_files=400):
     for w in _sorted_works(u.get("works")):
         paths = list(w.get("linked_paths") or [])
         # Destino fallback de mover/copiar/vincular (_dest_dir): obra sem
-        # pasta vinculada (ou só com arquivo vinculado, ex. Obra-Filha com
+        # pasta vinculada (ou só com arquivo vinculado, ex. Obra Filha com
         # o designdoc) recebe em <project_dir>/arquivos/<obra>. Sem
         # escanear essa pasta aqui, o arquivo movido sumia da arvore.
         if pdir:
@@ -1298,7 +1317,7 @@ def list_project_tree(uid, owner="", is_admin=True, limit_files=400):
     scopes = []
     # Limite POR OBRA/ESCOPO (nao global): o teto global de 400 fazia as
     # primeiras obras na ordem de atribuicao consumirem tudo e as
-    # seguintes (obra-principal, Acessorias...) aparecerem zeradas. Cada escopo
+    # seguintes (obra principal, Cronicas...) aparecerem zeradas. Cada escopo
     # coleta ate limit_files e CONTA o restante (contador real), sem
     # stat/payload dos excedentes. Teto de varredura por escopo protege
     # o Yoga de pasta vinculada gigante: alem dele o contador vira
@@ -1324,9 +1343,9 @@ def list_project_tree(uid, owner="", is_admin=True, limit_files=400):
     # Atribuicao: filhas (mais profundas) antes do pai, senao pai com
     # pasta-mae engole arquivos das filhas na deduplicacao. O escopo do
     # UNIVERSO (work_id vazio) e SEMPRE o ultimo: ele vincula a pasta-mae
-    # (ex. Dropbox/Universo-Exemplo) e, pelo criterio de caminho mais longo, um
+    # (ex. Dropbox/Universo Exemplo) e, pelo criterio de caminho mais longo, um
     # arquivo vinculado longo (dossie .md na raiz) fazia o universo ser
-    # varrido antes das obras e roubar Obra-Principal/Sequencia/Acessorias
+    # varrido antes das obras e roubar Obra Principal/Sequencia/Cronicas
     # na deduplicacao -- obras zeradas e pastas duplicadas na galeria.
     assign_order = sorted(range(len(scopes_def)), key=lambda i: (
         1 if not scopes_def[i][0] else 0,

@@ -585,6 +585,70 @@ function cancelActiveTask(kind) {
   setStatus('⏹ Ação cancelada.');
 }
 
+
+function chatProgressBubble(){
+ const box=document.getElementById('chat-messages');const div=el('div','msg assistant chat-progress');
+ div.setAttribute('role','status');div.setAttribute('aria-live','polite');div.setAttribute('aria-busy','true');
+ const head=el('div','chat-progress-head','⏳ Preparando consulta…');
+ const list=el('ul','chat-progress-list');const foot=el('div','chat-progress-foot');
+ const time=el('span',null,'0s');const cancel=el('button','mini-btn','⏹ Cancelar');cancel.type='button';
+ cancel.onclick=()=>cancelActiveTask('chat');foot.append(time,cancel);div.append(head,list,foot);box.appendChild(div);box.scrollTop=box.scrollHeight;
+ const t0=Date.now();const timer=setInterval(()=>{time.textContent=Math.floor((Date.now()-t0)/1000)+'s decorridos';},500);
+ const labels={preparing:'Preparando consulta',routing:'Decidindo rota da consulta',lore:'Montando contexto do universo/lore',context:'Montando contexto da conversa',web:'Buscando na internet/lugares',saving:'Salvando resposta'};
+ return {div,event(e){
+   let txt=labels[e.stage]||'Consultando';
+   if(e.stage==='skipped')txt='Pulando '+e.label+': '+e.reason;
+   if(e.stage==='waiting')txt='Aguardando rodízio de chave em '+e.label+' ('+e.seconds+'s)';
+   if(e.stage==='trying')txt='Tentando '+e.label+' / '+e.model+' — aguardando resposta';
+   if(e.stage==='connected')txt='Conectado a '+e.label+' / '+e.model+' — aguardando tokens';
+   if(e.stage==='failed')txt=e.label+' / '+e.model+' falhou ('+e.error+') — tentando próximo';
+   if(e.stage==='payment')txt=e.label+' pediu pagamento/saldo — jogado para o fim do rodízio, tentando próximo';
+   if(e.stage==='streaming')txt='Recebendo resposta de '+e.label+' / '+e.model+' — '+e.chars+' caracteres em '+e.chunks+' trecho(s)';
+   head.textContent='⏳ '+txt+'…';setStatus(txt+'...');
+   if(e.stage!=='streaming'||!list.lastChild||list.lastChild.dataset.stage!=='streaming'){
+     const li=el('li',null,txt);li.dataset.stage=e.stage;list.appendChild(li);
+     while(list.children.length>6)list.firstChild.remove();
+   } else list.lastChild.textContent=txt;
+   box.scrollTop=box.scrollHeight;
+ },done(){clearInterval(timer);div.remove();}};
+}
+
+// Provedor pediu pagamento/saldo: a consulta já caiu para o próximo; aqui só pergunta a
+// preferência (último / desabilitar / manter), sem travar nada. Escolha persiste no servidor.
+async function setPaymentPolicy(id, policy) {
+  const r = await fetch('/api/providers/payment-policy', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, policy }) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok || d.ok === false) throw new Error(d.message || ('HTTP ' + r.status));
+  return d;
+}
+function paymentPolicyButtons(id, label, done) {
+  const line = el('div', 'key-line'); line.style.flexWrap = 'wrap';
+  [['last', 'Jogar para o último'], ['disabled', 'Desabilitar'], ['keep', 'Manter como está']].forEach(([policy, txt]) => {
+    const b = el('button', 'mini-btn', txt); b.type = 'button';
+    b.onclick = async () => {
+      line.querySelectorAll('button').forEach(x => x.disabled = true);
+      try { const d = await setPaymentPolicy(id, policy); setStatus(d.message); refreshKeys(); done(d.message); }
+      catch (e) { line.querySelectorAll('button').forEach(x => x.disabled = false); setStatus('Erro: ' + e.message); }
+    };
+    line.appendChild(b);
+  });
+  return line;
+}
+function showPaymentAsks(asks) {
+  const box = document.getElementById('chat-messages');
+  (asks || []).forEach(a => {
+    if (box.querySelector('[data-payment-ask="' + a.provider + '"]')) return;
+    const div = el('div', 'msg assistant payment-ask'); div.dataset.paymentAsk = a.provider;
+    div.setAttribute('role', 'status');
+    div.appendChild(el('div', null, '💳 ' + a.label + ' pediu pagamento/saldo' +
+      (a.message ? ' (“' + String(a.message).slice(0, 140) + '”)' : '') +
+      '. Já joguei para o fim do rodízio e segui com o próximo provedor. O que você prefere?'));
+    div.appendChild(paymentPolicyButtons(a.provider, a.label, msg => { div.textContent = '💳 ' + msg; }));
+    box.appendChild(div);
+  });
+  if ((asks || []).length) box.scrollTop = box.scrollHeight;
+}
+
 async function sendChat() {
   const input = document.getElementById('chat-input');
   const btn = document.getElementById('chat-send');
@@ -622,7 +686,8 @@ async function sendChat() {
 
   btn.disabled = true;
   const signal = beginTask('chat');
-  document.getElementById('status-txt').textContent = 'Consultando ' + model + '...';
+  const progress=chatProgressBubble(); progress.event({stage:'preparing'});
+  const paymentAsks=[];
 
   try {
     const webMode = document.getElementById('web-mode').value;
@@ -637,12 +702,20 @@ async function sendChat() {
       body: JSON.stringify({ conversation_id: currentConv, content, display, model, system: sysPrompt,
                              preset: presetKey, temperature: 0.7, web: webMode, location: location_,
                              universe_id: document.getElementById('chat-universe')?.value || '',
-                             secure: window.isSecureContext }),
+                             secure: window.isSecureContext, progress:true }),
       signal
     });
-    const data = await resp.json().catch(() => ({}));
+    let data={};
+    if((resp.headers.get('content-type')||'').includes('ndjson')&&resp.body){
+      const reader=resp.body.getReader(),dec=new TextDecoder();let buf='';
+      for(;;){const {done,value}=await reader.read();if(done)break;buf+=dec.decode(value,{stream:true});
+        let i;while((i=buf.indexOf('\n'))>=0){const line=buf.slice(0,i);buf=buf.slice(i+1);if(!line.trim())continue;
+          const e=JSON.parse(line);if(e.stage==='done')data=e.data||{};else {progress.event(e);if(e.stage==='payment'&&e.ask)paymentAsks.push({provider:e.provider,label:e.label,message:e.message});}}}
+      if(buf.trim()){const e=JSON.parse(buf);if(e.stage==='done')data=e.data||{};}
+    } else data=await resp.json().catch(()=>({}));
+    (data.payment_asks || []).forEach(a => { if (!paymentAsks.some(x => x.provider === a.provider)) paymentAsks.push(a); });
     if (!resp.ok || !data.ok) {
-      throw new Error(data.message || ('HTTP ' + resp.status));
+      const err = new Error(data.message || ('HTTP ' + resp.status)); err.paymentAsks = paymentAsks; throw err;
     }
     const reply = data.reply || '(Sem conteúdo)';
     const usedModel = data.model || model;
@@ -664,15 +737,18 @@ async function sendChat() {
     if (wasNew || data.compacting) loadConversations(currentConv);
     if (data.compacting) setTimeout(() => { if (currentConv === data.conversation_id) fetch('/api/conversations/' + currentConv).then(r => r.json()).then(d => { if (d.ok) { convData = d.conversation; fillMemory(); } }); }, 20000);
     refreshKeys();
+    showPaymentAsks(paymentAsks);
   } catch (err) {
     if (isAbort(err)) {
       if (!input.value.trim()) input.value = prompt;
       setStatus('⏹ Pedido cancelado (texto devolvido para a caixa).');
     } else {
       addMessage('assistant', 'Erro: ' + err.message, 'Falha');
+      showPaymentAsks(err.paymentAsks || paymentAsks);
       document.getElementById('status-txt').textContent = 'Erro na requisição';
     }
   } finally {
+    progress.done();
     endTask('chat', signal);
     btn.disabled = false;
   }
@@ -2777,6 +2853,7 @@ function renderProviders(data) {
     head.appendChild(title);
     let state = 'ATIVO';
     if (p.hidden) state = 'REMOVIDO';
+    else if (p.payment_policy === 'disabled') state = 'DESABILITADO · PAGAMENTO';
     else if (p.disabled) state = 'DESLIGADO';
     else if (!p.configured) state = p.local ? 'DESATIVADO' : 'SEM CHAVE';
     else if (!p.available) state = 'EM ESPERA' + (p.cooldown_seconds ? ' · volta em ' + fmtWait(p.cooldown_seconds) : '');
@@ -2792,6 +2869,17 @@ function renderProviders(data) {
       return;
     }
     if (p.disabled) card.appendChild(el('div', 'prov-row', '⏸ Desligado por você: não participa do rodízio. Use ✎ para ligar de novo.'));
+    if (p.payment_pending || p.payment_policy) {
+      const polTxt = { last: 'por último no rodízio', disabled: 'desabilitado', keep: 'mantido na posição normal' }[p.payment_policy];
+      card.appendChild(el('div', 'prov-err', '💳 Pediu pagamento/saldo' +
+        (p.payment_message ? ' (“' + String(p.payment_message).slice(0, 140) + '”)' : '') +
+        (p.payment_pending ? '. Está por último enquanto você não decide — o que prefere?' : ' — preferência: ' + polTxt + '.')));
+      if (canAdmin()) {
+        const holder = el('div');
+        holder.appendChild(paymentPolicyButtons(p.id, p.label, () => loadProviders(true)));
+        card.appendChild(holder);
+      }
+    }
     if (p.user_model) card.appendChild(row('Modelo fixo', p.user_model));
 
     if (!p.configured) {
@@ -4265,6 +4353,60 @@ async function loadAccess() {
   }
   box.appendChild(us);
 
+  // ---- Máquinas pareadas + deglutidor remoto (fase 0 entre máquinas)
+  const ms = section('Máquinas pareadas (deglutidor entre máquinas)');
+  ms.appendChild(el('div', 'prov-row', 'Outra máquina pareada pode pedir só trechos com fonte dos projetos deste PC (escopo deglutidor) — nunca arquivo inteiro, nunca admin. Token próprio por máquina, com prazo e revogação individual. Só via Tailscale ou HTTPS.'));
+  const mm = el('div', 'key-msg');
+  (d.machines || []).forEach(m => {
+    const line = el('div', 'user-line');
+    const exp = m.expires ? new Date(m.expires * 1000).toLocaleDateString() : '?';
+    const seen = m.last_seen ? new Date(m.last_seen * 1000).toLocaleString() : 'nunca';
+    line.appendChild(el('strong', null, m.name));
+    line.appendChild(el('span', null, ` ${(m.scopes || []).join(', ')} · vence ${exp} · último acesso ${seen}` + (m.revoked ? ' · REVOGADA' : '')));
+    if (!m.revoked) {
+      const ren = el('button', 'mini-btn', 'Renovar 90 dias');
+      const rev = el('button', 'mini-btn danger', 'Revogar');
+      ren.onclick = async () => { try { const r = await accessPost('machines', { action: 'renew', id: m.id }); mm.className = 'key-msg ok'; mm.textContent = r.message; setTimeout(loadAccess, 800); } catch (e) { mm.className = 'key-msg err'; mm.textContent = e.message; } };
+      rev.onclick = async () => { if (!confirm('Revogar a máquina ' + m.name + '? O token dela para de funcionar na hora.')) return; try { const r = await accessPost('machines', { action: 'revoke', id: m.id }); mm.className = 'key-msg ok'; mm.textContent = r.message; setTimeout(loadAccess, 800); } catch (e) { mm.className = 'key-msg err'; mm.textContent = e.message; } };
+      line.appendChild(ren); line.appendChild(rev);
+    }
+    ms.appendChild(line);
+  });
+  const mf = el('div', 'user-line');
+  const mn = el('input'); mn.placeholder = 'nome da máquina (ex.: Sauron)'; mn.style.width = '200px'; mn.setAttribute('aria-label', 'Nome da máquina a parear');
+  const mb = el('button', 'mini-btn key-save', 'Gerar código de pareamento');
+  mb.onclick = async () => {
+    try {
+      const r = await accessPost('machines', { action: 'pair_code', name: mn.value.trim() });
+      mm.className = 'key-msg ok';
+      mm.textContent = r.message + ' Código (digite na outra máquina, não aparece de novo): ' + r.code;
+      mn.value = '';
+    } catch (e) { mm.className = 'key-msg err'; mm.textContent = e.message; }
+  };
+  mf.appendChild(mn); mf.appendChild(mb);
+  ms.appendChild(mf);
+  const rem = d.deglutidor_remoto || {};
+  ms.appendChild(el('div', 'prov-row', rem.has_token
+    ? ('Deglutidor remoto LIGADO: os trechos vêm de ' + rem.url + ' (se ela não responder, usa os arquivos locais).')
+    : 'Deglutidor remoto desligado: os trechos vêm dos arquivos deste PC. Para usar outra máquina, gere o código nela e pareie aqui:'));
+  const rf = el('div', 'user-line');
+  const ru = el('input'); ru.placeholder = 'http://outra-maquina:9090'; ru.style.width = '240px'; ru.value = rem.url || ''; ru.setAttribute('aria-label', 'Endereço do outro Studio');
+  const rc = el('input'); rc.placeholder = 'código XXXX-XXXX'; rc.style.width = '150px'; rc.setAttribute('aria-label', 'Código de pareamento');
+  const rb = el('button', 'mini-btn key-save', 'Parear com a outra máquina');
+  rb.onclick = async () => {
+    try { const r = await accessPost('machines', { action: 'remote_pair', url: ru.value.trim(), code: rc.value.trim() }); mm.className = 'key-msg ok'; mm.textContent = r.message; rc.value = ''; setTimeout(loadAccess, 1000); }
+    catch (e) { mm.className = 'key-msg err'; mm.textContent = e.message; }
+  };
+  rf.appendChild(ru); rf.appendChild(rc); rf.appendChild(rb);
+  if (rem.has_token) {
+    const off = el('button', 'mini-btn danger', 'Desligar remoto');
+    off.onclick = async () => { try { const r = await accessPost('machines', { action: 'remote_clear' }); mm.className = 'key-msg ok'; mm.textContent = r.message; setTimeout(loadAccess, 800); } catch (e) { mm.className = 'key-msg err'; mm.textContent = e.message; } };
+    rf.appendChild(off);
+  }
+  ms.appendChild(rf);
+  ms.appendChild(mm);
+  box.appendChild(ms);
+
   // ---- Modo Sem IA (Offline / Tradicional)
   const aiS = section('Recursos de IA (Modo Offline / Tradicional)');
   const aiLbl = el('label', 'prov-row');
@@ -4400,6 +4542,110 @@ window.btToggleLightMode = function () {
   localStorage.setItem('bt_light_mode', window.btIsLightMode() ? '0' : '1');
   window.btApplyThemeMode();
 };
+
+
+// Tela cheia + layout forçado (v1.13.7): Automático segue a largura;
+// Mobile/Desktop reescrevem as media queries mobile do CSS principal
+// (<=900px / altura<=520) para sempre/nunca, num <style> inline — sem duplicar CSS.
+// (blob: em <link> era bloqueado pela CSP style-src 'self' e derrubava todo o CSS.)
+window.btTransformLayoutCss = function (css, mode) {
+  if (mode !== 'mobile' && mode !== 'desktop') return css;
+  return css.replace(/@media[^{]+/g, function (q) {
+    var m = q.match(/max-width:\s*(\d+)px/);
+    var mobileQ = (m && +m[1] <= 900) || /max-height:\s*520px/.test(q);
+    var desktopQ = /min-width:\s*769px/.test(q);
+    if (mobileQ) return mode === 'mobile' ? '@media all ' : '@media (max-width: 0px) ';
+    if (desktopQ) return mode === 'desktop' ? '@media all ' : '@media (max-width: 0px) ';
+    return q;
+  });
+};
+var _btCssCache = null;
+var _btLayoutSeq = 0;
+var _btLayoutApplied = null;
+window.btLayoutMode = function () {
+  try { var v = localStorage.getItem('bt_layout_mode'); return (v === 'mobile' || v === 'desktop') ? v : 'auto'; } catch (e) { return 'auto'; }
+};
+// Check pos-troca: o CSS principal esta mesmo aplicado? (variavel --bg
+// definida e fundo do body pintado; sem CSS os dois somem.)
+window.btLayoutCssOk = function () {
+  try {
+    var bgVar = getComputedStyle(document.documentElement).getPropertyValue('--bg').trim();
+    var bodyBg = getComputedStyle(document.body).backgroundColor;
+    return !!bgVar && !!bodyBg && bodyBg !== 'transparent' && bodyBg !== 'rgba(0, 0, 0, 0)';
+  } catch (e) { return false; }
+};
+window.btApplyLayoutMode = async function () {
+  var seq = ++_btLayoutSeq;
+  var mode = window.btLayoutMode();
+  document.body.classList.toggle('bt-force-mobile', mode === 'mobile');
+  document.body.classList.toggle('bt-force-desktop', mode === 'desktop');
+  document.body.dataset.layoutMode = mode;
+  var sel = document.getElementById('cfg-layout-mode');
+  if (sel) sel.value = mode;
+  var link = document.getElementById('bt-main-css');
+  if (!link) return false;
+  var style = document.getElementById('bt-layout-css');
+  // Folha unica inline depois da primeira troca: voltar ao Automatico
+  // poe o CSS ORIGINAL no <style>, sem reativar o <link> — reativar
+  // link.disabled=false nao reaplicava a folha no Chrome (v1.13.9:
+  // alternar entre os 3 e voltar ao Automatico = Studio sem CSS).
+  if (mode === 'auto' && !style) {
+    link.disabled = false;
+  } else {
+    try {
+      if (!_btCssCache) {
+        var resp = await fetch('/ui/studio.css');
+        if (!resp.ok) throw new Error('css ' + resp.status);
+        _btCssCache = await resp.text();
+        if (_btCssCache.length < 1000 || _btCssCache.indexOf('@media') < 0) throw new Error('css invalido');
+      }
+      if (seq !== _btLayoutSeq) return false; // troca mais nova venceu
+      if (!style) { style = document.createElement('style'); style.id = 'bt-layout-css'; document.head.appendChild(style); }
+      style.textContent = mode === 'auto' ? _btCssCache : window.btTransformLayoutCss(_btCssCache, mode);
+      link.disabled = true;
+    } catch (e) {
+      if (seq !== _btLayoutSeq) return false;
+      if (style) style.remove();
+      link.disabled = false;
+    }
+  }
+  setTimeout(function () { window.dispatchEvent(new Event('resize')); }, 60);
+  // Confere depois do paint; quem chamou decide o rollback.
+  await new Promise(function (r) { requestAnimationFrame(function () { setTimeout(r, 30); }); });
+  if (seq !== _btLayoutSeq) return false;
+  var ok = window.btLayoutCssOk();
+  if (ok) _btLayoutApplied = mode;
+  return ok;
+};
+window.btSetLayoutMode = async function (mode) {
+  var prev = _btLayoutApplied || window.btLayoutMode();
+  try { localStorage.setItem('bt_layout_mode', mode); } catch (e) {}
+  var ok = await window.btApplyLayoutMode();
+  if (!ok && window.btLayoutMode() === mode && prev !== mode) {
+    // CSS nao aplicou: volta sozinho ao modo anterior que funcionava.
+    try { localStorage.setItem('bt_layout_mode', prev); } catch (e) {}
+    var back = await window.btApplyLayoutMode();
+    var msg = document.getElementById('cfg-start-msg');
+    if (msg) msg.textContent = back
+      ? 'O modo de layout não aplicou e voltou sozinho ao anterior.'
+      : 'O modo de layout não aplicou; recarregue a página se a interface ficar sem estilo.';
+  }
+};
+window.btSyncFullscreenBtn = function () {
+  var on = !!document.fullscreenElement;
+  var btn = document.getElementById('cfg-fullscreen-btn');
+  if (btn) { btn.setAttribute('aria-pressed', on ? 'true' : 'false'); btn.classList.toggle('on', on); btn.textContent = on ? '⛶ Sair da tela cheia' : '⛶ Tela cheia'; }
+};
+window.btToggleFullscreen = async function () {
+  var msg = document.getElementById('cfg-start-msg');
+  try {
+    if (document.fullscreenElement) await document.exitFullscreen();
+    else if (document.documentElement.requestFullscreen) await document.documentElement.requestFullscreen();
+    else if (msg) msg.textContent = 'Tela cheia não é permitida neste navegador/aparelho — use o modo App instalado.';
+  } catch (e) { if (msg) msg.textContent = 'O navegador recusou a tela cheia (permissão/gesto). Tente de novo pelo botão.'; }
+  window.btSyncFullscreenBtn();
+};
+document.addEventListener('fullscreenchange', function () { window.btSyncFullscreenBtn(); window.dispatchEvent(new Event('resize')); });
 
 window.btToggleMobNav = function () {
   document.body.classList.toggle('mob-nav-open');
@@ -5232,6 +5478,8 @@ loadMe();
 window.btApplyAiMode();
 window.btApplyThemeMode();
 window.btApplyFrameCompact();
+window.btApplyLayoutMode();
+window.btSyncFullscreenBtn();
 
 (function applyInitialViewParam() {
   const v = new URLSearchParams(window.location.search).get('view');
