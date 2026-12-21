@@ -3,6 +3,20 @@
 <!-- changelog-publico-resumido -->
 > Versao resumida: inclusoes de recursos e correcoes de usabilidade e desempenho.
 
+## v1.15.0 — 2026-12-21
+- **Fechamento stable da série 1.x**
+- **IA local opcional**
+- Daqui em diante, a série 1.x recebe só correções de bugs e segurança.
+
+## v1.14.1 — 2026-12-21
+- **Projetos `.btproj` sem `.zip` + importação grande local**
+- **Runner Local (GGUF)**
+- **Editor de imagens**
+
+## v1.14.0 — 2026-12-21
+- **Runner Local GGUF integrado (opcional, fora do git/.exe)**
+- **Desativar IA fecha o acesso remoto**
+
 ## v1.13.15 — 2026-12-21
 - **Deglutidor na aba Provedores + desativar IA desliga badge/deglutidor**
 

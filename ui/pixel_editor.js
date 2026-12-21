@@ -5461,7 +5461,7 @@
   // emite caminho+texto do balão e <pattern> da retícula quando não
   // há máscara/clipping/quadro/blend (senão rasteriza nomeando).
   // Editor de imagens apenas; animação/vídeo fora (modelo próprio).
-  const BALLOON_SHAPES = ['ellipse', 'roundrect', 'rect', 'cloud', 'burst', 'thought'];
+  const BALLOON_SHAPES = ['ellipse', 'roundrect', 'rect', 'cloud', 'burst', 'thought', 'custom'];
   const TONE_PATTERNS = ['dots', 'lines', 'cross', 'grid', 'custom'];
   // Retícula personalizada (complemento 3.1): imagem do usuário como
   // tile repetido. Biblioteca própria do usuário no servidor
@@ -5613,13 +5613,31 @@
       lineHeight: comicRound(clampNum(src.lineHeight, 0.8, 2.5, 1.15)),
     };
   }
+  function normalizeBalloonCustomShape(cs) {
+    if (!cs || typeof cs !== 'object' || !Array.isArray(cs.points)) return null;
+    const pts = [];
+    for (const p of cs.points.slice(0, 128)) {
+      if (!Array.isArray(p) || p.length < 2) continue;
+      const x = Number(p[0]), y = Number(p[1]);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+      pts.push([comicRound(clampNum(x, -1.5, 1.5, 0)),
+                comicRound(clampNum(y, -1.5, 1.5, 0))]);
+    }
+    if (pts.length < 3) return null;
+    const id = /^[A-Za-z0-9_-]{1,64}$/.test(String(cs.id || ''))
+      ? String(cs.id) : '';
+    return { id, name: String(cs.name || 'Personalizado').slice(0, 60), points: pts };
+  }
   function normalizeBalloon(value) {
     if (!value || typeof value !== 'object') return null;
     if (value.version != null && value.version !== 1) return null;
     const tail = (value.tail && typeof value.tail === 'object') ? value.tail : {};
-    return {
+    const customShape = normalizeBalloonCustomShape(value.customShape);
+    let shape = BALLOON_SHAPES.includes(value.shape) ? value.shape : 'ellipse';
+    if (shape === 'custom' && !customShape) shape = 'ellipse';
+    const out = {
       version: 1,
-      shape: BALLOON_SHAPES.includes(value.shape) ? value.shape : 'ellipse',
+      shape,
       cx: comicRound(clampNum(value.cx, -8192, 16384, 0)),
       cy: comicRound(clampNum(value.cy, -8192, 16384, 0)),
       rx: comicRound(clampNum(value.rx, 8, 8192, 120)),
@@ -5636,6 +5654,8 @@
       },
       textData: normalizeBalloonText(value.textData),
     };
+    if (customShape) out.customShape = customShape;
+    return out;
   }
   function balloonDefaults(w, h) {
     const rx = Math.max(40, Math.round(Math.min(w, h) * 0.22));
@@ -5704,10 +5724,21 @@
              overflow: !fits(lines, size),
              height: lines.length * size * n.textData.lineHeight };
   }
-  // Contorno da forma como pontos (nuvem/estouro = raio ondulado;
-  // pensamento = elipse; retângulos = cantos). Serve canvas e SVG.
+  function balloonHash(i, salt) {
+    const x = Math.sin((i + 1) * 12.9898 + salt * 78.233) * 43758.5453;
+    return x - Math.floor(x);
+  }
+  // Contorno da forma como pontos (nuvem = ondulado; estouro = arcos
+  // côncavos irregulares com pontas agudas; personalizado = vetor
+  // normalizado). Serve canvas, prévia e SVG.
   function balloonShapePoints(b, segments) {
     const n = normalizeBalloon(b);
+    if (n.shape === 'custom' && n.customShape) {
+      return n.customShape.points.map(p => [
+        comicRound(n.cx + p[0] * n.rx),
+        comicRound(n.cy + p[1] * n.ry),
+      ]);
+    }
     const seg = Math.max(12, Math.min(128, Math.round(segments || 64)));
     if (n.shape === 'rect' || n.shape === 'roundrect') {
       const r = n.shape === 'rect' ? 0 : Math.min(n.rx, n.ry) * 0.35;
@@ -5719,12 +5750,39 @@
       ].forEach(p => pts.push([comicRound(p[0]), comicRound(p[1])]));
       return pts;
     }
+    if (n.shape === 'burst') {
+      const spikes = 18, sub = 5;
+      const stepA = (Math.PI * 2) / spikes;
+      const sp = [];
+      for (let k = 0; k < spikes; k++) {
+        const a = k * stepA + (balloonHash(k, 1) - 0.5) * stepA * 0.42;
+        const r = 0.94 + balloonHash(k, 2) * 0.22;
+        sp.push({ a, r, x: n.cx + Math.cos(a) * n.rx * r, y: n.cy + Math.sin(a) * n.ry * r });
+      }
+      const pts = [];
+      for (let k = 0; k < spikes; k++) {
+        const p0 = sp[k], p1 = sp[(k + 1) % spikes];
+        let da = p1.a - p0.a;
+        if (da <= 0) da += Math.PI * 2;
+        const am = p0.a + da * (0.5 + (balloonHash(k, 3) - 0.5) * 0.14);
+        const rc = 0.52 + balloonHash(k, 4) * 0.18;
+        const cx = n.cx + Math.cos(am) * n.rx * rc;
+        const cy = n.cy + Math.sin(am) * n.ry * rc;
+        for (let s = 0; s < sub; s++) {
+          const t = s / sub, u = 1 - t;
+          pts.push([
+            comicRound(u * u * p0.x + 2 * u * t * cx + t * t * p1.x),
+            comicRound(u * u * p0.y + 2 * u * t * cy + t * t * p1.y),
+          ]);
+        }
+      }
+      return pts;
+    }
     const pts = [];
     for (let i = 0; i < seg; i++) {
       const a = i / seg * Math.PI * 2;
       let f = 1;
       if (n.shape === 'cloud') f = 1 + 0.09 * Math.sin(a * 9);
-      else if (n.shape === 'burst') f = (i % 2 ? 0.82 : 1.08);
       pts.push([comicRound(n.cx + Math.cos(a) * n.rx * f),
                 comicRound(n.cy + Math.sin(a) * n.ry * f)]);
     }
@@ -14953,6 +15011,109 @@
 
   // Diálogo sob demanda (balão/retícula/moldura) com prévia ao vivo;
   // aplicar = um undo; cancelar restaura os parâmetros.
+  const BALLOON_LIB_KEY = 'bt_custom_balloons_v1';
+  function balloonLibLoad() {
+    try {
+      const arr = JSON.parse(localStorage.getItem(BALLOON_LIB_KEY) || '[]');
+      return Array.isArray(arr) ? arr.map(normalizeBalloonCustomShape).filter(Boolean).slice(0, 80) : [];
+    } catch (_) { return []; }
+  }
+  function balloonLibSaveAll(items) {
+    try { localStorage.setItem(BALLOON_LIB_KEY, JSON.stringify((items || []).slice(0, 80))); } catch (_) {}
+  }
+  function rdpSimplify(pts, eps) {
+    if (pts.length <= 4) return pts;
+    const dist = (p, a, b) => {
+      const dx = b[0] - a[0], dy = b[1] - a[1], l2 = dx * dx + dy * dy;
+      if (!l2) return Math.hypot(p[0] - a[0], p[1] - a[1]);
+      const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2));
+      return Math.hypot(p[0] - (a[0] + t * dx), p[1] - (a[1] + t * dy));
+    };
+    let maxD = 0, idx = 0;
+    for (let i = 1; i < pts.length - 1; i++) {
+      const d = dist(pts[i], pts[0], pts[pts.length - 1]);
+      if (d > maxD) { maxD = d; idx = i; }
+    }
+    if (maxD > eps) {
+      const left = rdpSimplify(pts.slice(0, idx + 1), eps);
+      const right = rdpSimplify(pts.slice(idx), eps);
+      return left.slice(0, -1).concat(right);
+    }
+    return [pts[0], pts[pts.length - 1]];
+  }
+  async function vectorizeBalloonSrc(src, rawName) {
+    const img = await new Promise((res, rej) => {
+      const im = new Image();
+      im.crossOrigin = 'anonymous';
+      im.onload = () => res(im);
+      im.onerror = () => rej(new Error('Falha ao carregar imagem do balão'));
+      im.src = src;
+    });
+    const maxS = 180, pad = 4;
+    const sc = Math.min(1, maxS / Math.max(1, img.naturalWidth || img.width, img.naturalHeight || img.height));
+    const iw = Math.max(8, Math.round((img.naturalWidth || img.width) * sc));
+    const ih = Math.max(8, Math.round((img.naturalHeight || img.height) * sc));
+    const W = iw + pad * 2, H = ih + pad * 2;
+    const c = document.createElement('canvas'); c.width = W; c.height = H;
+    const ctx = c.getContext('2d');
+    ctx.drawImage(img, pad, pad, iw, ih);
+    const data = ctx.getImageData(0, 0, W, H).data;
+    let transp = 0;
+    for (let i = 3; i < data.length; i += 4) if (data[i] < 200) transp++;
+    const fg = new Uint8Array(W * H);
+    if (transp > W * H * 0.05) {
+      for (let i = 0; i < W * H; i++) fg[i] = data[i * 4 + 3] >= 128 ? 1 : 0;
+    } else {
+      // Fundo opaco (ex.: balão preto-no-branco): flood-fill pelo exterior claro
+      const vis = new Uint8Array(W * H);
+      const q = [0]; vis[0] = 1;
+      const isBg = idx => {
+        const a = data[idx * 4 + 3];
+        if (a < 128) return true;
+        const lum = 0.299 * data[idx * 4] + 0.587 * data[idx * 4 + 1] + 0.114 * data[idx * 4 + 2];
+        return lum > 205;
+      };
+      for (let head = 0; head < q.length; head++) {
+        const p = q[head], x = p % W, y = (p - x) / W;
+        const nb = [x > 0 ? p - 1 : -1, x + 1 < W ? p + 1 : -1, y > 0 ? p - W : -1, y + 1 < H ? p + W : -1];
+        for (const n of nb) if (n >= 0 && !vis[n] && isBg(n)) { vis[n] = 1; q.push(n); }
+      }
+      for (let i = 0; i < W * H; i++) fg[i] = vis[i] ? 0 : 1;
+    }
+    let sx = -1, sy = -1;
+    outer: for (let y = 1; y < H - 1; y++) {
+      for (let x = 1; x < W - 1; x++) {
+        if (fg[y * W + x]) { sx = x; sy = y; break outer; }
+      }
+    }
+    if (sx < 0) throw new Error('Nenhuma forma de balão detectada na imagem.');
+    // Moore-Neighbor contour trace
+    const dirs = [[0, -1], [1, -1], [1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1]];
+    const contour = [];
+    let cx = sx, cy = sy, back = 6;
+    for (let step = 0; step < W * H * 2; step++) {
+      contour.push([cx, cy]);
+      let found = false;
+      for (let k = 0; k < 8; k++) {
+        const d = (back + 1 + k) % 8;
+        const nx = cx + dirs[d][0], ny = cy + dirs[d][1];
+        if (nx >= 0 && nx < W && ny >= 0 && ny < H && fg[ny * W + nx]) {
+          cx = nx; cy = ny; back = (d + 4) % 8; found = true; break;
+        }
+      }
+      if (!found || (cx === sx && cy === sy && contour.length > 4)) break;
+    }
+    if (contour.length < 8) throw new Error('Contorno muito pequeno para vetorizar.');
+    let eps = 1.6, simp = rdpSimplify(contour, eps);
+    while (simp.length > 96 && eps < 16) { eps *= 1.35; simp = rdpSimplify(contour, eps); }
+    let x0 = W, y0 = H, x1 = 0, y1 = 0;
+    simp.forEach(([x, y]) => { if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; });
+    const mx = (x0 + x1) / 2, my = (y0 + y1) / 2;
+    const hw = Math.max(1, (x1 - x0) / 2), hh = Math.max(1, (y1 - y0) / 2);
+    const points = simp.map(([x, y]) => [comicRound((x - mx) / hw), comicRound((y - my) / hh)]);
+    const cleanName = String(rawName || 'Balão').replace(/\.[^.]+$/, '').slice(0, 60) || 'Balão';
+    return normalizeBalloonCustomShape({ id: 'bln_' + Date.now().toString(36), name: cleanName, points });
+  }
   function openComicDialog(kind, layer, isNew) {
     const old = document.getElementById('ed-comic-dialog');
     if (old) old.remove();
@@ -14961,7 +15122,7 @@
     const ov = document.createElement('div');
     ov.id = 'ed-comic-dialog';
     ov.className = 'overlay';
-    ov.style.cssText = 'display:flex;z-index:120';
+    ov.style.cssText = 'display:flex;z-index:120;background:rgba(0,0,0,0.18)';
     const esc = v => String(v).replace(/[&<>"]/g,
       c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
     const fonts = (window.BtTextArt && BtTextArt.fontNames)
@@ -14970,12 +15131,15 @@
     if (kind === 'balloon') {
       const b = normalizeBalloon(layer.balloon);
       fields =
-        '<label style="display:block">Texto do balão<textarea data-k="text" rows="3" style="width:100%">' + esc(b.textData.text) + '</textarea></label>' +
+        '<div class="row" style="gap:10px;align-items:stretch;flex-wrap:wrap">' +
+        '<label style="display:block;flex:1;min-width:220px">Texto do balão<textarea data-k="text" rows="3" style="width:100%">' + esc(b.textData.text) + '</textarea></label>' +
+        '<div style="display:flex;flex-direction:column;align-items:center;gap:2px"><span style="font-size:11px;opacity:.75">Prévia</span>' +
+        '<canvas data-k="balloon-prev" width="190" height="104" style="background:repeating-conic-gradient(#333 0% 25%,#262626 0% 50%) 0 0/14px 14px;border:1px solid var(--border,#444);border-radius:6px"></canvas></div></div>' +
         '<div class="row" style="gap:8px;flex-wrap:wrap">' +
         '<label>Forma <select data-k="shape">' +
         [['ellipse', 'Elipse (fala)'], ['roundrect', 'Retângulo arredondado'],
          ['rect', 'Retângulo (narração)'], ['cloud', 'Nuvem'],
-         ['burst', 'Estouro (grito)'], ['thought', 'Pensamento']]
+         ['burst', 'Estouro (grito)'], ['thought', 'Pensamento'], ['custom', '★ Balão personalizado']]
           .map(([v, t]) => '<option value="' + v + '"' + (b.shape === v ? ' selected' : '') + '>' + t + '</option>').join('') +
         '</select></label>' +
         '<label>Fonte <select data-k="font">' +
@@ -14990,6 +15154,19 @@
         '<label>Texto <input data-k="color" type="color" value="' + b.textData.color + '"></label>' +
         '<label>Espessura <input data-k="strokeWidth" type="number" min="0" max="64" step="0.5" value="' + b.strokeWidth + '" style="width:56px"></label>' +
         '<label><input data-k="tailHidden" type="checkbox"' + (b.tail.hidden ? ' checked' : '') + '> Sem rabinho</label></div>' +
+        '<fieldset style="border:1px solid var(--border,#444);border-radius:8px;padding:7px">' +
+        '<legend style="font-size:11.5px">★ Importar balões personalizados (vetoriza/normaliza)</legend>' +
+        '<div class="row" style="gap:6px;flex-wrap:wrap">' +
+        '<select data-k="blib-list" size="2" style="flex:1;min-width:150px" aria-label="Balões personalizados"></select>' +
+        '<button type="button" class="mini-btn" data-blib="import-file">📂 Importar imagem/SVG…</button>' +
+        '<button type="button" class="mini-btn" data-blib="gallery">🖼 Da Galeria…</button>' +
+        '<button type="button" class="mini-btn" data-blib="project">📁 Do projeto…</button>' +
+        '<button type="button" class="mini-btn" data-blib="delete">🗑 Excluir</button></div>' +
+        '<div data-k="blib-source" class="row" style="gap:6px;margin-top:6px" hidden>' +
+        '<select data-k="blib-source-list" size="4" style="flex:1" aria-label="Imagens da fonte"></select>' +
+        '<button type="button" class="mini-btn" data-blib="source-choose">Vetorizar escolhida</button></div>' +
+        '<input data-k="blib-file" type="file" accept="image/*,.svg" hidden>' +
+        '<div data-k="blib-status" style="font-size:11.5px;opacity:.8;margin-top:3px"></div></fieldset>' +
         '<div data-k="warn" style="color:#ffb74d;font-size:12px"></div>';
     } else if (kind === 'tone') {
       const t = normalizeTone(layer.tone);
@@ -15053,7 +15230,7 @@
     }
     const titles = { balloon: '💬 Balão', tone: '▒ Retícula (screentone)', panel: '▭ Moldura do quadro' };
     ov.innerHTML = '<div class="login-box" style="width:min(560px,96vw);max-height:92vh;overflow:auto;gap:8px" role="dialog" aria-label="' + titles[kind] + '">' +
-      '<div class="row" style="justify-content:space-between"><strong>' + titles[kind] +
+      '<div class="row" data-drag-handle style="justify-content:space-between;cursor:move;user-select:none" title="Arraste para mover"><strong>' + titles[kind] +
       ' <span style="font-weight:400;opacity:.7;font-size:11.5px">(editável, salvo no .btpic)</span></strong>' +
       '<button class="mini-btn" data-act="cancel">✕</button></div>' + fields +
       '<div class="row" style="justify-content:flex-end;gap:6px">' +
@@ -15247,6 +15424,11 @@
       if (kind === 'balloon') {
         const b = normalizeBalloon(layer.balloon);
         b.shape = q('shape').value;
+        if (b.shape === 'custom' && !b.customShape) {
+          const list = balloonLibLoad();
+          if (list.length) b.customShape = list[0];
+          else b.shape = 'ellipse';
+        }
         b.fill = q('fill').value; b.stroke = q('stroke').value;
         b.strokeWidth = Number(q('strokeWidth').value) || 0;
         b.tail.hidden = q('tailHidden').checked;
@@ -15285,6 +15467,41 @@
       if (kind === 'balloon') {
         layer.balloon = readParams(); touchComic(layer);
         const layout = renderBalloonLayer(layer);
+        const bp = q('balloon-prev');
+        if (bp) {
+          const pctx = bp.getContext('2d');
+          pctx.clearRect(0, 0, bp.width, bp.height);
+          const pb = normalizeBalloon({
+            ...layer.balloon,
+            cx: bp.width / 2, cy: bp.height * 0.44, rx: 68, ry: 34,
+            tail: { ...layer.balloon.tail, x: bp.width * 0.34, y: bp.height * 0.92, width: 14 },
+          });
+          pctx.save(); pctx.lineJoin = 'round';
+          if (!pb.tail.hidden && pb.shape !== 'thought') {
+            const g = balloonTailGeometry(pb);
+            pctx.beginPath(); pctx.moveTo(g.baseA[0], g.baseA[1]);
+            pctx.quadraticCurveTo(g.ctrlA[0], g.ctrlA[1], g.tip[0], g.tip[1]);
+            pctx.quadraticCurveTo(g.ctrlB[0], g.ctrlB[1], g.baseB[0], g.baseB[1]);
+            pctx.closePath(); pctx.fillStyle = pb.fill; pctx.fill();
+            if (pb.strokeWidth > 0) { pctx.strokeStyle = pb.stroke; pctx.lineWidth = Math.min(4, pb.strokeWidth); pctx.stroke(); }
+          }
+          balloonPath(pctx, pb);
+          pctx.fillStyle = pb.fill; pctx.fill();
+          if (pb.strokeWidth > 0) { pctx.strokeStyle = pb.stroke; pctx.lineWidth = Math.min(4, pb.strokeWidth); pctx.stroke(); }
+          if (!pb.tail.hidden && pb.shape === 'thought') {
+            [0.45, 0.72, 0.92].forEach((t, i) => {
+              pctx.beginPath();
+              pctx.arc(pb.cx + (pb.tail.x - pb.cx) * t, pb.cy + (pb.tail.y - pb.cy) * t, Math.max(2, 6 - i * 1.5), 0, Math.PI * 2);
+              pctx.fillStyle = pb.fill; pctx.fill();
+              if (pb.strokeWidth > 0) { pctx.strokeStyle = pb.stroke; pctx.lineWidth = 1.5; pctx.stroke(); }
+            });
+          }
+          pctx.fillStyle = pb.textData.color;
+          pctx.font = (pb.textData.italic ? 'italic ' : '') + (pb.textData.bold ? 'bold ' : '') + '13px "' + pb.textData.font + '", sans-serif';
+          pctx.textAlign = 'center'; pctx.textBaseline = 'middle';
+          pctx.fillText(String(pb.textData.text || '').split('\n')[0].slice(0, 18), pb.cx, pb.cy);
+          pctx.restore();
+        }
         const warn = q('warn');
         if (warn) warn.textContent = layout.overflow
           ? '⚠ O texto não cabe neste balão nem na fonte mínima (' + layout.size +
@@ -15358,6 +15575,116 @@
     ov.addEventListener('keydown', e => {
       if (e.key === 'Escape') { e.preventDefault(); close(false); }
     });
+    const dlgBox = ov.querySelector('.login-box'), dragHandle = q('[data-drag-handle]');
+    if (dlgBox && dragHandle) {
+      let drag = null;
+      dragHandle.addEventListener('pointerdown', e => {
+        if (e.button !== 0 || e.target.closest('button,input,select,textarea,a')) return;
+        const r = dlgBox.getBoundingClientRect();
+        dlgBox.style.position = 'fixed';
+        dlgBox.style.margin = '0';
+        dlgBox.style.left = r.left + 'px';
+        dlgBox.style.top = r.top + 'px';
+        drag = { dx: e.clientX - r.left, dy: e.clientY - r.top };
+        dragHandle.setPointerCapture && dragHandle.setPointerCapture(e.pointerId);
+        e.preventDefault();
+      });
+      dragHandle.addEventListener('pointermove', e => {
+        if (!drag) return;
+        const maxX = Math.max(0, window.innerWidth - dlgBox.offsetWidth);
+        const maxY = Math.max(0, window.innerHeight - Math.min(dlgBox.offsetHeight, 60));
+        dlgBox.style.left = Math.max(0, Math.min(maxX, e.clientX - drag.dx)) + 'px';
+        dlgBox.style.top = Math.max(0, Math.min(maxY, e.clientY - drag.dy)) + 'px';
+      });
+      const endDrag = () => { drag = null; };
+      dragHandle.addEventListener('pointerup', endDrag);
+      dragHandle.addEventListener('pointercancel', endDrag);
+    }
+    if (kind === 'balloon') {
+      let blibSrcKind = '', blibSrcItems = [];
+      const blibStatus = msg => { const el = q('blib-status'); if (el) el.textContent = msg; };
+      const blibRefresh = selId => {
+        const list = balloonLibLoad(), sel = q('blib-list');
+        if (!sel) return;
+        sel.innerHTML = '';
+        list.forEach(it => {
+          const op = document.createElement('option');
+          op.value = it.id; op.textContent = '★ ' + it.name + ' (' + it.points.length + ' pts)';
+          sel.appendChild(op);
+        });
+        if (selId) sel.value = selId;
+        else if (layer.balloon && layer.balloon.customShape && layer.balloon.customShape.id) sel.value = layer.balloon.customShape.id;
+        blibStatus(list.length ? list.length + ' balão(ões) salvo(s).' : 'Importe uma imagem ou SVG para vetorizar.');
+      };
+      const blibUse = cs => {
+        if (!cs) return;
+        layer.balloon = normalizeBalloon({ ...layer.balloon, shape: 'custom', customShape: cs });
+        q('shape').value = 'custom';
+        preview();
+      };
+      const blibImport = async (src, name) => {
+        blibStatus('Vetorizando e normalizando…');
+        const cs = await vectorizeBalloonSrc(src, name);
+        const list = [cs].concat(balloonLibLoad().filter(x => x.id !== cs.id));
+        balloonLibSaveAll(list);
+        blibRefresh(cs.id);
+        blibUse(cs);
+        blibStatus('★ "' + cs.name + '" vetorizado (' + cs.points.length + ' pontos) e aplicado!');
+      };
+      q('blib-list').addEventListener('change', () => {
+        const id = q('blib-list').value;
+        const it = balloonLibLoad().find(x => x.id === id);
+        if (it) blibUse(it);
+      });
+      q('blib-file').addEventListener('change', async ev => {
+        const f = (ev.target.files || [])[0]; ev.target.value = '';
+        if (!f) return;
+        const url = URL.createObjectURL(f);
+        try { await blibImport(url, f.name); } catch (e) { blibStatus('⚠ ' + e.message); }
+        finally { URL.revokeObjectURL(url); }
+      });
+      ov.querySelectorAll('[data-blib]').forEach(btn => {
+        btn.onclick = async () => {
+          const act = btn.dataset.blib;
+          try {
+            if (act === 'import-file') { q('blib-file').click(); return; }
+            if (act === 'delete') {
+              const id = q('blib-list').value;
+              if (!id) return;
+              balloonLibSaveAll(balloonLibLoad().filter(x => x.id !== id));
+              blibRefresh();
+              return;
+            }
+            if (act === 'gallery' || act === 'project') {
+              blibSrcKind = act;
+              blibSrcItems = await refNavFetchList(act);
+              const box = q('blib-source'), sel = q('blib-source-list');
+              sel.innerHTML = '';
+              blibSrcItems.slice(0, 200).forEach(it => {
+                const op = document.createElement('option');
+                op.value = it.id; op.textContent = it.label; sel.appendChild(op);
+              });
+              box.hidden = false;
+              blibStatus(blibSrcItems.length + ' imagem(ns) — escolha e clique Vetorizar escolhida.');
+              return;
+            }
+            if (act === 'source-choose') {
+              const it = blibSrcItems.find(x => x.id === q('blib-source-list').value);
+              if (!it) return;
+              let src = it.url, name = it.label;
+              if (blibSrcKind === 'project') {
+                const d = await fetch('/api/project/thumb?w=512&h=512&path=' + encodeURIComponent(it.path)).then(r => r.json());
+                if (!d.ok || !d.data_url) throw new Error(d.message || 'sem prévia');
+                src = d.data_url; name = it.name || it.label;
+              }
+              q('blib-source').hidden = true;
+              await blibImport(src, name);
+            }
+          } catch (e) { blibStatus('⚠ ' + e.message); }
+        };
+      });
+      blibRefresh();
+    }
     preview();
     const first = ov.querySelector('textarea, select, input');
     if (first) first.focus();

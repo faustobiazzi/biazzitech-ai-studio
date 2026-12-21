@@ -31,7 +31,7 @@
       color: kind === 'wordart' ? '#ffd400' : '#ffffff', fillType: 'solid', color2: '#ff6a00', gradDir: 'v',
       stroke: { color: '#111111', width: 0 }, stroke2: { color: '#ffffff', width: 0 },
       shadow: { color: '#000000', dx: 0, dy: 0, blur: 0 }, extrude: { depth: 0, color: '#9c1d00', angle: 45 },
-      jitter: 0, warp: { type: 'none', amount: 0 }, rotation: 0, scaleX: 100, scaleY: 100, crisp: false,
+      jitter: 0, crack: 0, warp: { type: 'none', amount: 0 }, rotation: 0, scaleX: 100, scaleY: 100, crisp: false,
       cx: Math.round((docW || 256) / 2), cy: Math.round((docH || 256) / 2),
     };
     if (kind === 'wordart') Object.assign(td, presetStyle('pow', base));
@@ -66,11 +66,14 @@
       neon: { text: 'NEON', font: 'Verdana', bold: true, fillType: 'solid', color: '#ffe3fb', color2: '#ff2fd1', gradDir: 'v',
         stroke: { color: '#ff2fd1', width: k(0.04) }, stroke2: { color: '#ffffff', width: 0 }, extrude: { depth: 0, color: '#000000', angle: 45 },
         shadow: { color: '#ff2fd1', dx: 0, dy: 0, blur: k(0.25) }, jitter: 0, warp: { type: 'none', amount: 0 }, rotation: 0 },
+      crack: { text: 'ARRGHH!!', font: 'Impact', bold: true, fillType: 'solid', color: '#1b1b1b', color2: '#555555', gradDir: 'v',
+        stroke: { color: '#ffffff', width: k(0.035) }, stroke2: { color: '#000000', width: 0 }, extrude: { depth: 0, color: '#000000', angle: 45 },
+        shadow: { color: '#000000', dx: 0, dy: 0, blur: 0 }, jitter: 42, crack: 78, warp: { type: 'perspective', amount: -45 }, rotation: 14 },
     };
-    return JSON.parse(JSON.stringify(P[id] || P.pow));
+    return Object.assign({ crack: 0 }, JSON.parse(JSON.stringify(P[id] || P.pow)));
   }
   const PRESETS = [['pow', '💥 POW!'], ['boom', '🔥 BOOM!'], ['crash', '⚡ CRASH!'], ['splash', '💦 SPLASH!'],
-    ['zzz', '💤 Zzz...'], ['scream', '😱 AAAAH!'], ['sign', '🪧 Letreiro'], ['neon', '✨ Neon']];
+    ['zzz', '💤 Zzz...'], ['scream', '😱 AAAAH!'], ['crack', '💢 ARRGHH!!'], ['sign', '🪧 Letreiro'], ['neon', '✨ Neon']];
 
   // pseudo-aleatório estável por letra (o mesmo texto sempre sai igual)
   function rnd(i, salt) {
@@ -129,9 +132,10 @@
       const y = pad + row * lineH + lineH / 2;
       li.chars.forEach((ch, k) => {
         const w = li.widths[k];
+        const alt = (gi % 2 ? 1 : -1);
         glyphs.push({
-          ch, x, y: y + (jit ? (rnd(gi, 1) - 0.5) * size * 0.35 * jit : 0), w,
-          rot: jit ? (rnd(gi, 2) - 0.5) * 0.7 * jit : 0,
+          ch, x, y: y + (jit ? ((rnd(gi, 1) - 0.5) * 0.28 + alt * 0.12) * size * jit : 0), w,
+          rot: jit ? ((rnd(gi, 2) - 0.5) * 0.55 + alt * 0.14) * jit : 0,
           sc: jit ? 1 + (rnd(gi, 3) - 0.5) * 0.35 * jit : 1,
         });
         x += w + ls;
@@ -258,9 +262,67 @@
     return out;
   }
 
+  // Fissuras e lascas ("craquelado") sobre o texto já deformado.
+  function applyCrackEffect(c, amount, seedText) {
+    const k = Math.max(0, Math.min(100, Number(amount) || 0)) / 100;
+    if (k <= 0) return c;
+    const W = c.width, H = c.height;
+    if (W < 4 || H < 4) return c;
+    const ctx = c.getContext('2d');
+    let seed = 17;
+    const s = String(seedText || '');
+    for (let i = 0; i < s.length; i++) seed = (seed * 31 + s.charCodeAt(i)) % 9973;
+    const unit = Math.max(1, Math.min(W, H) * 0.012);
+    const lines = Math.max(4, Math.round((8 + (W / Math.max(16, H)) * 6) * k));
+    ctx.save();
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.strokeStyle = '#000';
+    ctx.fillStyle = '#000';
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (let i = 0; i < lines; i++) {
+      let x = rnd(seed + i * 13, 41) * W;
+      let y = rnd(seed + i * 13, 42) * H;
+      const segs = 4 + Math.floor(rnd(seed + i, 43) * 5);
+      let ang = rnd(seed + i, 44) * Math.PI * 2;
+      const step = Math.max(4, Math.min(W, H) * (0.08 + 0.12 * rnd(seed + i, 45)));
+      ctx.lineWidth = Math.max(0.8, unit * (0.65 + 1.4 * rnd(seed + i, 46)) * (0.55 + 0.45 * k));
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      for (let j = 0; j < segs; j++) {
+        ang += (rnd(seed + i * 19 + j, 47) - 0.5) * 1.6;
+        x += Math.cos(ang) * step * (0.6 + 0.8 * rnd(seed + i * 19 + j, 48));
+        y += Math.sin(ang) * step * (0.6 + 0.8 * rnd(seed + i * 19 + j, 49));
+        ctx.lineTo(x, y);
+        if (j === 1 && rnd(seed + i, 50) > 0.45) {
+          const bAng = ang + (rnd(seed + i, 51) > 0.5 ? 0.9 : -0.9);
+          ctx.moveTo(x, y);
+          ctx.lineTo(x + Math.cos(bAng) * step * 0.75, y + Math.sin(bAng) * step * 0.75);
+          ctx.moveTo(x, y);
+        }
+      }
+      ctx.stroke();
+    }
+    const specks = Math.round(lines * (5 + 8 * k));
+    for (let i = 0; i < specks; i++) {
+      const sx = rnd(seed + i * 7, 61) * W;
+      const sy = rnd(seed + i * 7, 62) * H;
+      const sw = Math.max(1, unit * (0.5 + 1.6 * rnd(seed + i, 63)));
+      const sh = Math.max(1, unit * (0.4 + 1.3 * rnd(seed + i, 64)));
+      ctx.save();
+      ctx.translate(sx, sy);
+      ctx.rotate(rnd(seed + i, 65) * Math.PI);
+      ctx.fillRect(-sw / 2, -sh / 2, sw, sh);
+      ctx.restore();
+    }
+    ctx.restore();
+    return c;
+  }
+
   function render(td) {
     let c = renderFlat(td || {});
     c = warpCanvas(c, td.warp && td.warp.type, td.warp && td.warp.amount);
+    applyCrackEffect(c, td.crack, td.text);
     const sx = Math.max(1, Number(td.scaleX) || 100) / 100, sy = Math.max(1, Number(td.scaleY) || 100) / 100;
     const rot = (Number(td.rotation) || 0) * Math.PI / 180;
     if (sx !== 1 || sy !== 1 || rot) {
@@ -296,7 +358,7 @@
     const ov = document.createElement('div');
     ov.id = 'ed-wordart-modal';
     ov.className = 'overlay';
-    ov.style.cssText = 'display:flex;z-index:120';
+    ov.style.cssText = 'display:flex;z-index:120;background:rgba(0,0,0,0.22)';
     const esc = v => String(v).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
     const opt = (list, cur) => list.map(([v, t]) => `<option value="${v}"${v === cur ? ' selected' : ''}>${t}</option>`).join('');
     const fontList = fontNames().includes(td.font) ? fontNames() : [td.font, ...fontNames()];
@@ -308,7 +370,7 @@
     const L = (t, inner) => `<label style="display:inline-flex;align-items:center;gap:5px;font-size:11.5px">${t} ${inner}</label>`;
     ov.innerHTML = `
 <div class="login-box ed-wordart-box" style="width:min(780px,96vw);max-height:92vh;overflow:auto;gap:8px">
-  <div class="row" style="justify-content:space-between">
+  <div class="row" data-drag-handle style="justify-content:space-between;cursor:move;user-select:none" title="Arraste para mover">
     <strong>💥 ${editing ? 'Editar' : 'Novo'} Letreiro / Onomatopeia <span style="font-weight:400;color:#8b949e;font-size:11.5px">(vira camada de texto editável)</span></strong>
     <button class="mini-btn" data-act="cancel">✕</button>
   </div>
@@ -349,6 +411,7 @@
           ${rng('warp.amount', -100, 100)} <span data-v="warp.amount" style="width:34px;font-size:11px"></span>
         </div>
         <div class="row" style="gap:8px">${L('Tremido:', '')}${rng('jitter', 0, 100)} <span data-v="jitter" style="width:34px;font-size:11px"></span></div>
+        <div class="row" style="gap:8px">${L('Craquelado:', '')}${rng('crack', 0, 100)} <span data-v="crack" style="width:34px;font-size:11px"></span></div>
         <div class="row" style="gap:8px">${L('Girar:', '')}${rng('rotation', -180, 180)} <span data-v="rotation" style="width:34px;font-size:11px"></span></div>
         <div class="row" style="gap:8px;flex-wrap:wrap">
           ${L('Largura %', num('scaleX', 10, 400, 5))} ${L('Altura %', num('scaleY', 10, 400, 5))}
@@ -415,6 +478,31 @@
     });
     const onKey = e => { if (e.key === 'Escape') { e.stopPropagation(); close(); } else e.stopPropagation(); };
     const close = () => { document.removeEventListener('keydown', onKey, true); ov.remove(); };
+    const box = q('.ed-wordart-box'), handle = q('[data-drag-handle]');
+    if (box && handle) {
+      let drag = null;
+      handle.addEventListener('pointerdown', e => {
+        if (e.button !== 0 || e.target.closest('button,input,select,textarea,a')) return;
+        const r = box.getBoundingClientRect();
+        box.style.position = 'fixed';
+        box.style.margin = '0';
+        box.style.left = r.left + 'px';
+        box.style.top = r.top + 'px';
+        drag = { dx: e.clientX - r.left, dy: e.clientY - r.top };
+        handle.setPointerCapture && handle.setPointerCapture(e.pointerId);
+        e.preventDefault();
+      });
+      handle.addEventListener('pointermove', e => {
+        if (!drag) return;
+        const maxX = Math.max(0, window.innerWidth - box.offsetWidth);
+        const maxY = Math.max(0, window.innerHeight - Math.min(box.offsetHeight, 60));
+        box.style.left = Math.max(0, Math.min(maxX, e.clientX - drag.dx)) + 'px';
+        box.style.top = Math.max(0, Math.min(maxY, e.clientY - drag.dy)) + 'px';
+      });
+      const endDrag = () => { drag = null; };
+      handle.addEventListener('pointerup', endDrag);
+      handle.addEventListener('pointercancel', endDrag);
+    }
     // as teclas digitadas aqui não podem virar atalhos do editor (B, E, Ctrl+Z...)
     ov.addEventListener('keydown', e => e.stopPropagation());
     document.addEventListener('keydown', onKey, true);
@@ -448,7 +536,7 @@
     const ov = document.createElement('div');
     ov.id = 'bt-text-dialog';
     ov.className = 'overlay';
-    ov.style.cssText = 'display:flex;z-index:120';
+    ov.style.cssText = 'display:flex;z-index:120;background:rgba(0,0,0,0.22)';
     const esc = v => String(v).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
     const fontList = fontNames().includes(td.font) ? fontNames() : [td.font, ...fontNames()];
     ov.innerHTML = `
@@ -484,6 +572,31 @@
     });
     const onKey = e => { if (e.key === 'Escape') { e.stopPropagation(); close(); } else e.stopPropagation(); };
     const close = () => { document.removeEventListener('keydown', onKey, true); ov.remove(); };
+    const box = q('.ed-wordart-box'), handle = q('[data-drag-handle]');
+    if (box && handle) {
+      let drag = null;
+      handle.addEventListener('pointerdown', e => {
+        if (e.button !== 0 || e.target.closest('button,input,select,textarea,a')) return;
+        const r = box.getBoundingClientRect();
+        box.style.position = 'fixed';
+        box.style.margin = '0';
+        box.style.left = r.left + 'px';
+        box.style.top = r.top + 'px';
+        drag = { dx: e.clientX - r.left, dy: e.clientY - r.top };
+        handle.setPointerCapture && handle.setPointerCapture(e.pointerId);
+        e.preventDefault();
+      });
+      handle.addEventListener('pointermove', e => {
+        if (!drag) return;
+        const maxX = Math.max(0, window.innerWidth - box.offsetWidth);
+        const maxY = Math.max(0, window.innerHeight - Math.min(box.offsetHeight, 60));
+        box.style.left = Math.max(0, Math.min(maxX, e.clientX - drag.dx)) + 'px';
+        box.style.top = Math.max(0, Math.min(maxY, e.clientY - drag.dy)) + 'px';
+      });
+      const endDrag = () => { drag = null; };
+      handle.addEventListener('pointerup', endDrag);
+      handle.addEventListener('pointercancel', endDrag);
+    }
     document.addEventListener('keydown', onKey, true);
     ov.querySelectorAll('[data-a="x"]').forEach(b => { b.onclick = close; });
     ov.addEventListener('mousedown', e => { if (e.target === ov) close(); });

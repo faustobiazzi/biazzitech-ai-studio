@@ -1,4 +1,8 @@
+import hashlib
+import io
 import json
+import subprocess
+import time
 import os
 import pathlib
 import sys
@@ -141,6 +145,90 @@ class LocalGgufRunnerTests(unittest.TestCase):
             self.assertFalse(runner.download_model_async("Qwen3-1.7B-Q4_K_M.gguf")[0])
             self.assertFalse(runner.start()[0])
             self.assertFalse(runner.select_model("Qwen3-1.7B-Q4_K_M.gguf")[0])
+
+    def test_catalog_models_have_pinned_sha256(self):
+        import deglutidor_local
+        for m in runner.AVAILABLE_MODELS:
+            self.assertRegex(m["sha256"], r"^[0-9a-f]{64}$", m["filename"])
+        q17 = next(m for m in runner.AVAILABLE_MODELS if m["filename"] == deglutidor_local.MODELO)
+        self.assertEqual(q17["sha256"], deglutidor_local.SHA256)
+
+    def test_asset_digest_parsing_fail_closed(self):
+        h = "a" * 64
+        self.assertEqual(runner._asset_sha256({"digest": "sha256:" + h}), h)
+        self.assertEqual(runner._asset_sha256({"digest": h.upper()}), h)
+        self.assertEqual(runner._asset_sha256({}), "")
+        self.assertEqual(runner._asset_sha256({"digest": "sha256:xyz"}), "")
+
+    def _wait_state(self, getter, timeout=10):
+        end = time.time() + timeout
+        while time.time() < end:
+            st = getter()
+            if st["state"] not in ("downloading", "extracting", "verifying"):
+                return st
+            time.sleep(0.05)
+        self.fail("download não terminou")
+
+    def test_model_download_hash_mismatch_discards(self):
+        payload = b"modelo-falso"
+        class Resp(io.BytesIO):
+            status = 200
+            headers = {"Content-Length": str(len(payload))}
+            def __enter__(self): return self
+            def __exit__(self, *a): self.close()
+        ok, _ = runner.download_model_async(
+            "Qwen3-4B-Q4_K_M.gguf", opener=lambda req, timeout=60: Resp(payload))
+        self.assertTrue(ok)
+        st = self._wait_state(lambda: runner.status()["model_download"])
+        self.assertEqual(st["state"], "error")
+        self.assertIn("SHA-256", st["error"])
+        dest = pathlib.Path(os.environ["BIAZZITECH_MODELOS"]) / "Qwen3-4B-Q4_K_M.gguf"
+        self.assertFalse(dest.exists())
+        self.assertFalse(pathlib.Path(str(dest) + ".part").exists())
+
+    def test_engine_download_without_digest_refused(self):
+        import platform as _pf
+        pat = {"Windows": "llama-b1-bin-win-cpu-x64.zip",
+               "Linux": "llama-b1-bin-ubuntu-x64.tar.gz"}.get(_pf.system(), "llama-b1-bin-macos-arm64.tar.gz")
+        rel = [{"assets": [{"name": pat, "size": 3,
+                            "browser_download_url": "https://example.invalid/x"}]}]
+        class Resp(io.BytesIO):
+            def __enter__(self): return self
+            def __exit__(self, *a): self.close()
+        ok, _ = runner.install_engine_async(
+            opener=lambda req, timeout=30: Resp(json.dumps(rel).encode()))
+        self.assertTrue(ok)
+        st = self._wait_state(lambda: runner.status()["engine_install"])
+        self.assertEqual(st["state"], "error")
+        self.assertIn("SHA-256", st["error"])
+
+    def test_watcher_kills_child_when_parent_gone(self):
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        dead_parent = subprocess.Popen([sys.executable, "-c", "pass"])
+        dead_parent.wait()
+        try:
+            subprocess.run([sys.executable, "-c", runner._WATCHER_CODE,
+                            str(dead_parent.pid), str(child.pid)], timeout=20)
+            self.assertIsNotNone(child.poll())
+        finally:
+            if child.poll() is None:
+                child.kill()
+
+    def test_stop_terminates_and_server_wiring(self):
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        runner._proc = proc
+        runner._port = 12345
+        runner._active_model = "x.gguf"
+        ok, _ = runner.stop()
+        self.assertTrue(ok)
+        self.assertIsNotNone(proc.poll())
+        srv = (ROOT / "studio_server.py").read_text(encoding="utf-8")
+        self.assertGreaterEqual(srv.count("local_gguf_runner.stop()"), 3)
+        for name in ("build_exe.ps1", "publicar.ps1"):
+            path = ROOT / name
+            if not path.is_file():
+                continue  # publicar.ps1 é privado e fica fora da cópia pública
+            self.assertIn('"local_gguf_runner"', path.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

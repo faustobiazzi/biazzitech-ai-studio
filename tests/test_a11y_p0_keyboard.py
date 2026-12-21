@@ -88,8 +88,8 @@ class TestFiacao(unittest.TestCase):
 
     def test_foco_visivel_e_versao(self):
         self.assertIn(".vid-tl-cell:focus-visible", self.css)
-        self.assertEqual(_load("VERSION").strip(), "1.14.1")
-        self.assertIn("v1.14.1 (Atual)", self.html)
+        self.assertEqual(_load("VERSION").strip(), "1.15.0")
+        self.assertIn("v1.15.0 (Atual)", self.html)
         self.assertIn("## v1.12.14", _load("CHANGELOG.md"))
 
 

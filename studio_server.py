@@ -6162,6 +6162,10 @@ def schedule_restart(delay=0.35):
             sd_local.stop_server()
         except Exception:
             pass
+        try:
+            local_gguf_runner.stop()
+        except Exception:
+            pass
         with _serve_lock:
             current = list(_servers.values())
             _servers.clear()
@@ -6232,6 +6236,11 @@ def run_proxy(port: int = None):
         _serve_loop(primary_port, primary_port == port)
     except KeyboardInterrupt:
         print("\n[BiazziTech Studio] Encerrado.")
+    finally:
+        try:
+            local_gguf_runner.stop()
+        except Exception:
+            pass
 
 
 if __name__ == "__main__":

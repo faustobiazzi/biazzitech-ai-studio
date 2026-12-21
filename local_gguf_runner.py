@@ -12,9 +12,11 @@ ou ferramentas externas:
 """
 
 import atexit
+import hashlib
 import json
 import os
 import platform
+import re
 import shlex
 import shutil
 import socket
@@ -37,6 +39,7 @@ AVAILABLE_MODELS = [
         "ram_label": "~2 GB RAM",
         "note": "Muito leve (hardware modesto). Bom para resumos e trechos diretos; maior chance de alucinação em raciocínios longos.",
         "url": "https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf",
+        "sha256": "b139949c5bd74937ad8ed8c8cf3d9ffb1e99c866c823204dc42c0d91fa181897",
         "page_url": "https://huggingface.co/unsloth/Qwen3-1.7B-GGUF",
     },
     {
@@ -46,6 +49,7 @@ AVAILABLE_MODELS = [
         "ram_label": "~4 GB RAM",
         "note": "Equilibrado: reduz alucinações em relação ao 1.7B e ainda roda bem em PCs de 8 GB+.",
         "url": "https://huggingface.co/unsloth/Qwen3-4B-GGUF/resolve/main/Qwen3-4B-Q4_K_M.gguf",
+        "sha256": "f6f851777709861056efcdad3af01da38b31223a3ba26e61a4f8bf3a2195813a",
         "page_url": "https://huggingface.co/unsloth/Qwen3-4B-GGUF",
     },
     {
@@ -55,6 +59,7 @@ AVAILABLE_MODELS = [
         "ram_label": "~7 GB RAM",
         "note": "Mais preciso e com menos alucinações; recomendado para 12–16 GB de RAM ou GPU.",
         "url": "https://huggingface.co/unsloth/Qwen3-8B-GGUF/resolve/main/Qwen3-8B-Q4_K_M.gguf",
+        "sha256": "120307ba529eb2439d6c430d94104dabd578497bc7bfe7e322b5d9933b449bd4",
         "page_url": "https://huggingface.co/unsloth/Qwen3-8B-GGUF",
     },
     {
@@ -64,6 +69,7 @@ AVAILABLE_MODELS = [
         "ram_label": "~3,5 GB RAM",
         "note": "Alternativa leve em inglês/português; ainda sujeito a alucinações em tarefas complexas.",
         "url": "https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF/resolve/main/Llama-3.2-3B-Instruct-Q4_K_M.gguf",
+        "sha256": "6c1a2b41161032677be168d354123594c0e6e67d2b9227c84f296ad037c728ff",
         "page_url": "https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF",
     },
     {
@@ -73,6 +79,7 @@ AVAILABLE_MODELS = [
         "ram_label": "~4 GB RAM",
         "note": "Boa coerência em português e resumos; moderado em hardware de 8 GB+.",
         "url": "https://huggingface.co/bartowski/google_gemma-3-4b-it-GGUF/resolve/main/google_gemma-3-4b-it-Q4_K_M.gguf",
+        "sha256": "4996030242583a40aa151ff93f49ed787ac8c25e4120c3ae4588b2e2a7d1ae94",
         "page_url": "https://huggingface.co/bartowski/google_gemma-3-4b-it-GGUF",
     },
 ]
@@ -165,6 +172,24 @@ _engine_cancel = threading.Event()
 _model_cancel = threading.Event()
 _engine_thread = None
 _model_thread = None
+_job_handle = None
+_watcher_proc = None
+
+
+def _sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _asset_sha256(asset):
+    """Digest SHA-256 publicado pela API do GitHub no asset do release (fail-closed)."""
+    digest = str((asset or {}).get("digest") or "").strip().lower()
+    if digest.startswith("sha256:"):
+        digest = digest[7:]
+    return digest if re.fullmatch(r"[0-9a-f]{64}", digest) else ""
 
 
 def bin_dir():
@@ -349,6 +374,118 @@ def _pick_free_port():
         return int(s.getsockname()[1])
 
 
+_WATCHER_CODE = (
+    "import os,sys,time,signal\n"
+    "parent,child=int(sys.argv[1]),int(sys.argv[2])\n"
+    "def alive(pid):\n"
+    "    if os.name=='nt':\n"
+    "        try:\n"
+    "            import ctypes\n"
+    "            k32=ctypes.WinDLL('kernel32',use_last_error=True)\n"
+    "            h=k32.OpenProcess(0x1000,False,pid)\n"
+    "            if not h: return False\n"
+    "            code=ctypes.c_ulong(0)\n"
+    "            ok=k32.GetExitCodeProcess(h,ctypes.byref(code))\n"
+    "            k32.CloseHandle(h)\n"
+    "            return bool(ok) and code.value==259\n"
+    "        except Exception:\n"
+    "            return False\n"
+    "    try:\n"
+    "        os.kill(pid,0); return True\n"
+    "    except Exception:\n"
+    "        return False\n"
+    "while alive(parent) and alive(child): time.sleep(1)\n"
+    "if alive(child):\n"
+    "    try: os.kill(child, signal.SIGTERM)\n"
+    "    except Exception: pass\n"
+    "    for _ in range(50):\n"
+    "        if not alive(child): break\n"
+    "        time.sleep(0.1)\n"
+    "    if alive(child):\n"
+    "        try: os.kill(child, getattr(signal,'SIGKILL',signal.SIGTERM))\n"
+    "        except Exception: pass\n"
+)
+
+
+def _bind_child_lifetime(proc):
+    """llama-server morre junto com o Studio, mesmo se o Studio for morto.
+
+    Windows: Job Object com KILL_ON_JOB_CLOSE (fechar/matar o Studio fecha o
+    job e o sistema mata o filho). Linux: PR_SET_PDEATHSIG via preexec (ver
+    start). Demais casos (e reforço): watcher externo mínimo que espera o
+    PID do Studio sumir e mata o llama-server. Watcher só fora do .exe
+    congelado, onde sys.executable é o próprio Studio.
+    """
+    global _job_handle, _watcher_proc
+    if os.name == "nt":
+        try:
+            import ctypes
+            from ctypes import wintypes
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            job = k32.CreateJobObjectW(None, None)
+            if job:
+                class _BASIC(ctypes.Structure):
+                    _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64),
+                                ("PerJobUserTimeLimit", ctypes.c_int64),
+                                ("LimitFlags", wintypes.DWORD),
+                                ("MinimumWorkingSetSize", ctypes.c_size_t),
+                                ("MaximumWorkingSetSize", ctypes.c_size_t),
+                                ("ActiveProcessLimit", wintypes.DWORD),
+                                ("Affinity", ctypes.c_size_t),
+                                ("PriorityClass", wintypes.DWORD),
+                                ("SchedulingClass", wintypes.DWORD)]
+                class _EXT(ctypes.Structure):
+                    _fields_ = [("BasicLimitInformation", _BASIC),
+                                ("IoInfo", ctypes.c_byte * 48),
+                                ("ProcessMemoryLimit", ctypes.c_size_t),
+                                ("JobMemoryLimit", ctypes.c_size_t),
+                                ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                                ("PeakJobMemoryUsed", ctypes.c_size_t)]
+                info = _EXT()
+                info.BasicLimitInformation.LimitFlags = 0x2000  # KILL_ON_JOB_CLOSE
+                if k32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):
+                    handle = k32.OpenProcess(0x0100 | 0x0001, False, proc.pid)
+                    if handle and k32.AssignProcessToJobObject(job, handle):
+                        _job_handle = job
+                    if handle:
+                        k32.CloseHandle(handle)
+                if _job_handle is None:
+                    k32.CloseHandle(job)
+        except Exception:
+            _job_handle = None
+    if getattr(sys, "frozen", False):
+        return
+    try:
+        kwargs = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL,
+                  "stdin": subprocess.DEVNULL}
+        if os.name == "nt":
+            kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        else:
+            kwargs["start_new_session"] = True
+        _watcher_proc = subprocess.Popen(
+            [sys.executable, "-c", _WATCHER_CODE, str(os.getpid()), str(proc.pid)], **kwargs)
+    except Exception:
+        _watcher_proc = None
+
+
+def _release_child_lifetime():
+    global _job_handle, _watcher_proc
+    if _watcher_proc is not None:
+        try:
+            if _watcher_proc.poll() is None:
+                _watcher_proc.terminate()
+        except Exception:
+            pass
+        _watcher_proc = None
+    if _job_handle is not None:
+        try:
+            import ctypes
+            ctypes.WinDLL("kernel32").CloseHandle(_job_handle)
+        except Exception:
+            pass
+        _job_handle = None
+
+
 def start(model_name=None):
     global _proc, _port, _active_model
     if is_android():
@@ -390,6 +527,14 @@ def start(model_name=None):
             except ValueError:
                 pass
         kwargs = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+        if sys.platform.startswith("linux"):
+            def _pdeathsig():
+                try:
+                    import ctypes, signal as _sig
+                    ctypes.CDLL("libc.so.6").prctl(1, _sig.SIGTERM)  # PR_SET_PDEATHSIG
+                except Exception:
+                    pass
+            kwargs["preexec_fn"] = _pdeathsig
         if os.name == "nt":
             kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
         try:
@@ -397,6 +542,7 @@ def start(model_name=None):
         except Exception as e:
             return False, f"Falha ao iniciar llama-server: {e}"
         _proc = proc
+        _bind_child_lifetime(proc)
         _port = port
         _active_model = name
     _save_config(selected_model=name, enabled=True)
@@ -417,8 +563,10 @@ def stop():
         except Exception:
             try:
                 proc.kill()
+                proc.wait(timeout=5)
             except Exception:
                 pass
+    _release_child_lifetime()
     _save_config(enabled=False)
     return True, "Runner local desligado."
 
@@ -514,6 +662,10 @@ def install_engine_async(opener=None):
                 if not asset or not asset.get("browser_download_url"):
                     _engine_dl.update(state="error", error="Pacote llama-server compatível não encontrado no release.")
                     return
+                expected_sha = _asset_sha256(asset)
+                if not expected_sha:
+                    _engine_dl.update(state="error", error="Release do llama.cpp sem digest SHA-256 no asset; instalação recusada.")
+                    return
                 total = int(asset.get("size") or 0)
                 _engine_dl.update(total=total)
                 dest = bin_dir()
@@ -533,6 +685,15 @@ def install_engine_async(opener=None):
                         f.write(chunk)
                         have += len(chunk)
                         _engine_dl["downloaded"] = have
+                _engine_dl["state"] = "verifying"
+                if _sha256_file(arc_path) != expected_sha:
+                    try:
+                        os.remove(arc_path)
+                    except OSError:
+                        pass
+                    _engine_dl.update(state="error", downloaded=0,
+                                      error="SHA-256 do motor llama-server não confere — arquivo descartado, tente de novo.")
+                    return
                 _engine_dl["state"] = "extracting"
                 _safe_extract_archive(arc_path, dest)
                 try:
@@ -600,6 +761,15 @@ def download_model_async(filename, opener=None):
                             f.write(chunk)
                             have += len(chunk)
                             _model_dl["downloaded"] = have
+                expected_sha = str(item.get("sha256") or "").lower()
+                if not expected_sha or _sha256_file(part) != expected_sha:
+                    try:
+                        os.remove(part)
+                    except OSError:
+                        pass
+                    _model_dl.update(state="error", downloaded=0,
+                                     error="SHA-256 do modelo não confere — arquivo descartado, baixe de novo.")
+                    return
                 os.replace(part, dest)
                 _save_config(selected_model=item["filename"])
                 _model_dl.update(state="done", downloaded=have, total=have or total, error="")
