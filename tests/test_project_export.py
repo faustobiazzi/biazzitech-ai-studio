@@ -485,7 +485,8 @@ class UxFixTests(unittest.TestCase):
         self.assertIn("timeout=120", srv)
         # pick_file / pick_folder do projeto usam o helper — nada de tk.Tk()
         # direto na thread do pedido nesses caminhos.
-        self.assertIn('_tk_file_dialog(\n                        "open", "Escolha o pacote .btproj.zip"', srv)
+        self.assertIn('_tk_file_dialog(\n                        "open", "Escolha o pacote .btproj"', srv)
+        self.assertIn("json.dumps(p or '', ensure_ascii=True)", srv)
         self.assertIn('_tk_file_dialog("folder", "Selecione a pasta de destino do projeto")', srv)
         self.assertIn('_tk_file_dialog("folder", "Selecione a pasta para vincular (sem copiar)")', srv)
         # Ação nova de destino automático.

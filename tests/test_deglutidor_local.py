@@ -99,8 +99,8 @@ class DeglutidorLocalTest(unittest.TestCase):
         self.assertIn("provider_entry()", srv)
 
     def test_versao(self):
-        self.assertEqual((ROOT / "VERSION").read_text().strip(), "1.14.0")
-        self.assertIn("v1.14.0 (Atual)", (ROOT / "studio_ui.html").read_text(encoding="utf-8"))
+        self.assertEqual((ROOT / "VERSION").read_text().strip(), "1.14.1")
+        self.assertIn("v1.14.1 (Atual)", (ROOT / "studio_ui.html").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

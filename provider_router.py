@@ -1886,6 +1886,56 @@ def chat_completion(payload, explicit_deepseek_key=None, only=None, timeout=90, 
         return data, info
 
 
+def _consolidate_local_gguf_answer(base_body, first_data, info, timeout, emit, max_rounds=2):
+    """Quando o runner local corta a resposta por limite de tokens (finish_reason=length),
+    consolida as continuações em um arquivo temporário, devolve tudo de uma vez e remove o temp."""
+    import tempfile
+    choice = (first_data.get("choices") or [{}])[0] or {}
+    initial = str((choice.get("message") or {}).get("content") or "")
+    if not initial.strip():
+        return first_data
+    tmp_fd, tmp_path = tempfile.mkstemp(prefix="bt_gguf_", suffix=".md")
+    try:
+        with os.fdopen(tmp_fd, "w", encoding="utf-8") as f:
+            f.write(initial)
+        cur_text = initial
+        for _ in range(max_rounds):
+            emit({"stage": "streaming", "provider": info["provider"],
+                  "label": info["provider_label"], "model": first_data.get("model") or info["model"],
+                  "chars": len(cur_text), "chunks": 0})
+            msgs = list(base_body.get("messages") or [])
+            msgs.append({"role": "assistant", "content": cur_text[-2400:]})
+            msgs.append({"role": "user", "content": "Continue exatamente de onde parou, sem repetir o que já foi escrito."})
+            cont_body = dict(base_body, messages=msgs, stream=False)
+            try:
+                resp, _ = open_chat(cont_body, only="local_gguf", timeout=timeout)
+                try:
+                    nd = json.loads(resp.read().decode("utf-8"))
+                finally:
+                    resp.close()
+            except Exception:
+                break
+            nc = (nd.get("choices") or [{}])[0] or {}
+            extra = str((nc.get("message") or {}).get("content") or "")
+            if not extra.strip():
+                break
+            with open(tmp_path, "a", encoding="utf-8") as f:
+                f.write(extra)
+            cur_text += extra
+            if nc.get("finish_reason") != "length":
+                break
+        with open(tmp_path, "r", encoding="utf-8") as f:
+            consolidated = f.read()
+        out = dict(first_data)
+        out["choices"] = [{"message": {"role": "assistant", "content": consolidated}, "finish_reason": "stop"}]
+        return out
+    finally:
+        try:
+            os.remove(tmp_path)
+        except OSError:
+            pass
+
+
 def chat_completion_progress(payload, timeout=90, on_event=None):
     """Streaming real: emite chunks recebidos; devolve mesmo formato de chat_completion.
     Se o texto recebido for cobrança (200), descarta e tenta o próximo provedor."""
@@ -1908,6 +1958,7 @@ def chat_completion_progress(payload, timeout=90, on_event=None):
             else:
                 emit({"stage": "streaming", "provider": info["provider"], "label": info["provider_label"],
                       "model": model, "chars": 0, "chunks": 0})
+                last_finish = "stop"
                 for raw in resp:
                     line = raw.decode("utf-8", "ignore").strip() if isinstance(raw, bytes) else str(raw).strip()
                     if not line.startswith("data:"):
@@ -1922,6 +1973,8 @@ def chat_completion_progress(payload, timeout=90, on_event=None):
                     model = chunk.get("model") or model
                     usage = chunk.get("usage") or usage
                     for ch in chunk.get("choices") or []:
+                        if ch.get("finish_reason"):
+                            last_finish = ch.get("finish_reason")
                         delta = ch.get("delta") or ch.get("message") or {}
                         txt = delta.get("content") or ""
                         if txt:
@@ -1931,9 +1984,12 @@ def chat_completion_progress(payload, timeout=90, on_event=None):
                                   "chars": sum(map(len, parts)), "chunks": len(parts)})
                 data = {"model": model, "provider": info["provider"], "usage": usage,
                         "choices": [{"message": {"role": "assistant", "content": "".join(parts)},
-                                     "finish_reason": "stop"}]}
+                                     "finish_reason": last_finish}]}
         finally:
             resp.close()
+        if (base_id(info["provider"]) == "local_gguf"
+                and (data.get("choices") or [{}])[0].get("finish_reason") == "length"):
+            data = _consolidate_local_gguf_answer(body, data, info, timeout, emit)
         pay = _payment_in_data(data)
         if pay:
             _payment_fallback(info, pay, attempts, emit)

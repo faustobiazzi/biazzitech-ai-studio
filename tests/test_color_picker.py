@@ -248,8 +248,8 @@ class TestBtpicCustomColors(unittest.TestCase):
 
 class TestDocsVersion(unittest.TestCase):
     def test_version_and_docs(self):
-        self.assertEqual(_load("VERSION").strip(), "1.14.0")
-        self.assertIn("v1.14.0 (Atual)", _load("studio_ui.html"))
+        self.assertEqual(_load("VERSION").strip(), "1.14.1")
+        self.assertIn("v1.14.1 (Atual)", _load("studio_ui.html"))
         self.assertIn("## v1.12.10", _load("CHANGELOG.md"))
         self.assertIn("seletor de cor com estilos", _load("README.md"))
 

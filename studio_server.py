@@ -114,14 +114,15 @@ def _tk_file_dialog(kind, title, filetypes=None, timeout=120):
         ft = filetypes or "[('Todos', '*.*')]"
         body = f"p = filedialog.askopenfilename(title={title!r}, filetypes={ft})"
     script = (
-        "import tkinter as tk\n"
+        "import json, tkinter as tk\n"
         "from tkinter import filedialog\n"
         "r = tk.Tk(); r.withdraw(); r.attributes('-topmost', True); r.update()\n"
         + body + "\n"
-        "r.destroy(); print(p or '')\n"
+        "r.destroy(); print(json.dumps(p or '', ensure_ascii=True))\n"
     )
     try:
-        res = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+        env = dict(_os.environ, PYTHONIOENCODING="utf-8")
+        res = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=timeout)
     except subprocess.TimeoutExpired:
         raise RuntimeError(
             f"O diálogo do PC não respondeu em {timeout} s — ele pode estar atrás do navegador "
@@ -134,7 +135,14 @@ def _tk_file_dialog(kind, title, filetypes=None, timeout=120):
             f"Não foi possível abrir o diálogo do PC ({detail}). "
             "Digite ou cole o caminho no campo.")
     out = (res.stdout or "").strip().splitlines()
-    return out[-1] if out else ""
+    if not out:
+        return ""
+    last = out[-1]
+    try:
+        val = json.loads(last)
+        return val if isinstance(val, str) else last
+    except Exception:
+        return last
 
 
 
@@ -5020,17 +5028,24 @@ class StudioHandler(BaseHTTPRequestHandler):
             else:
                 tk_title, tk_extra, tk_types = "Abrir documento", "", "[('Documentos', '*.docx *.btdoc'), ('Word DOCX', '*.docx'), ('Projeto BiazziTech', '*.btdoc')]"
             tk_script = (
-                "import tkinter as tk\n"
+                "import json, tkinter as tk\n"
                 "from tkinter import filedialog\n"
                 "r = tk.Tk(); r.withdraw(); r.attributes('-topmost', True)\n"
                 f"p = filedialog.{tk_fn}({tk_extra}filetypes={tk_types}, title={tk_title!r})\n"
-                "r.destroy(); print(p or '')\n"
+                "r.destroy(); print(json.dumps(p or '', ensure_ascii=True))\n"
             )
             p = ""
             try:
                 import subprocess
-                res = subprocess.run([sys.executable, "-c", tk_script], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
-                p = (res.stdout or "").strip().splitlines()[-1] if (res.stdout or "").strip() else ""
+                env = dict(os.environ, PYTHONIOENCODING="utf-8")
+                res = subprocess.run([sys.executable, "-c", tk_script], capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=120)
+                last = (res.stdout or "").strip().splitlines()[-1] if (res.stdout or "").strip() else ""
+                if last:
+                    try:
+                        val = json.loads(last)
+                        p = val if isinstance(val, str) else last
+                    except Exception:
+                        p = last
             except Exception as e:
                 self._send_json(500, {"ok": False, "message": f"Falha no seletor de arquivo: {e}"})
                 return
@@ -5187,7 +5202,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                     out_path, mf = project_export.build_package(
                         col, owner=me, out_path=os.path.join(jdir, "package.btproj.zip"))
                     self._send_json(200, {"ok": True, "result": {
-                        "job": job, "filename": f"{mf['universe']['name'] or 'projeto'}.btproj.zip",
+                        "job": job, "filename": f"{mf['universe']['name'] or 'projeto'}.btproj",
                         "size": os.path.getsize(out_path), "total_files": mf["total_files"],
                         "total_bytes": mf["total_bytes"], "missing": mf["missing"],
                         "skipped": mf["skipped"]}})
@@ -5230,7 +5245,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                     os.makedirs(jdir, exist_ok=True)
                     with open(os.path.join(jdir, "package.btproj.zip"), "wb") as f:
                         f.write(raw)
-                    mf, _ = project_export.validate_package(os.path.join(jdir, "package.btproj.zip"))
+                    mf, _ = project_export.validate_package(os.path.join(jdir, "package.btproj.zip"), enforce_limits=not self._is_local())
                     self._send_json(200, {"ok": True, "result": {
                         "job": job, "universe": mf.get("universe") or {},
                         "total_files": mf.get("total_files"), "total_bytes": mf.get("total_bytes"),
@@ -5255,7 +5270,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                     os.makedirs(jdir, exist_ok=True)
                     import shutil
                     shutil.copyfile(src_path, os.path.join(jdir, "package.btproj.zip"))
-                    mf, _ = project_export.validate_package(os.path.join(jdir, "package.btproj.zip"))
+                    mf, _ = project_export.validate_package(os.path.join(jdir, "package.btproj.zip"), enforce_limits=not self._is_local())
                     self._send_json(200, {"ok": True, "result": {
                         "job": job, "universe": mf.get("universe") or {},
                         "total_files": mf.get("total_files"), "total_bytes": mf.get("total_bytes"),
@@ -5269,8 +5284,8 @@ class StudioHandler(BaseHTTPRequestHandler):
                         self._send_json(403, {"ok": False, "message": "O seletor de arquivos do PC só funciona no PC local (localhost). A partir da rede, envie o pacote pelo upload."})
                         return
                     chosen = _tk_file_dialog(
-                        "open", "Escolha o pacote .btproj.zip",
-                        filetypes="[('Pacote de projeto', '*.btproj.zip'), ('ZIP', '*.zip'), ('Todos', '*.*')]")
+                        "open", "Escolha o pacote .btproj",
+                        filetypes="[('Pacote de projeto', '*.btproj'), ('ZIP', '*.zip'), ('Pacote legado', '*.btproj.zip'), ('Todos', '*.*')]")
                     self._send_json(200, {"ok": True, "result": {"path": chosen or ""}})
                 elif act == "part":
                     job = req.get("job") or ""
@@ -5295,7 +5310,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                     if not os.path.isfile(part_path):
                         raise ValueError("Nenhuma parte enviada.")
                     os.replace(part_path, final)
-                    mf, _ = project_export.validate_package(final)
+                    mf, _ = project_export.validate_package(final, enforce_limits=not self._is_local())
                     self._send_json(200, {"ok": True, "result": {
                         "job": job, "universe": mf.get("universe") or {},
                         "total_files": mf.get("total_files"), "total_bytes": mf.get("total_bytes"),
@@ -5309,7 +5324,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                     jdir = self._project_job_dir(job)
                     if not jdir:
                         raise ValueError("Job inválido.")
-                    mf, _ = project_export.validate_package(os.path.join(jdir, "package.btproj.zip"))
+                    mf, _ = project_export.validate_package(os.path.join(jdir, "package.btproj.zip"), enforce_limits=not self._is_local())
                     sug = project_export.suggest_destination(mf, owner=me, is_admin=adm)
                     self._send_json(200, {"ok": True, "result": sug})
                 elif act == "plan":
@@ -5317,7 +5332,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                     jdir = self._project_job_dir(job)
                     if not jdir:
                         raise ValueError("Job inválido.")
-                    mf, _ = project_export.validate_package(os.path.join(jdir, "package.btproj.zip"))
+                    mf, _ = project_export.validate_package(os.path.join(jdir, "package.btproj.zip"), enforce_limits=not self._is_local())
                     plan = project_export.plan_import(mf, req.get("dest") or "", owner=me, is_admin=adm)
                     self._send_json(200, {"ok": True, "result": plan})
                 elif act == "apply":
@@ -5328,7 +5343,8 @@ class StudioHandler(BaseHTTPRequestHandler):
                     res = project_export.apply_import(
                         os.path.join(jdir, "package.btproj.zip"), req.get("dest") or "",
                         decisions=req.get("decisions") or {}, owner=me, is_admin=adm,
-                        universe_name=req.get("universe_name") or None)
+                        universe_name=req.get("universe_name") or None,
+                        enforce_limits=not self._is_local())
                     self._send_json(200, {"ok": True, "result": res})
                 else:
                     raise ValueError(f"Ação desconhecida: {act}")

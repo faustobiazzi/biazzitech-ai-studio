@@ -116,6 +116,22 @@ class LocalGgufRunnerTests(unittest.TestCase):
         ok_bad, _ = runner.set_params({"extra_args": '--unclosed "quote'})
         self.assertFalse(ok_bad)
 
+    def test_consolidate_local_gguf_answer_temp_file_cleanup(self):
+        class _FakeResp:
+            def __init__(self, body):
+                self._body = body
+            def read(self):
+                return json.dumps(self._body).encode("utf-8")
+            def close(self):
+                pass
+        first = {"model": "m.gguf", "choices": [{"message": {"role": "assistant", "content": "Parte 1 "}, "finish_reason": "length"}]}
+        cont = {"choices": [{"message": {"role": "assistant", "content": "Parte 2 fim."}, "finish_reason": "stop"}]}
+        info = {"provider": "local_gguf", "provider_label": "Runner Local", "model": "m.gguf"}
+        with mock.patch.object(router, "open_chat", return_value=(_FakeResp(cont), info)):
+            out = router._consolidate_local_gguf_answer({"messages": [{"role": "user", "content": "oi"}]}, first, info, 30, lambda e: None)
+        self.assertEqual(out["choices"][0]["message"]["content"], "Parte 1 Parte 2 fim.")
+        self.assertEqual(out["choices"][0]["finish_reason"], "stop")
+
     def test_android_disables_runner_and_downloads(self):
         with mock.patch.dict(os.environ, {"ANDROID_DATA": "/data"}):
             st = runner.status()

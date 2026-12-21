@@ -45,7 +45,7 @@ import provider_router as router
 # Formato do pacote e do project.json: fonte única em project_store.py.
 FORMAT = store.FORMAT
 VERSION = store.VERSION
-PACKAGE_EXT = ".btproj.zip"
+PACKAGE_EXT = ".btproj"
 
 # Tetos: o importador .blend ganhou 256 MB no P0; um projeto pode ter vários
 # arquivos grandes (vídeo, imagens), então o pacote aceita até 512 MB no total,
@@ -434,11 +434,11 @@ def _safe_member(name):
     return True
 
 
-def validate_package(path):
+def validate_package(path, enforce_limits=True):
     """Valida o pacote ANTES de escrever qualquer coisa. Devolve (manifesto, infos)."""
     if not os.path.isfile(path):
         raise ProjectError("Pacote não encontrado.")
-    if os.path.getsize(path) > MAX_TOTAL_BYTES + 64 * 1024 * 1024:
+    if enforce_limits and os.path.getsize(path) > MAX_TOTAL_BYTES + 64 * 1024 * 1024:
         raise ProjectError("Pacote grande demais (limite de 512 MB). Se precisar importar um pacote maior, contate o administrador.")
     try:
         z = zipfile.ZipFile(path)
@@ -455,10 +455,10 @@ def validate_package(path):
                 raise ProjectError(f"Membro inseguro no pacote: {info.filename}")
             if (info.external_attr >> 28) & 0o170000 == 0o120000:
                 raise ProjectError(f"Symlink dentro do pacote: {info.filename}")
-            if info.file_size > MAX_FILE_BYTES:
+            if enforce_limits and info.file_size > MAX_FILE_BYTES:
                 raise ProjectError(f"Arquivo grande demais no pacote: {info.filename} (limite de 256 MB por arquivo). Se precisar importar um pacote maior, contate o administrador.")
             total += info.file_size
-            if total > MAX_TOTAL_BYTES:
+            if enforce_limits and total > MAX_TOTAL_BYTES:
                 raise ProjectError("Pacote descomprimido passa do teto total (512 MB). Se precisar importar um pacote maior, contate o administrador.")
         try:
             manifest = json.loads(z.read("manifest.json").decode("utf-8"))
@@ -665,12 +665,12 @@ def suggest_destination(manifest, owner="", is_admin=False):
 
 
 def apply_import(zip_path, dest_root, decisions=None, owner="", is_admin=False,
-                 universe_name=None):
+                 universe_name=None, enforce_limits=True):
     """Aplica a importação conforme as decisões {rel: overwrite|skip|rename}.
     Conflito sem decisão explícita é PULADO (nunca sobrescreve no escuro).
     Devolve o resumo com o registro de onde cada arquivo foi parar."""
     decisions = decisions or {}
-    manifest, _infos = validate_package(zip_path)
+    manifest, _infos = validate_package(zip_path, enforce_limits=enforce_limits)
     dest_root = os.path.abspath(os.path.expanduser(str(dest_root)))
     os.makedirs(dest_root, exist_ok=True)
     universe = manifest.get("universe") or {}

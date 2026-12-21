@@ -47,8 +47,8 @@ class ConfigScreenTabTest(unittest.TestCase):
         self.assertIn("cfg-tab-screen", JS)  # esconde p/ anônimo
 
     def test_version_bumped(self):
-        self.assertEqual((ROOT / "VERSION").read_text().strip(), "1.14.0")
-        self.assertIn("v1.14.0 (Atual)", HTML)
+        self.assertEqual((ROOT / "VERSION").read_text().strip(), "1.14.1")
+        self.assertIn("v1.14.1 (Atual)", HTML)
 
 
 if __name__ == "__main__":

@@ -95,10 +95,10 @@
     <div id="pt-tab-import" style="display:none">
       <div id="pt-import-limit" class="ref-name" style="margin-bottom:8px">Importação via rede: limite de 60 MB por pedido — pacotes de até 40 MB sobem direto e pacotes de até 512 MB são enviados em partes de 8 MB. Pacote maior que 512 MB? Contate o administrador.</div>
       <div id="pt-import-local-note" class="ref-name" style="margin-bottom:8px;display:none">No PC local, o pacote é lido direto do disco, sem upload e sem limite de tamanho.</div>
-      <label class="ref-name" id="pt-import-label" for="pt-import-file">Pacote .btproj.zip:</label>
+      <label class="ref-name" id="pt-import-label" for="pt-import-file">Pacote .btproj / .zip:</label>
       <div style="display:flex;gap:6px">
-        <input id="pt-import-file" type="file" accept=".zip,.btproj.zip" style="flex:1">
-        <input id="pt-import-path" placeholder="C:\Projetos\meu-projeto.btproj.zip" style="flex:1;display:none">
+        <input id="pt-import-file" type="file" accept=".btproj,.zip,.btproj.zip" style="flex:1">
+        <input id="pt-import-path" placeholder="C:\Projetos\meu-projeto.btproj" style="flex:1;display:none">
         <button id="pt-import-pick" class="mini-btn" onclick="ptPickPackageFile()" style="display:none">📁 Buscar…</button>
         <button id="pt-import-load" class="mini-btn" onclick="ptLoadPackage()">Enviar pacote</button>
       </div>
@@ -2549,7 +2549,10 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
         <h3 style="margin:0 0 10px 0;font-size:var(--fs-xl);color:var(--accent)">🗂 Datalog de Alterações (Majors &amp; Minors)</h3>
         <div style="display:flex;flex-direction:column;gap:8px;font-size:var(--fs-lg);line-height:1.5">
           <div>
-            <strong>v1.14.0 (Atual)</strong> — <b>Runner Local integrado (GGUF / llama-server):</b> execução opcional de modelos <code>.gguf</code> 100% offline sem depender de ferramentas externas, com ressalva de alucinação, seletor unificado de modelos instalados/disponíveis para download, janela de <b>⚙ Propriedades</b> (4 perfis de hardware + parâmetros livres) e bloqueio informativo no Android. <b>Provedores &amp; Acesso:</b> indicador de status/saúde das IAs no cabeçalho, desativar IA oculta e bloqueia o acesso remoto ao Deglutidor sem excluir pareamentos, e <code>local_gguf</code> listado no seletor do Chat quando ativo.
+            <strong>v1.14.1 (Atual)</strong> — <b>Importar/Exportar projetos (.btproj):</b> pacotes passam a ser exportados com extensão <code>.btproj</code> (mantendo compatibilidade na importação com <code>.zip</code> e <code>.btproj.zip</code>) e diálogos de seleção preservam acentos e caracteres Unicode no Windows. <b>Runner Local (GGUF):</b> respostas cortadas por limite de tokens (<code>finish_reason=length</code>) agora são consolidadas automaticamente em arquivo temporário antes de exibir ao usuário.
+          </div>
+          <div>
+            <strong>v1.14.0</strong> — <b>Runner Local integrado (GGUF / llama-server):</b> execução opcional de modelos <code>.gguf</code> 100% offline sem depender de ferramentas externas, com ressalva de alucinação, seletor unificado de modelos instalados/disponíveis para download, janela de <b>⚙ Propriedades</b> (4 perfis de hardware + parâmetros livres) e bloqueio informativo no Android. <b>Provedores &amp; Acesso:</b> indicador de status/saúde das IAs no cabeçalho, desativar IA oculta e bloqueia o acesso remoto ao Deglutidor sem excluir pareamentos, e <code>local_gguf</code> listado no seletor do Chat quando ativo.
           </div>
           <div>
             <strong>v1.13.15</strong> — <b>Deglutidor nos Provedores:</b> ativar/desativar e instalar o modelo local com progresso e hash conferido; desativar a IA desliga badge e deglutidor.<br>

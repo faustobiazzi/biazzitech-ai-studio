@@ -117,7 +117,7 @@
     if (pick) pick.style.display = local ? '' : 'none';
     if (limit) limit.style.display = local ? 'none' : '';
     if (note) note.style.display = local ? '' : 'none';
-    if (label) label.textContent = local ? 'Pacote .btproj.zip no PC:' : 'Pacote .btproj.zip (via rede):';
+    if (label) label.textContent = local ? 'Pacote .btproj / .zip no PC:' : 'Pacote .btproj / .zip (via rede):';
     if (load) load.textContent = local ? 'Ler pacote do PC' : 'Enviar pacote';
   }
 
@@ -323,7 +323,7 @@
   window.ptUploadPackage = async function () {
     const input = $('pt-import-file');
     const file = input.files && input.files[0];
-    if (!file) return alert('Escolha um pacote .btproj.zip.');
+    if (!file) return alert('Escolha um pacote .btproj ou .zip.');
     if (file.size > PT_PACKAGE_MAX) {
       $('pt-import-status').textContent = PT_ADMIN_MSG;
       alert(PT_ADMIN_MSG);
@@ -361,7 +361,7 @@
   // mesmo assim. Por isso o caminho vem do diálogo do servidor (pick_file).
   window.ptImportFromPath = async function () {
     const p = ($('pt-import-path')?.value || '').trim();
-    if (!p) return alert('Informe o caminho do pacote .btproj.zip no PC.');
+    if (!p) return alert('Informe o caminho do pacote .btproj ou .zip no PC.');
     $('pt-import-status').textContent = 'Lendo pacote do PC...';
     try {
       const res = await post('/api/project/import', { action: 'from_path', path: p });

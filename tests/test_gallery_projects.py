@@ -143,8 +143,8 @@ class TestGalleryProjects(unittest.TestCase):
                 self.assertIn(ext, lu.PROJECT_FILE_EXTS)
 
     def test_version(self):
-        self.assertEqual(load("VERSION").strip(), "1.14.0")
-        self.assertIn("v1.14.0 (Atual)", load("studio_ui.html"))
+        self.assertEqual(load("VERSION").strip(), "1.14.1")
+        self.assertIn("v1.14.1 (Atual)", load("studio_ui.html"))
 
 if __name__ == "__main__":
     unittest.main()

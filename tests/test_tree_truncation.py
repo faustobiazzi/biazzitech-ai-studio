@@ -49,8 +49,8 @@ class T(unittest.TestCase):
         self.assertIn("PROJ_TREE_PAGE = 150", js)
 
     def test_version(self):
-        self.assertEqual(load("VERSION").strip(), "1.14.0")
-        self.assertIn("v1.14.0 (Atual)", load("studio_ui.html"))
+        self.assertEqual(load("VERSION").strip(), "1.14.1")
+        self.assertIn("v1.14.1 (Atual)", load("studio_ui.html"))
         self.assertIn("## v1.12.29", load("CHANGELOG.md"))
 
 if __name__ == "__main__":
