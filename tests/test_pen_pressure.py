@@ -176,8 +176,8 @@ class TestPenPressureWiring(unittest.TestCase):
         self.assertIn("tr.alphas", self.m3d)
 
     def test_version_pins(self):
-        self.assertEqual(load("VERSION").strip(), "1.13.14")
-        self.assertIn("v1.13.14 (Atual)", self.html)
+        self.assertEqual(load("VERSION").strip(), "1.14.0")
+        self.assertIn("v1.14.0 (Atual)", self.html)
         self.assertIn("## v1.13.4", load("CHANGELOG.md"))
 
 

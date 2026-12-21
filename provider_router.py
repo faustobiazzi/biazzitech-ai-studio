@@ -176,6 +176,17 @@ PROVIDERS = {
         "local": True,
         "free": True,
     },
+    "local_gguf": {
+        "label": "Runner Local integrado (GGUF)",
+        "no_images": True,
+        "base": "http://127.0.0.1:11435/v1",
+        "key_env": "LOCAL_GGUF_ENABLED",
+        "key_url": "https://huggingface.co/models?library=gguf",
+        "default_model": "Qwen3-1.7B-Q4_K_M.gguf",
+        "prefer": ["qwen3", "qwen", "llama", "gemma"],
+        "local": True,
+        "free": True,
+    },
     "pollinations": {
         "label": "Pollinations",
         "no_images": True,
@@ -270,7 +281,7 @@ PROVIDERS.update({
 })
 
 DEFAULT_ORDER = ["gemini", "groq", "openrouter", "freeai", "ollama_cloud", "deepseek", "openai", "anthropic", "xai",
-                 "meta", "ollama", "pollinations"]
+                 "meta", "ollama", "local_gguf", "pollinations"]
 IMAGE_PROVIDERS = ["pixellab", "retrodiffusion", "scenario", "sdlocal", "huggingface", "together", "fal", "stability"]
 MAX_INSTANCES = 9
 ANTHROPIC_VERSION = "2026-10-21"
@@ -843,6 +854,13 @@ def remove_key(pid):
 def provider_key(pid):
     val = (os.environ.get(PROVIDERS[pid]["key_env"]) or "").strip()
     if PROVIDERS[pid].get("local"):
+        if pid == "local_gguf":
+            import local_gguf_runner
+            if local_gguf_runner.is_running():
+                PROVIDERS["local_gguf"]["base"] = local_gguf_runner.base_url()
+                PROVIDERS["local_gguf"]["default_model"] = local_gguf_runner.selected_model()
+                return "local_gguf"
+            return ""
         # Ollama não usa chave: OLLAMA_ENABLED=1 liga o provedor
         return "ollama" if val.lower() in ("1", "true", "sim", "yes", "on") else ""
     if PROVIDERS[pid].get("no_key"):
@@ -1139,6 +1157,8 @@ def native_provider(model):
         return "ollama_cloud"
     if low.startswith("ollama/"):
         return "ollama"
+    if low.startswith("local_gguf/"):
+        return "local_gguf"
     return "pollinations"
 
 
@@ -1380,11 +1400,13 @@ def unavailable_reason(pid, ps=None):
         return None if sd_local.installed() else "não instalado (rode bat\\Instalar_SD_Local_IA.bat)"
     key = provider_key(pid)
     if not key:
+        if pid == "local_gguf":
+            return "Runner Local desligado ou não instalado"
         return "desativado (rode o instalador do Ollama)" if PROVIDERS[pid].get("local") else "sem chave"
     if PROVIDERS[pid].get("auth") in ("basic", "key") and ":" not in key:
         return "chave incompleta — precisa ser ID:SEGREDO (clique em Trocar chave)"
     if PROVIDERS[pid].get("local") and not _local_server_up(PROVIDERS[pid]["base"]):
-        return "Ollama não está rodando (abra o app Ollama)"
+        return "Runner Local não está respondendo" if pid == "local_gguf" else "Ollama não está rodando (abra o app Ollama)"
     if PROVIDERS[pid].get("custom") and not _local_server_up(PROVIDERS[pid]["base"]):
         return "servidor não responde"
     ps = ps or _get(pid)
@@ -1502,6 +1524,40 @@ def _build_body(pid, model, payload):
     if base_id(pid) == "pollinations":
         body.pop("max_tokens", None)
         body.pop("reasoning_effort", None)
+    if base_id(pid) == "local_gguf":
+        # Evita HTTP 400 (exceed_context_size / content multimodal) no llama-server local.
+        import local_gguf_runner
+        lp = local_gguf_runner.get_params()
+        ctx_tok = int(lp.get("ctx_size") or 6144)
+        max_tok_out = int(lp.get("max_tokens") or 1024)
+        max_chars = max(4000, int((ctx_tok - min(max_tok_out, ctx_tok // 3)) * 3.0))
+        sys_cap = max(2000, int(max_chars * 0.65))
+        msgs = body.get("messages")
+        if isinstance(msgs, list) and msgs:
+            def _txt(c):
+                if isinstance(c, str):
+                    return c
+                if isinstance(c, list):
+                    return "\n".join(str(p.get("text") or "") for p in c if isinstance(p, dict) and p.get("type") == "text")
+                return str(c or "")
+            sys_msgs = [{"role": m.get("role", "system"), "content": _txt(m.get("content"))[:sys_cap]}
+                        for m in msgs if m.get("role") == "system"]
+            non_sys = [{"role": m.get("role") or "user", "content": _txt(m.get("content"))}
+                       for m in msgs if m.get("role") != "system"]
+            used = sum(len(m["content"]) for m in sys_msgs)
+            kept = []
+            for m in reversed(non_sys):
+                c = m["content"]
+                if not kept and len(c) > max(1500, max_chars - used):
+                    c = c[-(max(1500, max_chars - used)):]
+                if kept and used + len(c) > max_chars:
+                    break
+                used += len(c)
+                kept.append({"role": m["role"], "content": c})
+            kept.reverse()
+            body["messages"] = sys_msgs + kept
+        body["max_tokens"] = min(int(body.get("max_tokens") or max_tok_out), max_tok_out)
+        body.pop("max_completion_tokens", None)
     if base_id(pid) == "freeai":
         # Modelos reasoning: orçamento pequeno gasta tudo pensando e volta vazio.
         try:

@@ -14,18 +14,18 @@ class LoreUniverseTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as external_dir:
             doc_path = os.path.join(external_dir, "regras_solaris.md")
             with open(doc_path, "w", encoding="utf-8") as f:
-                f.write("# Poderes\nKael não pode usar magia de fogo após o pacto em Obra Inicial.\n")
+                f.write("# Poderes\nKael não pode usar magia de fogo após o pacto em Obra Prefacio.\n")
 
             u = lore.create_universe("Solaris", "Universo sombrio compartilhado")
-            w_post = lore.upsert_work(u["id"], "Posfacio Exemplo", role="posfacio", order=4)
-            w_pre = lore.upsert_work(u["id"], "Obra Inicial", role="prefacio", order=1)
+            w_post = lore.upsert_work(u["id"], "Obra Posfacio", role="posfacio", order=4)
+            w_pre = lore.upsert_work(u["id"], "Obra Prefacio", role="prefacio", order=1)
             w_main = lore.upsert_work(u["id"], "Obra Principal", role="principal", order=2)
 
             lore.link_path(u["id"], external_dir, work_id=w_pre["id"])
             lore.add_event(u["id"], "Pacto do Gelo", work_id=w_main["id"], tags=["Kael", "magia"], notes="Kael perde o fogo.")
 
             universes = lore.list_universes()
-            self.assertEqual([w["title"] for w in universes[0]["works"]], ["Obra Inicial", "Obra Principal", "Posfacio Exemplo"])
+            self.assertEqual([w["title"] for w in universes[0]["works"]], ["Obra Prefacio", "Obra Principal", "Obra Posfacio"])
 
             hits = lore.search_universe(u["id"], "Kael magia de fogo")
             self.assertTrue(len(hits) >= 2)
@@ -33,8 +33,8 @@ class LoreUniverseTests(unittest.TestCase):
 
             ctx = lore.build_lore_context(u["id"], work_id=w_post["id"], query="Kael magia")
             self.assertIn("Solaris", ctx)
-            self.assertIn("Obra Inicial", ctx)
-            self.assertIn("Posfacio Exemplo (posfacio) (OBRA ATUAL)", ctx)
+            self.assertIn("Obra Prefacio", ctx)
+            self.assertIn("Obra Posfacio (posfacio) (OBRA ATUAL)", ctx)
 
     def test_owner_isolation_and_admin_visibility(self):
         u_ana = lore.create_universe("Obra Ana", owner="ana")
@@ -95,14 +95,14 @@ class LoreDocxContextTests(unittest.TestCase):
     def test_docx_chunks_with_source_and_no_paste_instruction(self):
         import zipfile
         with tempfile.TemporaryDirectory() as d:
-            path=os.path.join(d,"OBRA_PRINCIPAL_REVISADO_V3.docx")
+            path=os.path.join(d,"OBRA_EXEMPLO_V3.docx")
             xml=('<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'
                  '<w:p><w:r><w:t>Carla Yandara viu Lucius e Erick lutando junto a uma lápide em São Miguel.</w:t></w:r></w:p>'
                  '<w:p><w:r><w:t>Texto sem relação sobre culinária.</w:t></w:r></w:p></w:body></w:document>')
             with zipfile.ZipFile(path,"w") as z: z.writestr("word/document.xml",xml)
-            u=lore.create_universe("Universo Exemplo"); w=lore.upsert_work(u["id"],"Obra Principal",role="principal",order=1)
+            u=lore.create_universe("UniversoExemplo"); w=lore.upsert_work(u["id"],"Obra Principal",role="principal",order=1)
             lore.link_path(u["id"],d,work_id=w["id"])
             ctx=lore.build_lore_context(u["id"],query="ainda está misturado, consegue ler os dossiês e o doc Obra Principal v3? Carla Lucius")
-            self.assertIn("Carla Yandara",ctx); self.assertIn("[fonte: OBRA_PRINCIPAL_REVISADO_V3.docx",ctx)
+            self.assertIn("Carla Yandara",ctx); self.assertIn("[fonte: OBRA_EXEMPLO_V3.docx",ctx)
             self.assertIn("NUNCA peça ao usuário para colar",ctx)
             self.assertEqual(lore.pick_universe("fala de Obra Principal"),u["id"])

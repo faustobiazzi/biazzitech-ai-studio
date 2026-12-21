@@ -43,11 +43,11 @@ class TestGalleryProjects(unittest.TestCase):
             pathlib.Path(td, "b.txt").write_text("x")
             orig_list, orig_tree = lu.list_universes, lu.list_project_tree
             lu.list_universes = lambda owner="", is_admin=True: [
-                {"id": "u1", "name": "Universo Exemplo", "works": [
-                    {"id": "w1", "title": "Obra Pai", "parent_id": None, "depth": 0, "order": 1},
-                    {"id": "w2", "title": "Obra Filha", "parent_id": "w1", "depth": 1, "order": 2}]}]
+                {"id": "u1", "name": "UniversoExemplo", "works": [
+                    {"id": "w1", "title": "ObraAlfa", "parent_id": None, "depth": 0, "order": 1},
+                    {"id": "w2", "title": "ObraBeta", "parent_id": "w1", "depth": 1, "order": 2}]}]
             lu.list_project_tree = lambda uid, owner="", is_admin=True, limit_files=400: {"scopes": [
-                {"work_id": "w2", "title": "Obra Filha", "parent_id": "w1", "depth": 1, "files": [
+                {"work_id": "w2", "title": "ObraBeta", "parent_id": "w1", "depth": 1, "files": [
                     {"name": "a.png", "rel": "sub/a.png", "path": os.path.join(img, "a.png"), "ext": ".png"},
                     {"name": "b.txt", "rel": "b.txt", "path": os.path.join(td, "b.txt"), "ext": ".txt"}]}]}
             try:
@@ -56,7 +56,7 @@ class TestGalleryProjects(unittest.TestCase):
                 lu.list_universes, lu.list_project_tree = orig_list, orig_tree
             self.assertEqual(len(r["images"]), 1)
             self.assertEqual(r["images"][0]["folder"], "sub")
-            self.assertEqual(r["images"][0]["work_title"], "Obra Filha")
+            self.assertEqual(r["images"][0]["work_title"], "ObraBeta")
             self.assertEqual(r["universes"][0]["works"][1]["parent_id"], "w1")
     def test_thumb_grid_scroll_and_size_control(self):
         css, html, js = load("ui/studio.css"), load("studio_ui.html"), load("ui/studio.js")
@@ -112,39 +112,39 @@ class TestGalleryProjects(unittest.TestCase):
     def test_universe_scope_never_steals_work_files(self):
         # Regressao 2026-12-18: universo vincula pasta-mae + dossie longo
         # na raiz; pelo criterio caminho-mais-longo ele era varrido antes
-        # das obras e roubava Obra Principal/Sequencia/Cronicas (obras
+        # das obras e roubava ObraAlfa/ObraBeta/ObraGama (obras
         # zeradas, pastas duplicadas sob o universo na galeria).
         import lore_universe as lu
         with tempfile.TemporaryDirectory() as td:
-            work = os.path.join(td, "Obra Principal"); os.makedirs(work)
+            work = os.path.join(td, "ObraAlfa"); os.makedirs(work)
             for n in ("a.jpg", "b.psd", "c.bmp", "d.tif"):
                 pathlib.Path(work, n).write_bytes(b"x")
-            pathlib.Path(td, "DOSSIE_CANONE_E_ROTEIRO_UNIVERSO_EXEMPLO.md").write_text("x")
+            pathlib.Path(td, "DOSSIE_CANONE_EXEMPLO.md").write_text("x")
             pathlib.Path(td, "solta.png").write_bytes(b"x")
             orig = lu._load
-            lu._load = lambda: {"universes": [{"id": "u", "name": "Universo Exemplo",
+            lu._load = lambda: {"universes": [{"id": "u", "name": "UniversoExemplo",
                 "project_dir": "", "events": [],
-                "linked_paths": [td, os.path.join(td, "DOSSIE_CANONE_E_ROTEIRO_UNIVERSO_EXEMPLO.md")],
-                "works": [{"id": "g", "title": "obra principal", "order": 1,
+                "linked_paths": [td, os.path.join(td, "DOSSIE_CANONE_EXEMPLO.md")],
+                "works": [{"id": "g", "title": "obraalfa", "order": 1,
                            "linked_paths": [work]}]}]}
             try:
                 tree = lu.list_project_tree("u")
             finally:
                 lu._load = orig
             by = {sc["title"]: sc for sc in tree["scopes"]}
-            self.assertEqual(by["obra principal"]["total_count"], 4)
-            self.assertEqual({f["name"] for f in by["obra principal"]["files"]},
+            self.assertEqual(by["obraalfa"]["total_count"], 4)
+            self.assertEqual({f["name"] for f in by["obraalfa"]["files"]},
                              {"a.jpg", "b.psd", "c.bmp", "d.tif"})
             # universo fica so com o resto da raiz, sem duplicar a obra
-            self.assertEqual({f["name"] for f in by["Universo Exemplo"]["files"]},
-                             {"DOSSIE_CANONE_E_ROTEIRO_UNIVERSO_EXEMPLO.md", "solta.png"})
+            self.assertEqual({f["name"] for f in by["UniversoExemplo"]["files"]},
+                             {"DOSSIE_CANONE_EXEMPLO.md", "solta.png"})
             for ext in (".psd", ".bmp", ".tif", ".tiff"):
                 self.assertIn(ext, lu.GALLERY_IMAGE_EXTS)
                 self.assertIn(ext, lu.PROJECT_FILE_EXTS)
 
     def test_version(self):
-        self.assertEqual(load("VERSION").strip(), "1.13.14")
-        self.assertIn("v1.13.14 (Atual)", load("studio_ui.html"))
+        self.assertEqual(load("VERSION").strip(), "1.14.0")
+        self.assertIn("v1.14.0 (Atual)", load("studio_ui.html"))
 
 if __name__ == "__main__":
     unittest.main()

@@ -19,7 +19,7 @@
 <header>
   <div class="brand">
     <span>⚙ BiazziTech Studio</span>
-    <span class="badge"></span>
+    <span id="ai-status-badge" class="badge" role="status" style="cursor:pointer" onclick="switchTab('config', document.querySelector('.tab-btn[data-tab=config]'))" title="Status dos recursos de IA (clique para configurar)"></span>
     <button id="btn-install" class="mini-btn key-save" style="display:none" onclick="installApp()" title="Instala o painel como app (ícone na tela inicial, tela cheia)">📲 Instalar app</button>
     <button class="mini-btn" onclick="openGuideModal()" title="Manual rápido ilustrado do BiazziTech Studio">📖 Guia</button>
     <span id="user-chip" class="user-chip" style="display:none"></span>
@@ -2509,7 +2509,7 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
       <div style="display:flex;align-items:center;gap:18px;flex-wrap:wrap;background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:16px">
         <img src="/ui/biazzitech_logo.jpg" alt="BiazziTech Logo" style="width:190px;max-width:100%;border-radius:8px;border:1px solid var(--border);background:#000">
         <div style="flex:1;min-width:240px;display:flex;flex-direction:column;gap:8px">
-          <h2 style="margin:0;font-size:var(--fs-3xl);color:var(--accent)">BiazziTech AI Studio</h2>
+          <h2 style="margin:0;font-size:var(--fs-3xl);color:var(--accent)">BiazziTech Studio</h2>
           <p style="font-size:var(--fs-lg);line-height:1.55;margin:0">
             Este projeto nasceu de problemas reais que o autor já enfrentou no dia a dia criando jogos, ilustrações, animações e documentos. Em vez de depender de dez programas diferentes (ou assinaturas caras), várias ferramentas que já vinham sendo desenvolvidas em paralelo foram <strong>aglutinadas com cola, fé e muita teimosia</strong> em uma única suíte local, rápida e extensível — funcionando tanto com IAs locais/em nuvem quanto 100% offline sem IA.
           </p>
@@ -2549,7 +2549,11 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
         <h3 style="margin:0 0 10px 0;font-size:var(--fs-xl);color:var(--accent)">🗂 Datalog de Alterações (Majors &amp; Minors)</h3>
         <div style="display:flex;flex-direction:column;gap:8px;font-size:var(--fs-lg);line-height:1.5">
           <div>
-            <strong>v1.13.14 (Atual)</strong> — <b>Aba Tela nas Configurações 🖥️:</b> modo de layout, tela cheia, modo claro, compacto e as outras preferências ganharam aba própria e não roubam mais espaço de Acesso, Provedores e Sobre.<br>
+            <strong>v1.14.0 (Atual)</strong> — <b>Runner Local integrado (GGUF / llama-server):</b> execução opcional de modelos <code>.gguf</code> 100% offline sem depender de ferramentas externas, com ressalva de alucinação, seletor unificado de modelos instalados/disponíveis para download, janela de <b>⚙ Propriedades</b> (4 perfis de hardware + parâmetros livres) e bloqueio informativo no Android. <b>Provedores &amp; Acesso:</b> indicador de status/saúde das IAs no cabeçalho, desativar IA oculta e bloqueia o acesso remoto ao Deglutidor sem excluir pareamentos, e <code>local_gguf</code> listado no seletor do Chat quando ativo.
+          </div>
+          <div>
+            <strong>v1.13.15</strong> — <b>Deglutidor nos Provedores:</b> ativar/desativar e instalar o modelo local com progresso e hash conferido; desativar a IA desliga badge e deglutidor.<br>
+            <strong>v1.13.14</strong> — <b>Aba Tela nas Configurações 🖥️:</b> modo de layout, tela cheia, modo claro, compacto e as outras preferências ganharam aba própria e não roubam mais espaço de Acesso, Provedores e Sobre.<br>
             <strong>v1.13.13</strong> — <b>Deglutidor entre máquinas:</b> pareie outra máquina com código de uso único e ela pede só trechos com fonte (token próprio revogável, escopo mínimo, Tailscale/HTTPS); sem resposta, volta pros arquivos locais.<br>
             <strong>v1.13.12</strong> — <b>Provedor pediu pagamento:</b> cobrança/saldo insuficiente (mesmo disfarçada de resposta) não vira resposta — cai para o próximo provedor, o cobrador vai para o fim do rodízio e o Studio pergunta se prefere último, desabilitar ou manter.<br>
             <strong>v1.13.11</strong> — <b>Consulta lê os docs do projeto:</b> dossiês e Obra Principal v3 (.docx/.pdf) entram em pedaços com fonte antes do provedor; nada de pedir para colar trecho.<br>

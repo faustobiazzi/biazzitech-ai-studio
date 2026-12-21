@@ -113,10 +113,10 @@ class EndpointTest(unittest.TestCase):
         _, _, self.admin_tok = access.add_user("ana", "segredo1")
         access.set_config(lan=True)
         root = tempfile.mkdtemp()
-        doc = os.path.join(root, "OBRA_PRINCIPAL_REVISADO_V3.md")
+        doc = os.path.join(root, "OBRA_EXEMPLO_V3.md")
         with open(doc, "w", encoding="utf-8") as f:
             f.write("# Obra Principal\nCarla Yandara viu Lucius e Erick no cemitério.\n" * 5)
-        u = lore.create_universe("Universo Exemplo", owner="ana", as_folder=False)
+        u = lore.create_universe("UniversoExemplo", owner="ana", as_folder=False)
         lore.link_path(u["id"], doc, owner="ana", is_admin=True)
         self.doc = doc
 
@@ -158,6 +158,19 @@ class EndpointTest(unittest.TestCase):
         self.assertEqual(self._post("/api/deglutidor", {"query": "Carla"}, token)[0], 200)
         access.revoke_machine(machine["id"])
         self.assertEqual(self._post("/api/deglutidor", {"query": "Carla"}, token)[0], 401)
+
+    def test_ai_disabled_blocks_remote_deglutidor_without_deleting_machines(self):
+        _, _, code = access.create_pairing_code("Sauron", owner="ana")
+        token, machine, _ = access.redeem_pairing_code(code, "100.87.3.46")
+        self.assertEqual(self._post("/api/deglutidor", {"query": "Carla"}, token)[0], 200)
+        st, _ = self._post("/api/access/ai_disabled", {"value": True}, self.admin_tok)
+        self.assertEqual(st, 200)
+        self.assertTrue(access.ai_disabled())
+        self.assertEqual(self._post("/api/deglutidor", {"query": "Carla"}, token)[0], 403)
+        self.assertEqual(self._post("/api/deglutidor/parear", {"code": "0000-0000"})[0], 403)
+        self.assertTrue(any(m["id"] == machine["id"] and not m.get("revoked") for m in access.list_machines()))
+        self.assertEqual(self._post("/api/access/ai_disabled", {"value": False}, self.admin_tok)[0], 200)
+        self.assertEqual(self._post("/api/deglutidor", {"query": "Carla"}, token)[0], 200)
 
 
 class ClientTest(unittest.TestCase):

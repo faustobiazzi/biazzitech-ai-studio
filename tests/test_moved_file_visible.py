@@ -22,6 +22,6 @@ class T(unittest.TestCase):
             scope = next(s for s in tree["scopes"] if s["title"] == "Obra-Filha")
             self.assertIn("gamedesign.md", [f["name"] for f in scope["files"]])
     def test_version(self):
-        self.assertEqual((ROOT / "VERSION").read_text(encoding="utf-8").strip(), "1.13.14")
+        self.assertEqual((ROOT / "VERSION").read_text(encoding="utf-8").strip(), "1.14.0")
 if __name__ == "__main__":
     unittest.main()

@@ -74,12 +74,16 @@ def _write(name, data):
 # ---------------------------------------------------------------- configuração
 
 def get_config():
-    cfg = {"port": DEFAULT_PORT, "lan": False, "auth_local": False}
+    cfg = {"port": DEFAULT_PORT, "lan": False, "auth_local": False, "ai_disabled": False}
     cfg.update(_read("config.json", {}))
     env_port = (os.environ.get("BIAZZITECH_PORT") or "").strip()
     if env_port.isdigit():
         cfg["port"] = int(env_port)
     return cfg
+
+
+def ai_disabled():
+    return bool(get_config().get("ai_disabled"))
 
 
 def set_config(**changes):

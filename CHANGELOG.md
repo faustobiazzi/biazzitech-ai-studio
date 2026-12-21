@@ -3,6 +3,9 @@
 <!-- changelog-publico-resumido -->
 > Versao resumida: inclusoes de recursos e correcoes de usabilidade e desempenho.
 
+## v1.13.15 — 2026-12-21
+- **Deglutidor na aba Provedores + desativar IA desliga badge/deglutidor**
+
 ## v1.13.14 — 2026-12-20
 - **Aba Tela nas Configurações**
 

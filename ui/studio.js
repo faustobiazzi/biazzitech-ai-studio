@@ -2825,6 +2825,317 @@ function providerEditForm(p, card) {
   card.insertBefore(box, card.children[1] || null);
 }
 
+async function deglutidorAction(action) {
+  const r = await fetch('/api/providers/deglutidor', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action }) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok || d.ok === false) throw new Error(d.message || 'Falha no deglutidor.');
+  if (d.status) { lastProvidersData = d.status; renderProviders(d.status); }
+  return d;
+}
+let deglutidorPoll = null;
+function renderDeglutidorCard(p, card, head, title) {
+  const st = p.deglutidor || {};
+  const inst = st.install || {};
+  head.appendChild(title);
+  head.appendChild(el('span', 'prov-state', !st.enabled ? 'DESLIGADO' : (st.installed ? 'ATIVO · MODELO INSTALADO' : 'ATIVO · SEM MODELO')));
+  card.appendChild(head);
+  card.appendChild(el('div', 'prov-row', 'Lê dossiês e docs dos seus projetos e passa os trechos certos, com fonte, para o provedor grande responder — sem competir com ele. Desligar aqui para a injeção de trechos e o serviço a máquinas pareadas; desativar os recursos de IA também desliga o deglutidor.'));
+  card.appendChild(el('div', 'prov-row', st.installed
+    ? 'Modelo local instalado: ' + st.modelo + ' (SHA-256 conferido, fora do git).'
+    : 'Modelo local opcional não instalado: ' + st.modelo + ' (~1,1 GB, Apache 2.0). Sem ele, os trechos vêm dos arquivos/máquina pareada.'));
+  const downloading = inst.state === 'downloading' || inst.state === 'verifying';
+  if (downloading || inst.downloaded) {
+    const pct = inst.pct || 0;
+    const bar = el('div', 'prov-row');
+    bar.innerHTML = '<progress max="100" value="' + pct + '" style="width:100%" aria-label="Progresso do download do modelo"></progress>' +
+      '<span>' + (inst.state === 'verifying' ? 'Conferindo SHA-256…' : 'Baixando… ' + pct + '% (' + Math.round((inst.downloaded || 0) / 1048576) + ' de ' + Math.round((inst.total || st.tamanho || 0) / 1048576) + ' MB)') + '</span>';
+    card.appendChild(bar);
+  }
+  if (inst.error) card.appendChild(el('div', 'prov-err', '⚠ ' + inst.error));
+  if (canAdmin()) {
+    const line = el('div', 'key-line');
+    const toggle = el('button', 'mini-btn' + (st.enabled ? ' danger' : ' key-save'), st.enabled ? 'Desativar deglutidor' : 'Ativar deglutidor');
+    toggle.onclick = async () => { try { const d = await deglutidorAction(st.enabled ? 'disable' : 'enable'); setStatus(d.message); } catch (e) { alert(e.message); } };
+    line.appendChild(toggle);
+    if (!st.installed && !downloading) {
+      const ib = el('button', 'mini-btn key-save', inst.downloaded ? '⬇ Retomar instalação do modelo' : '⬇ Instalar modelo (~1,1 GB)');
+      ib.onclick = async () => { if (!confirm('Baixar o modelo do deglutidor (~1,1 GB)? Fica fora do git, com SHA-256 conferido, e dá para cancelar.')) return; try { const d = await deglutidorAction('install'); setStatus(d.message); } catch (e) { alert(e.message); } };
+      line.appendChild(ib);
+    }
+    if (downloading) {
+      const cb = el('button', 'mini-btn danger', 'Cancelar download');
+      cb.onclick = async () => { try { await deglutidorAction('cancel'); } catch (e) { alert(e.message); } };
+      line.appendChild(cb);
+    }
+    card.appendChild(line);
+  }
+  if (downloading && !deglutidorPoll) {
+    deglutidorPoll = setInterval(() => {
+      const cur = ((lastProvidersData || {}).providers || []).find(x => x.kind === 'deglutidor');
+      const s2 = cur && cur.deglutidor && cur.deglutidor.install;
+      if (!s2 || (s2.state !== 'downloading' && s2.state !== 'verifying')) { clearInterval(deglutidorPoll); deglutidorPoll = null; }
+      loadProviders(false);
+    }, 2000);
+  }
+}
+
+async function localRunnerAction(action, extra) {
+  const r = await fetch('/api/providers/local-runner', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(Object.assign({ action }, extra || {}))
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok || d.ok === false) throw new Error(d.message || 'Falha no runner local.');
+  if (d.status) { lastProvidersData = d.status; renderProviders(d.status); }
+  return d;
+}
+let localRunnerPoll = null;
+function renderLocalRunnerCard(p, st, card, head, title) {
+  if (st.supported === false) {
+    head.appendChild(title);
+    head.appendChild(el('span', 'prov-state', 'INDISPONÍVEL NO ANDROID'));
+    card.appendChild(head);
+    card.appendChild(el('div', 'prov-row', st.unsupported_reason || 'Indisponível no Android: o sistema bloqueia executar binários baixados fora do APK (W^X) e modelos .gguf consomem muita RAM no celular. Use o Deglutidor pareado com um PC ou provedores em nuvem.'));
+    return;
+  }
+  const eng = st.engine_install || {};
+  const mdl = st.model_download || {};
+  const engBusy = eng.state === 'downloading' || eng.state === 'extracting';
+  const mdlBusy = mdl.state === 'downloading';
+  head.appendChild(title);
+  head.appendChild(el('span', 'prov-state', st.running ? ('ATIVO · PORTA ' + st.port) : (st.engine_installed ? 'MOTOR PRONTO' : 'OPCIONAL')));
+  card.appendChild(head);
+  card.appendChild(el('div', 'prov-row', 'Roda modelos .gguf localmente (llama-server embutido opcional), 100% offline e sem depender de Ollama ou ferramentas externas. Já consulta os trechos dos seus projetos pelo Deglutidor.'));
+  card.appendChild(el('div', 'policy-warn', '⚠ Ressalva de alucinação: modelos compactos (como Qwen3 1.7B) rodam leves em hardware modesto, mas têm maior chance de alucinar em raciocínios longos ou código complexo. Para mais precisão, troque para um modelo maior (4B/8B) se seu PC aguentar.'));
+  if (engBusy) {
+    const pct = eng.pct || 0;
+    const bar = el('div', 'prov-row');
+    bar.innerHTML = '<progress max="100" value="' + pct + '" style="width:100%" aria-label="Progresso da instalação do motor"></progress>' +
+      '<span>' + (eng.state === 'extracting' ? 'Extraindo motor llama-server…' : 'Baixando motor… ' + pct + '% (' + Math.round((eng.downloaded || 0) / 1048576) + ' MB)') + '</span>';
+    card.appendChild(bar);
+  }
+  if (eng.error) card.appendChild(el('div', 'prov-err', '⚠ Motor: ' + eng.error));
+  if (mdlBusy) {
+    const pct = mdl.pct || 0;
+    const bar = el('div', 'prov-row');
+    bar.innerHTML = '<progress max="100" value="' + pct + '" style="width:100%" aria-label="Progresso do download do modelo GGUF"></progress>' +
+      '<span>Baixando ' + (mdl.filename || '') + '… ' + pct + '% (' + Math.round((mdl.downloaded || 0) / 1048576) + ' MB)</span>';
+    card.appendChild(bar);
+  }
+  if (mdl.error) card.appendChild(el('div', 'prov-err', '⚠ Modelo: ' + mdl.error));
+
+  const inst = st.installed_models || [];
+  const avail = st.available_models || [];
+  const instMap = new Map(inst.map(m => [m.filename, m]));
+  const availMap = new Map(avail.map(m => [m.filename, m]));
+  const allOptions = [];
+  inst.forEach(m => allOptions.push({ filename: m.filename, installed: true, label: `✓ ${m.filename} (${m.size_mb} MB)`, meta: availMap.get(m.filename) || {} }));
+  avail.filter(m => !instMap.has(m.filename)).forEach(m => allOptions.push({ filename: m.filename, installed: false, label: `⬇ ${m.label} (${m.size_label} · ${m.ram_label})`, meta: m }));
+
+  if (allOptions.length) {
+    const rowSel = el('div', 'key-line');
+    rowSel.style.flexWrap = 'wrap';
+    rowSel.style.gap = '6px';
+    const sel = document.createElement('select');
+    sel.style.flex = '1 1 180px';
+    sel.style.minWidth = '0';
+    sel.style.maxWidth = '100%';
+    sel.setAttribute('aria-label', 'Selecionar ou baixar modelo GGUF');
+    allOptions.forEach(opt => {
+      const o = el('option', null, opt.label);
+      o.value = opt.filename;
+      if (opt.filename === st.selected_model) o.selected = true;
+      sel.appendChild(o);
+    });
+    const actBtn = el('button', 'mini-btn', 'Trocar modelo');
+    const hfLink = el('a', 'key-link', 'Hugging Face ↗');
+    hfLink.target = '_blank'; hfLink.rel = 'noopener';
+    const noteEl = el('div', 'prov-row');
+    const syncSelUi = () => {
+      const cur = allOptions.find(x => x.filename === sel.value) || allOptions[0];
+      const isInst = !!(cur && cur.installed);
+      const m = (cur && cur.meta) || {};
+      actBtn.textContent = isInst ? 'Trocar modelo' : '⬇ Baixar';
+      actBtn.className = 'mini-btn' + (isInst ? '' : ' key-save');
+      actBtn.disabled = !isInst && mdlBusy;
+      hfLink.href = m.page_url || 'https://huggingface.co/models?library=gguf';
+      noteEl.textContent = m.note ? `${m.label || cur.filename}: ${m.note}` : `Arquivo local em ${st.modelos_dir || '~/.biazzitech/modelos'}.`;
+    };
+    sel.onchange = syncSelUi;
+    actBtn.onclick = async () => {
+      const cur = allOptions.find(x => x.filename === sel.value);
+      if (!cur) return;
+      if (cur.installed) {
+        try { const d = await localRunnerAction('select_model', { model: cur.filename }); setStatus(d.message); } catch (e) { alert(e.message); }
+      } else {
+        const m = cur.meta || {};
+        if (!confirm(`Baixar ${m.label || cur.filename} (${m.size_label || ''}) para a pasta de modelos?`)) return;
+        try { const d = await localRunnerAction('download_model', { model: cur.filename }); setStatus(d.message); } catch (e) { alert(e.message); }
+      }
+    };
+    rowSel.appendChild(sel);
+    if (canAdmin()) rowSel.appendChild(actBtn);
+    rowSel.appendChild(hfLink);
+    card.appendChild(rowSel);
+    card.appendChild(noteEl);
+    syncSelUi();
+  }
+
+  if (canAdmin()) {
+    const line = el('div', 'key-line');
+    if (!st.engine_installed && !engBusy) {
+      const ib = el('button', 'mini-btn key-save', '⬇ Instalar motor (~25 MB)');
+      ib.onclick = async () => { try { const d = await localRunnerAction('install_engine'); setStatus(d.message); } catch (e) { alert(e.message); } };
+      line.appendChild(ib);
+    } else if (engBusy) {
+      const cb = el('button', 'mini-btn danger', 'Cancelar motor');
+      cb.onclick = async () => { try { await localRunnerAction('cancel_engine'); } catch (e) { alert(e.message); } };
+      line.appendChild(cb);
+    } else {
+      const tb = el('button', 'mini-btn' + (st.running ? ' danger' : ' key-save'), st.running ? '⏹ Desligar Runner Local' : '▶ Ligar Runner Local');
+      tb.onclick = async () => { try { const d = await localRunnerAction(st.running ? 'stop' : 'start', { model: st.selected_model }); setStatus(d.message); refreshModelMenus(); } catch (e) { alert(e.message); } };
+      line.appendChild(tb);
+    }
+    const pb = el('button', 'mini-btn', '⚙ Propriedades');
+    pb.title = 'Configurar perfil de hardware e parâmetros livres do llama-server';
+    pb.onclick = () => openLocalRunnerPropsModal(st);
+    line.appendChild(pb);
+    if (mdlBusy) {
+      const cbm = el('button', 'mini-btn danger', 'Cancelar download do modelo');
+      cbm.onclick = async () => { try { await localRunnerAction('cancel_model'); } catch (e) { alert(e.message); } };
+      line.appendChild(cbm);
+    }
+    card.appendChild(line);
+  }
+
+  if ((engBusy || mdlBusy) && !localRunnerPoll) {
+    localRunnerPoll = setInterval(() => {
+      const s2 = (lastProvidersData || {}).local_gguf_runner || {};
+      const e2 = s2.engine_install || {};
+      const m2 = s2.model_download || {};
+      if (e2.state !== 'downloading' && e2.state !== 'extracting' && m2.state !== 'downloading') {
+        clearInterval(localRunnerPoll); localRunnerPoll = null;
+      }
+      loadProviders(false);
+    }, 2000);
+  }
+}
+
+function openLocalRunnerPropsModal(st) {
+  const old = document.getElementById('local-runner-props-modal');
+  if (old) old.remove();
+  const presets = st.presets || {};
+  const cur = st.params || { preset: 'equilibrada', ctx_size: 6144, threads: 4, n_gpu_layers: 0, max_tokens: 1024, batch_size: 512, extra_args: '' };
+  const overlay = document.createElement('div');
+  overlay.id = 'local-runner-props-modal';
+  overlay.setAttribute('role', 'dialog');
+  overlay.setAttribute('aria-modal', 'true');
+  overlay.setAttribute('aria-label', 'Propriedades do Runner Local (GGUF)');
+  overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.68);display:flex;align-items:center;justify-content:center;z-index:9999;padding:16px';
+  const box = document.createElement('div');
+  box.style.cssText = 'background:var(--panel,#1c212b);border:1px solid var(--border,#30363d);border-radius:12px;max-width:520px;width:100%;padding:16px 18px;color:var(--fg,#e6edf3);display:flex;flex-direction:column;gap:10px;max-height:90vh;overflow:auto';
+  const hdr = document.createElement('div');
+  hdr.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:8px';
+  hdr.innerHTML = '<strong>⚙ Propriedades do Runner Local (GGUF)</strong>';
+  const xBtn = el('button', 'mini-btn', '✕');
+  xBtn.setAttribute('aria-label', 'Fechar');
+  xBtn.onclick = () => overlay.remove();
+  hdr.appendChild(xBtn);
+  box.appendChild(hdr);
+  box.appendChild(el('div', 'prov-row', 'Escolha um perfil pronto ou ajuste os parâmetros livremente. Se o runner estiver ligado, ele reinicia aplicando na hora.'));
+
+  const pSel = document.createElement('select');
+  pSel.setAttribute('aria-label', 'Perfil de hardware');
+  Object.keys(presets).forEach(k => {
+    const o = el('option', null, presets[k].label || k);
+    o.value = k;
+    if (cur.preset === k) o.selected = true;
+    pSel.appendChild(o);
+  });
+  const oCust = el('option', null, 'Personalizado (campo livre)');
+  oCust.value = 'custom';
+  if (cur.preset === 'custom' || !presets[cur.preset]) oCust.selected = true;
+  pSel.appendChild(oCust);
+  const pRow = el('label', 'prov-row', 'Perfil rápido: ');
+  pRow.style.display = 'flex'; pRow.style.flexDirection = 'column'; pRow.style.gap = '4px';
+  pRow.appendChild(pSel);
+  box.appendChild(pRow);
+
+  const grid = document.createElement('div');
+  grid.style.cssText = 'display:grid;grid-template-columns:1fr 1fr;gap:8px';
+  const mkNum = (lbl, val, min, max) => {
+    const w = document.createElement('label');
+    w.style.cssText = 'display:flex;flex-direction:column;gap:3px;font-size:12px';
+    w.textContent = lbl;
+    const inp = document.createElement('input');
+    inp.type = 'number'; inp.min = String(min); inp.max = String(max); inp.value = String(val);
+    inp.oninput = () => { pSel.value = 'custom'; };
+    w.appendChild(inp);
+    grid.appendChild(w);
+    return inp;
+  };
+  const iCtx = mkNum('Contexto (-c, tokens)', cur.ctx_size, 512, 131072);
+  const iThr = mkNum('Threads CPU (-t)', cur.threads, 1, 128);
+  const iGpu = mkNum('Camadas GPU (-ngl, 0=CPU)', cur.n_gpu_layers, 0, 999);
+  const iTok = mkNum('Máx. tokens resposta', cur.max_tokens, 64, 16384);
+  const iBat = mkNum('Batch (-b)', cur.batch_size, 32, 8192);
+  box.appendChild(grid);
+
+  const wExt = document.createElement('label');
+  wExt.style.cssText = 'display:flex;flex-direction:column;gap:3px;font-size:12px';
+  wExt.textContent = 'Argumentos extras (campo livre, ex.: --flash-attn --temp 0.6)';
+  const iExt = document.createElement('input');
+  iExt.type = 'text'; iExt.value = cur.extra_args || '';
+  iExt.placeholder = '--flash-attn --mlock';
+  iExt.oninput = () => { pSel.value = 'custom'; };
+  wExt.appendChild(iExt);
+  box.appendChild(wExt);
+
+  pSel.onchange = () => {
+    const pr = presets[pSel.value];
+    if (!pr) return;
+    iCtx.value = String(pr.ctx_size);
+    iThr.value = String(pr.threads);
+    iGpu.value = String(pr.n_gpu_layers);
+    iTok.value = String(pr.max_tokens);
+    iBat.value = String(pr.batch_size);
+    iExt.value = pr.extra_args || '';
+  };
+
+  const foot = document.createElement('div');
+  foot.style.cssText = 'display:flex;justify-content:flex-end;gap:8px;margin-top:4px';
+  const cancelB = el('button', 'mini-btn', 'Cancelar');
+  cancelB.onclick = () => overlay.remove();
+  const saveB = el('button', 'mini-btn key-save', 'Salvar e aplicar');
+  saveB.onclick = async () => {
+    saveB.disabled = true;
+    try {
+      const d = await localRunnerAction('set_params', {
+        params: {
+          preset: pSel.value,
+          ctx_size: Number(iCtx.value),
+          threads: Number(iThr.value),
+          n_gpu_layers: Number(iGpu.value),
+          max_tokens: Number(iTok.value),
+          batch_size: Number(iBat.value),
+          extra_args: iExt.value,
+        }
+      });
+      setStatus(d.message);
+      overlay.remove();
+    } catch (e) {
+      alert(e.message);
+      saveB.disabled = false;
+    }
+  };
+  foot.appendChild(cancelB);
+  foot.appendChild(saveB);
+  box.appendChild(foot);
+  overlay.appendChild(box);
+  overlay.onclick = e => { if (e.target === overlay) overlay.remove(); };
+  document.body.appendChild(overlay);
+}
+
 function renderProviders(data) {
   const list = document.getElementById('providers-list');
   list.innerHTML = '';
@@ -2835,14 +3146,26 @@ function renderProviders(data) {
     hb.textContent = showHiddenProviders ? 'Esconder removidos' : 'Mostrar removidos (' + hiddenCount + ')';
   }
   let n = 0;
-  (data.providers || []).forEach((p) => {
+  const rawList = (data.providers || []).slice();
+  const topLocal = rawList.filter(p => p.kind === 'deglutidor' || p.id === 'local_gguf');
+  const restProviders = rawList.filter(p => p.kind !== 'deglutidor' && p.id !== 'local_gguf');
+  topLocal.concat(restProviders).forEach((p) => {
     if (p.hidden && !showHiddenProviders) return;
-    const idx = p.kind === 'image' || p.hidden ? -1 : n++;
+    const isTopLocal = p.kind === 'deglutidor' || p.id === 'local_gguf';
+    const idx = p.kind === 'image' || isTopLocal || p.hidden ? -1 : n++;
     const cls = p.hidden ? 'off' : (!p.configured || p.disabled ? 'off' : (p.available ? 'ok' : 'wait'));
     const card = el('div', 'prov-card ' + cls);
     const head = el('div', 'prov-head');
     const title = el('strong', null, (idx < 0 ? '' : (idx + 1) + '. ') + p.label);
     if (p.kind === 'image') title.appendChild(el('span', 'kind-badge', 'imagem'));
+    if (p.kind === 'deglutidor') title.appendChild(el('span', 'kind-badge', 'local'));
+    if (p.kind === 'deglutidor') { renderDeglutidorCard(p, card, head, title); list.appendChild(card); return; }
+    if (p.id === 'local_gguf') {
+      title.appendChild(el('span', 'kind-badge', 'offline'));
+      renderLocalRunnerCard(p, data.local_gguf_runner || {}, card, head, title);
+      list.appendChild(card);
+      return;
+    }
     if (!p.custom && canAdmin() && !p.hidden) {
       const eb = el('button', 'mini-btn', '✎');
       eb.title = 'Editar: nome, modelo fixo, ligar/desligar, remover';
@@ -3076,16 +3399,26 @@ function refreshModelMenus() {
     });
     if ([...imgSel.options].some(o => o.value === cur)) imgSel.value = cur;
   }
+  const runner = (lastProvidersData && lastProvidersData.local_gguf_runner) || {};
+  const runnerActive = !!(runner.engine_installed && runner.running);
   [['chat-model', ''], ['assist-model', 'vision-or-text']].forEach(([id]) => {
     const sel = document.getElementById(id);
     if (!sel) return;
-    [...sel.querySelectorAll('option[data-custom]')].forEach(o => o.remove());
+    const prevVal = sel.value;
+    [...sel.querySelectorAll('option[data-custom], option[data-local-gguf]')].forEach(o => o.remove());
+    if (runnerActive) {
+      const o = el('option', null, '🖥️ Runner Local (' + (runner.selected_model || 'GGUF') + ', offline)');
+      o.value = 'local_gguf/auto';
+      o.dataset.localGguf = '1';
+      sel.appendChild(o);
+    }
     customs.forEach(p => {
       const o = el('option', null, '★ ' + p.label + ' (personalizado' + (id === 'assist-model' ? (p.vision ? ', vê imagens' : ', só texto') : '') + ')');
       o.value = p.id + '/auto';
       o.dataset.custom = '1';
       sel.appendChild(o);
     });
+    if ([...sel.options].some(o => o.value === prevVal)) sel.value = prevVal;
   });
   filterModelMenus();
 }
@@ -3245,7 +3578,8 @@ window.btAiActive = function () {
   if (demoState && demoState.demo) return false;
   const list = (lastProvidersData && lastProvidersData.providers) || null;
   if (!list) return true; // lista ainda não carregou: deixa tentar
-  return list.some(p => p.available && p.kind !== 'image');
+  if (window.btAiDisabled && window.btAiDisabled()) return false;
+  return list.some(p => p.available && p.kind !== 'image' && p.kind !== 'deglutidor');
 };
 
 // Abre o Auxiliar de Código & Lore e pergunta sobre um trecho (menu de contexto do editor de texto)
@@ -3269,9 +3603,10 @@ async function loadProviders(refresh) {
     refreshModelMenus();
     refreshDemo();
     renderProviders(d);
-    const active = (d.providers || []).filter(p => p.available && p.kind !== 'image').map(p => p.id);
+    const active = (d.providers || []).filter(p => p.available && p.kind !== 'image' && p.kind !== 'deglutidor').map(p => p.id);
     document.getElementById('keys-txt').textContent =
       'Ativos: ' + (active.length ? active.join(', ') : 'nenhum') + ' | Porta: ' + location.port;
+    if (window.btUpdateAiBadge) window.btUpdateAiBadge();
   } catch (e) {}
 }
 
@@ -4357,6 +4692,8 @@ async function loadAccess() {
 
   // ---- Máquinas pareadas + deglutidor remoto (fase 0 entre máquinas)
   const ms = section('Máquinas pareadas (deglutidor entre máquinas)');
+  ms.id = 'cfg-paired-machines';
+  if (window.btAiDisabled && window.btAiDisabled()) ms.style.display = 'none';
   ms.appendChild(el('div', 'prov-row', 'Outra máquina pareada pode pedir só trechos com fonte dos projetos deste PC (escopo deglutidor) — nunca arquivo inteiro, nunca admin. Token próprio por máquina, com prazo e revogação individual. Só via Tailscale ou HTTPS.'));
   const mm = el('div', 'key-msg');
   (d.machines || []).forEach(m => {
@@ -4415,10 +4752,21 @@ async function loadAccess() {
   const aiChk = el('input');
   aiChk.type = 'checkbox';
   aiChk.checked = window.btAiDisabled ? window.btAiDisabled() : false;
-  aiChk.onchange = () => {
-    localStorage.setItem('bt_ai_disabled', aiChk.checked ? '1' : '0');
+  aiChk.onchange = async () => {
+    const off = !!aiChk.checked;
+    if (off) {
+      const ok = confirm(
+        'Atenção: ao desativar os recursos de IA, o pareamento entre máquinas será ocultado/desativado (sem excluir os pareamentos salvos) e usuários/outras máquinas que usam o Deglutidor instalado nesta máquina terão o acesso cortado enquanto os recursos de IA estiverem desativados.\n\nDeseja continuar?'
+      );
+      if (!ok) {
+        aiChk.checked = false;
+        return;
+      }
+    }
+    localStorage.setItem('bt_ai_disabled', off ? '1' : '0');
     if (window.btApplyAiMode) window.btApplyAiMode();
-    setStatus(aiChk.checked ? '🚫 Recursos de IA desativados (modo tradicional/offline).' : '✨ Recursos de IA reativados.');
+    try { await accessPost('ai_disabled', { value: off }); } catch (e) {}
+    setStatus(off ? '🚫 Recursos de IA desativados (pareamento ocultado e acesso remoto ao Deglutidor bloqueado, sem excluir).' : '✨ Recursos de IA reativados.');
   };
   aiLbl.appendChild(aiChk);
   aiLbl.appendChild(document.createTextNode(' Desejo desativar os recursos de IA (oculta chat, geradores e assistentes de IA)'));
@@ -4509,12 +4857,58 @@ window.btAiDisabled = function () {
   return localStorage.getItem('bt_ai_disabled') === '1';
 };
 
+window.btUpdateAiBadge = function () {
+  const badge = document.getElementById('ai-status-badge') || document.querySelector('header .brand .badge');
+  if (!badge) return;
+  if (window.btAiDisabled && window.btAiDisabled()) {
+    // IA desativada desliga o badge também (some, sem vazar status).
+    badge.style.display = 'none';
+    badge.textContent = '';
+    return;
+  }
+  badge.style.display = '';
+  const list = (lastProvidersData && Array.isArray(lastProvidersData.providers)) ? lastProvidersData.providers : null;
+  if (!list) {
+    badge.className = 'badge ai-warn';
+    badge.textContent = '✨ IA ativa · verificando...';
+    badge.title = 'Recursos de IA ativados. Verificando saúde dos provedores...';
+    return;
+  }
+  const configured = list.filter(p => !p.hidden && !p.disabled && p.payment_policy !== 'disabled' && p.configured && p.kind !== 'deglutidor' && p.kind !== 'image');
+  if (!configured.length) {
+    badge.className = 'badge ai-warn';
+    badge.textContent = '✨ IA ativa · Modo Demo';
+    badge.title = 'Recursos de IA ativados sem chave/motor configurado (imagens em modo demo). Clique para configurar.';
+    return;
+  }
+  const healthy = configured.filter(p => p.available);
+  const pct = Math.round((healthy.length / configured.length) * 100);
+  const namesOk = healthy.map(p => p.label || p.id).join(', ');
+  const namesWait = configured.filter(p => !p.available)
+    .map(p => (p.label || p.id) + (p.cooldown_seconds ? ' (' + p.cooldown_seconds + 's)' : '')).join(', ');
+  if (healthy.length === configured.length) {
+    badge.className = 'badge ai-ok';
+    badge.textContent = `✨ IA ativa · Saúde ${pct}% (${healthy.length}/${configured.length})`;
+  } else if (healthy.length > 0) {
+    badge.className = 'badge ai-warn';
+    badge.textContent = `✨ IA ativa · Saúde ${pct}% (${healthy.length}/${configured.length})`;
+  } else {
+    badge.className = 'badge ai-down';
+    badge.textContent = `⚠️ IA ativa · Saúde 0% (0/${configured.length})`;
+  }
+  badge.title = 'Recursos de IA ativados. Disponíveis: ' + (namesOk || 'nenhum') +
+    (namesWait ? ' | Em espera/indisponíveis: ' + namesWait : '') + '. Clique para configurar.';
+};
+
 window.btApplyAiMode = function () {
   const off = window.btAiDisabled();
   document.body.classList.toggle('no-ai-mode', off);
+  const pm = document.getElementById('cfg-paired-machines');
+  if (pm) pm.style.display = off ? 'none' : '';
   // Autogeração de texto alternativo segue o mesmo interruptor.
   if (window.edRefreshAltAiButton) window.edRefreshAltAiButton();
   if (window.btVtuberRefreshAiButtons) window.btVtuberRefreshAiButtons();
+  if (window.btUpdateAiBadge) window.btUpdateAiBadge();
   if (off) {
     const activeChat = document.querySelector('#view-chat.active');
     if (activeChat) {

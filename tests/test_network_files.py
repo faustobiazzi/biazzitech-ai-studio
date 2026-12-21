@@ -51,14 +51,14 @@ class NetworkFilesTest(unittest.TestCase):
         _, _, self.admin_tok = access.add_user("ana", "segredo1")
         _, _, self.chat_tok = access.add_user("bia", "segredo2", ["chat"])
         self.root = tempfile.mkdtemp()
-        self.work_dir = os.path.join(self.root, "Obra Principal")
+        self.work_dir = os.path.join(self.root, "ObraAlfa")
         os.makedirs(self.work_dir)
         self.file = os.path.join(self.work_dir, "cap1.md")
         with open(self.file, "w", encoding="utf-8") as f:
             f.write("# Capitulo 1\ntexto")
-        u = lore.create_universe("Universo Exemplo", owner="ana", as_folder=False)
+        u = lore.create_universe("UniversoExemplo", owner="ana", as_folder=False)
         self.uid = u["id"]
-        w = lore.upsert_work(self.uid, "obra principal", owner="ana", is_admin=False)
+        w = lore.upsert_work(self.uid, "obraalfa", owner="ana", is_admin=False)
         self.wid = w["id"]
         lore.link_path(self.uid, self.root, owner="ana", is_admin=False)
         lore.link_path(self.uid, self.work_dir, work_id=self.wid, owner="ana", is_admin=False)
@@ -78,8 +78,8 @@ class NetworkFilesTest(unittest.TestCase):
     def test_work_scope_shows_files_despite_parent_link(self):
         tree = lore.list_project_tree(self.uid, owner="ana", is_admin=False)
         by_title = {s["title"]: s for s in tree["scopes"]}
-        self.assertEqual(len(by_title["obra principal"]["files"]), 1)
-        self.assertEqual(by_title["obra principal"]["files"][0]["name"], "cap1.md")
+        self.assertEqual(len(by_title["obraalfa"]["files"]), 1)
+        self.assertEqual(by_title["obraalfa"]["files"][0]["name"], "cap1.md")
 
     def test_remote_admin_can_preview_and_open(self):
         q = urllib.parse.quote(self.file)
@@ -107,9 +107,9 @@ class NetworkFilesTest(unittest.TestCase):
         self.assertTrue(os.path.isfile(self.file))
 
     def test_file_actions_move_copy_link_rename_delete(self):
-        other = os.path.join(self.root, "Obra Inicial")
+        other = os.path.join(self.root, "ObraDelta")
         os.makedirs(other)
-        w2 = lore.upsert_work(self.uid, "obra inicial", owner="ana", is_admin=False)
+        w2 = lore.upsert_work(self.uid, "obradelta", owner="ana", is_admin=False)
         lore.link_path(self.uid, other, work_id=w2["id"], owner="ana", is_admin=False)
 
         def act(action, path, **kw):
@@ -183,8 +183,8 @@ class NetworkFilesTest(unittest.TestCase):
         def load(p):
             with open(os.path.join(root, p), encoding="utf-8") as f:
                 return f.read()
-        self.assertEqual(load("VERSION").strip(), "1.13.14")
-        self.assertIn("v1.13.14 (Atual)", load("studio_ui.html"))
+        self.assertEqual(load("VERSION").strip(), "1.14.0")
+        self.assertIn("v1.14.0 (Atual)", load("studio_ui.html"))
         self.assertIn("## v1.12.14", load("CHANGELOG.md"))
         js = load("ui/project_ide.js")
         for frag in ("projFileContextMenu", "oncontextmenu", "open_system",

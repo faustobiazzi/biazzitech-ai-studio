@@ -48,7 +48,9 @@ import vectorize_svg
 import swf_importer
 import video_assets
 import lore_universe
+import deglutidor_local
 import deglutidor_remoto
+import local_gguf_runner
 import thumb_preview
 import adult_marks
 import project_export
@@ -2047,6 +2049,12 @@ class StudioHandler(BaseHTTPRequestHandler):
 
     def _handle_deglutidor(self, path, body):
         """Fase 0 entre máquinas: parear e servir SÓ trechos com fonte."""
+        if access.ai_disabled():
+            self._send_json(403, {"ok": False, "message": "Recursos de IA desativados nesta máquina: acesso ao Deglutidor e pareamento bloqueados enquanto a IA estiver desligada."})
+            return
+        if path == "/api/deglutidor" and not deglutidor_local.enabled():
+            self._send_json(403, {"ok": False, "message": "Deglutidor desligado nesta máquina (aba Provedores)."})
+            return
         req = self._read_json(body)
         ip = self.client_address[0]
         if not self._machine_transport_ok():
@@ -2198,13 +2206,14 @@ class StudioHandler(BaseHTTPRequestHandler):
         # Deglutidor remoto (máquina pareada) primeiro; sem config, sem
         # resposta ou sem trecho, cai para os arquivos locais (fallback).
         remote_ctx = ""
-        if deglutidor_remoto.get_config().get("has_token"):
+        deglutidor_on = deglutidor_local.enabled() and not req.get("ai_disabled") and not access.ai_disabled()
+        if deglutidor_on and deglutidor_remoto.get_config().get("has_token"):
             self._chat_progress({"stage":"lore","detail":"pedindo trechos à máquina pareada"})
             remote_ctx = deglutidor_remoto.build_remote_context(
                 deglutidor_remoto.fetch_trechos(lore_query))
         if remote_ctx:
             system_txt = (system_txt + "\n\n" + remote_ctx).strip()
-        else:
+        elif deglutidor_on:
             uid = req.get("universe_id") or lore_universe.pick_universe(lore_query, me, self._is_admin())
             if uid:
                 self._chat_progress({"stage":"lore","detail":"lendo dossiês e docs do projeto"})
@@ -2594,6 +2603,13 @@ class StudioHandler(BaseHTTPRequestHandler):
         elif path == "/api/access/auth_local":
             access.set_config(auth_local=bool(req.get("value")))
             self._send_json(200, {"ok": True, "message": "Configuração salva."})
+        elif path == "/api/access/ai_disabled":
+            off = bool(req.get("value"))
+            access.set_config(ai_disabled=off)
+            if off:
+                local_gguf_runner.stop()
+            self._send_json(200, {"ok": True, "ai_disabled": off,
+                                  "message": "Recursos de IA desativados (pareamento e acesso remoto ao Deglutidor suspensos, sem excluir)." if off else "Recursos de IA reativados."})
         elif path == "/api/access/port":
             port = req.get("port")
             err = access.validate_port(port, allow_in_use=str(port) == str(self.server.server_port))
@@ -2633,6 +2649,9 @@ class StudioHandler(BaseHTTPRequestHandler):
         elif path == "/api/access/machines":
             action = req.get("action")
             ip = self.client_address[0]
+            if access.ai_disabled() and action in ("pair_code", "remote_pair", "remote_config"):
+                self._send_json(403, {"ok": False, "message": "Recursos de IA desativados: pareamento suspenso enquanto a IA estiver desligada."})
+                return
             if action == "pair_code":
                 ok, msg, code = access.create_pairing_code(
                     req.get("name"), req.get("scopes") or ["deglutidor"], owner=self._owner())
@@ -3288,7 +3307,10 @@ class StudioHandler(BaseHTTPRequestHandler):
             if not self._guard("chat"):
                 return
             query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-            self._send_json(200, router.status(refresh=query.get("refresh", ["0"])[0] == "1"))
+            st = router.status(refresh=query.get("refresh", ["0"])[0] == "1")
+            st["providers"].insert(0, deglutidor_local.provider_entry())
+            st["local_gguf_runner"] = local_gguf_runner.status()
+            self._send_json(200, st)
             return
 
         if parsed_path == "/api/demo":
@@ -5686,6 +5708,59 @@ class StudioHandler(BaseHTTPRequestHandler):
             else:
                 ok, msg = router.edit_provider(pid, {k: req[k] for k in ("label", "model", "disabled") if k in req})
             self._send_json(200 if ok else 400, {"ok": ok, "message": msg})
+            return
+
+        if parsed_path == "/api/providers/deglutidor":
+            # Deglutidor na aba Provedores: ligar/desligar o processo e
+            # instalar/cancelar o modelo local (progresso via /api/providers).
+            if not self._guard("admin", check_origin=True):
+                return
+            req = self._read_json(body)
+            action = req.get("action")
+            if action == "install":
+                ok, msg = deglutidor_local.install_async()
+            elif action == "cancel":
+                ok, msg = deglutidor_local.cancel_install()
+            elif action in ("enable", "disable"):
+                ok, msg = deglutidor_local.set_enabled(action == "enable")
+            else:
+                ok, msg = False, "Ação inválida."
+            st = router.status()
+            st["providers"].insert(0, deglutidor_local.provider_entry())
+            st["local_gguf_runner"] = local_gguf_runner.status()
+            self._send_json(200 if ok else 400, {"ok": ok, "message": msg, "status": st})
+            return
+
+        if parsed_path == "/api/providers/local-runner":
+            if not self._guard("admin", check_origin=True):
+                return
+            req = self._read_json(body)
+            action = req.get("action")
+            if action == "install_engine":
+                ok, msg = local_gguf_runner.install_engine_async()
+            elif action == "cancel_engine":
+                ok, msg = local_gguf_runner.cancel_engine_install()
+            elif action == "start":
+                if access.ai_disabled():
+                    ok, msg = False, "Recursos de IA desativados: reative a IA antes de ligar o runner local."
+                else:
+                    ok, msg = local_gguf_runner.start(req.get("model"))
+            elif action == "stop":
+                ok, msg = local_gguf_runner.stop()
+            elif action == "select_model":
+                ok, msg = local_gguf_runner.select_model(req.get("model"))
+            elif action == "download_model":
+                ok, msg = local_gguf_runner.download_model_async(req.get("model"))
+            elif action == "cancel_model":
+                ok, msg = local_gguf_runner.cancel_model_download()
+            elif action == "set_params":
+                ok, msg = local_gguf_runner.set_params(req.get("params"))
+            else:
+                ok, msg = False, "Ação inválida."
+            st = router.status()
+            st["providers"].insert(0, deglutidor_local.provider_entry())
+            st["local_gguf_runner"] = local_gguf_runner.status()
+            self._send_json(200 if ok else 400, {"ok": ok, "message": msg, "status": st})
             return
 
         if parsed_path == "/api/providers/payment-policy":
