@@ -116,8 +116,8 @@ console.log(JSON.stringify({
         self.assertGreater(files[0]["mtime"], 0)
 
     def test_version(self):
-        self.assertEqual(load("VERSION").strip(), "1.13.13")
-        self.assertIn("v1.13.13 (Atual)", self.html)
+        self.assertEqual(load("VERSION").strip(), "1.13.14")
+        self.assertIn("v1.13.14 (Atual)", self.html)
         self.assertIn("## v1.12.14", load("CHANGELOG.md"))
         self.assertIn("## v1.12.12", load("CHANGELOG.md"))
 

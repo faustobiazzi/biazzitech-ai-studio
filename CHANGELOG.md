@@ -3,6 +3,9 @@
 <!-- changelog-publico-resumido -->
 > Versao resumida: inclusoes de recursos e correcoes de usabilidade e desempenho.
 
+## v1.13.14 — 2026-12-20
+- **Aba Tela nas Configurações**
+
 ## v1.13.13 — 2026-12-20
 - **Deglutidor entre máquinas (fase 0)**
 

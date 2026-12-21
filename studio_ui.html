@@ -2430,10 +2430,15 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
 <!-- ABA 4: CONFIGURAÇÕES (Provedores + Acesso & Preferências) -->
 <div id="view-config" class="view">
   <div class="toolbar cfg-tabs">
-    <button class="mini-btn on" id="cfg-tab-access" onclick="switchConfigTab('access')">🔒 Acesso &amp; Preferências</button>
+    <button class="mini-btn on" id="cfg-tab-access" onclick="switchConfigTab('access')">🔒 Acesso</button>
+    <button class="mini-btn" id="cfg-tab-screen" onclick="switchConfigTab('screen')">🖥️ Tela</button>
     <button class="mini-btn" id="cfg-tab-providers" onclick="switchConfigTab('providers')">🔑 Provedores</button>
     <button class="mini-btn" id="cfg-tab-about" data-no-start="1" onclick="switchConfigTab('about')">ℹ️ Sobre / About</button>
-    <button class="mini-btn" id="cfg-theme-btn" style="margin-left:auto" onclick="btToggleLightMode()" title="Alternar entre tema escuro (padrão) e modo claro (fundo branco, texto preto)">💡 Modo Claro</button>
+  </div>
+  <div id="cfg-pane-screen" class="cfg-pane" style="display:none">
+  <div class="toolbar" style="gap:8px;flex-wrap:wrap">
+    <button class="mini-btn" id="cfg-theme-btn" onclick="btToggleLightMode()" title="Alternar entre tema escuro (padrão) e modo claro (fundo branco, texto preto)">💡 Modo Claro</button>
+    <button class="mini-btn" id="cfg-compact-btn" aria-pressed="false" onclick="btToggleFrameCompact()" title="Moldura externa em uma linha, botões de fora dos editores no menu sanduíche">↗ Compacto</button>
   </div>
   <div id="cfg-start-bar" class="toolbar" style="border-bottom:1px solid var(--border);gap:8px;flex-wrap:wrap;display:none">
     <label style="font-size:var(--fs-md);display:flex;align-items:center;gap:6px">
@@ -2483,6 +2488,7 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
     </label>
     <button type="button" class="mini-btn" id="cfg-fullscreen-btn" aria-pressed="false" onclick="btToggleFullscreen()" title="Alternar tela cheia do Studio (Esc sai)">⛶ Tela cheia</button>
     <span id="cfg-start-msg" style="font-size:var(--fs-md);color:var(--muted)"></span>
+  </div>
   </div>
   <div id="cfg-pane-providers" class="cfg-pane" style="display:none">
     <div class="toolbar">
@@ -2543,7 +2549,8 @@ f24 x=160 y=-20 rot=12 op=100</textarea>
         <h3 style="margin:0 0 10px 0;font-size:var(--fs-xl);color:var(--accent)">🗂 Datalog de Alterações (Majors &amp; Minors)</h3>
         <div style="display:flex;flex-direction:column;gap:8px;font-size:var(--fs-lg);line-height:1.5">
           <div>
-            <strong>v1.13.13 (Atual)</strong> — <b>Deglutidor entre máquinas:</b> pareie outra máquina com código de uso único e ela pede só trechos com fonte (token próprio revogável, escopo mínimo, Tailscale/HTTPS); sem resposta, volta pros arquivos locais.<br>
+            <strong>v1.13.14 (Atual)</strong> — <b>Aba Tela nas Configurações 🖥️:</b> modo de layout, tela cheia, modo claro, compacto e as outras preferências ganharam aba própria e não roubam mais espaço de Acesso, Provedores e Sobre.<br>
+            <strong>v1.13.13</strong> — <b>Deglutidor entre máquinas:</b> pareie outra máquina com código de uso único e ela pede só trechos com fonte (token próprio revogável, escopo mínimo, Tailscale/HTTPS); sem resposta, volta pros arquivos locais.<br>
             <strong>v1.13.12</strong> — <b>Provedor pediu pagamento:</b> cobrança/saldo insuficiente (mesmo disfarçada de resposta) não vira resposta — cai para o próximo provedor, o cobrador vai para o fim do rodízio e o Studio pergunta se prefere último, desabilitar ou manter.<br>
             <strong>v1.13.11</strong> — <b>Consulta lê os docs do projeto:</b> dossiês e Obra Principal v3 (.docx/.pdf) entram em pedaços com fonte antes do provedor; nada de pedir para colar trecho.<br>
             <strong>v1.13.10</strong> — <b>Alternância de layout com check e rollback:</b> voltar ao Automático não derruba mais o CSS; depois de cada troca o Studio confere se o estilo aplicou e, se não, volta sozinho ao modo anterior.<br>

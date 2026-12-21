@@ -4111,12 +4111,14 @@ async function loadMe() {
   }
   const startBar = document.getElementById('cfg-start-bar');
   if (startBar) startBar.style.display = (me.user || me.is_local) ? '' : 'none';
+  const screenTab = document.getElementById('cfg-tab-screen');
+  if (screenTab) screenTab.style.display = (me.user || me.is_local) ? '' : 'none';
   const globalWrap = document.getElementById('cfg-start-global-wrap');
   if (globalWrap) globalWrap.style.display = (me.is_admin || me.is_local) ? 'inline-flex' : 'none';
   populateStartTabOptions();
   // ?tab=editor|image|chat|config|providers|access abre direto numa aba
   const want = new URLSearchParams(location.search).get('tab');
-  if (want === 'providers' || want === 'access') {
+  if (want === 'providers' || want === 'access' || want === 'screen') {
     const cb = document.querySelector('.tab-btn[data-tab="config"]');
     if (cb && cb.style.display !== 'none') { cb.click(); switchConfigTab(want); }
   } else if (want) {
@@ -4662,11 +4664,13 @@ window.btApplyFrameCompact = function () {
   try { on = localStorage.getItem('bt_frame_compact') === '1'; } catch (e) { /* ok */ }
   document.body.classList.toggle('frame-compact', on);
   if (!on) document.body.classList.remove('mob-nav-open');
-  const btn = document.getElementById('frame-compact-btn');
-  if (btn) {
-    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
-    btn.classList.toggle('on', on);
-  }
+  ['frame-compact-btn', 'cfg-compact-btn'].forEach(id => {
+    const btn = document.getElementById(id);
+    if (btn) {
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+      btn.classList.toggle('on', on);
+    }
+  });
 };
 
 window.btToggleFrameCompact = function () {
